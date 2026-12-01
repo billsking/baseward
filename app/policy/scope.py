@@ -126,6 +126,7 @@ class _Processor:
             self._process_statement_subqueries(
                 stmt, frame, ("where", "order", "limit", "expressions"), ctes
             )
+            self._process_join_subqueries(stmt.this, frame, ctes)
         elif isinstance(stmt, exp.Delete):
             ctes = self._apply_with(stmt, {})
             raw: list[tuple[exp.Expression | None, _Source]] = []
@@ -144,6 +145,8 @@ class _Processor:
             self._process_statement_subqueries(
                 stmt, frame, ("where", "order", "limit"), ctes
             )
+            self._process_join_subqueries(stmt.this, frame, ctes)
+            self._process_join_subqueries(stmt.args.get("using"), frame, ctes)
         elif isinstance(stmt, exp.Insert):
             self._process_insert(stmt)
         elif isinstance(stmt, exp.Describe):
@@ -556,6 +559,29 @@ class _Processor:
             value = stmt.args.get(key)
             if value is not None:
                 self._walk_for_queries(value, scope_ctes, frame)
+
+    def _process_join_subqueries(
+        self,
+        node: exp.Expression | list | None,
+        frame: _Frame,
+        ctes: dict[str, tuple[str, ...] | None],
+    ) -> None:
+        # UPDATE/DELETE join predicates hang off the target table, not off a statement key that
+        # _process_statement_subqueries walks; without this, ON (SELECT ... FROM secret) is unchecked.
+        if isinstance(node, list):
+            for item in node:
+                self._process_join_subqueries(item, frame, ctes)
+            return
+        if not isinstance(node, exp.Expression) or isinstance(
+            node, (exp.Select, exp.Subquery, exp.Union)
+        ):
+            return
+        for join in node.args.get("joins") or []:
+            for key in ("on", "using"):
+                value = join.args.get(key)
+                if value is not None:
+                    self._walk_for_queries(value, ctes, frame)
+            self._process_join_subqueries(join.this, frame, ctes)
 
     def _walk_for_queries(
         self,

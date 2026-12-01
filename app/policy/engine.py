@@ -5,6 +5,7 @@ Principles: default deny plus a type allowlist. Every decision is AST-based; no 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -24,6 +25,10 @@ WRITE_ON_READONLY = "WRITE_ON_READONLY"
 NO_WHERE = "NO_WHERE"
 
 PARSE_MESSAGE_LIMIT = 200
+
+# MySQL, MariaDB and TiDB execute the body of /*!...*/, /*M!...*/ and /*T!...*/ comments,
+# but sqlglot discards them as ordinary comments; the AST would then disagree with the text we execute.
+_EXECUTABLE_COMMENT = re.compile(r"/\*(?:!|[MmTt]!)")
 
 _FORBIDDEN_NODES: tuple[tuple[type[exp.Expression], str, str], ...] = (
     (exp.Create, DDL_BLOCKED, "禁止执行 DDL 语句（CREATE/ALTER/DROP/TRUNCATE/RENAME）"),
@@ -129,6 +134,9 @@ def evaluate(
     """Decide whether a SQL statement may run; write permission is decided per write-target database."""
     if not sql or not sql.strip():
         return _deny(EMPTY_SQL, "SQL 不能为空")
+
+    if _EXECUTABLE_COMMENT.search(sql):
+        return _deny(UNSUPPORTED_STATEMENT, "禁止使用可执行注释（/*! ... */）")
 
     try:
         statements = [stmt for stmt in sqlglot.parse(sql, read="mysql") if stmt is not None]

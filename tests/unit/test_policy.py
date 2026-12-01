@@ -67,6 +67,11 @@ DENIED = [
     ("dRoP /* hidden */ TABLE users", DDL_BLOCKED, True),
     ("select * from users for\nupdate", LOCKING_READ, True),
     ("SELECT * FROM users WHERE id = ", SQL_PARSE_ERROR, True),
+    ("SELECT id FROM users /*!50000 UNION SELECT id FROM admins*/", UNSUPPORTED_STATEMENT, True),
+    ("SELECT id FROM users /*M!100100 UNION SELECT id FROM admins*/", UNSUPPORTED_STATEMENT, True),
+    ("SELECT id FROM users /*T!100100 UNION SELECT id FROM admins*/", UNSUPPORTED_STATEMENT, True),
+    ("SELECT 1 /*!50000 INTO OUTFILE '/tmp/x'*/", UNSUPPORTED_STATEMENT, True),
+    ("UPDATE users SET name = 'x' WHERE id = 1 /*!50000 , name = 'y'*/", UNSUPPORTED_STATEMENT, False),
 ]
 
 
