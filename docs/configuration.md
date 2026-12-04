@@ -31,7 +31,8 @@
 | `GATEWAY_MYSQL_EXPORT_HOST` / `_PORT` | No | `0.0.0.0` / `3307` | Listen address/port inside the container; the port must not be the same as `GATEWAY_PORT` |
 | `GATEWAY_MYSQL_EXPORT_ALLOW_CIDRS` | No | empty | The **initial bootstrap value** of the export channel's source allowlist; once saved on the settings page the DB wins ([source IP allowlist](admin-ui.md#51-source-ip-allowlist)). Empty on both sides = deny all export connections, while the process still starts as normal |
 | `GATEWAY_MYSQL_EXPORT_MAX_CONCURRENT` / `_MAX_ROWS` / `_MAX_SECONDS` | No | `2` / `1000000` / `600` | Concurrency, row count and duration limits ([quotas and aborts](export-credential.md#64-quotas-and-aborts)) |
-| `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | No | `72` | Upper bound on the lifetime of issued credentials |
+| `GATEWAY_MYSQL_EXPORT_QUERY_TIMEOUT_SECONDS` | No | `60` | Wall-clock budget for one exported statement to start returning rows; `0` disables it |
+| `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | No | `720` | Upper bound on issued credential lifetime in hours; manual issuance accepts hours/days/weeks/months |
 | `GATEWAY_MYSQL_EXPORT_FETCH_BATCH` | No | `10000` | Rows per `fetchmany` call against the upstream (100-1000000) |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_HOST` | Required for auto-issue | empty | Export address reachable by the client; if left empty while the listener is on a wildcard address, results are only truncated and no credential is issued (6.6) |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_PORT` | No | `0` | `0` = use `MYSQL_EXPORT_PORT`; must be set explicitly when the port mapping differs from the listen port (such as container 3307, host 13307) |

@@ -7,6 +7,7 @@ import asyncio
 import pymysql
 import pytest
 
+from app.security.principal import Principal
 from tests.integration.conftest import (
     connect_export,
     export_server,
@@ -107,6 +108,55 @@ async def test_export_audit_records_real_client_ip(env):
         await asyncio.sleep(0.05)
 
 
+async def test_manual_credential_writes_on_writable_database(env):
+    datasource = await env.services.datasources.get_by_name(env.ds_name)
+    await env.services.datasources.set_read_only(datasource.id, False)
+    account, password = await issue_credential(env)
+    async with export_server(env) as (port, _):
+        connection = await asyncio.to_thread(connect_export, port, account, password)
+        try:
+            await asyncio.to_thread(
+                _execute, connection, "UPDATE users SET note='manual-write' WHERE id=1"
+            )
+            rows = await asyncio.to_thread(
+                _execute, connection, "SELECT note FROM users WHERE id=1"
+            )
+            assert rows == (("manual-write",),)
+        finally:
+            await asyncio.to_thread(connection.close)
+    await wait_success_database(env, env.biz_db)
+
+
+async def test_agent_issued_credential_stays_readonly_on_writable_database(env):
+    datasource = await env.services.datasources.get_by_name(env.ds_name)
+    await env.services.datasources.set_read_only(datasource.id, False)
+    token_row = (await env.services.tokens.list_all())[0]
+    issued = await env.services.credentials.issue_auto(
+        token_id=token_row.id,
+        datasource_id=datasource.id,
+        database=env.biz_db,
+        principal=Principal(
+            user_name="tester", token_id=token_row.id, token_prefix=env.token[:11]
+        ),
+        trigger_request_id="integration-agent-write",
+        client_ip="127.0.0.1",
+        reason="integration: agent write must stay read-only",
+    )
+    async with export_server(env) as (port, _):
+        connection = await asyncio.to_thread(
+            connect_export, port, issued.account_name, issued.password
+        )
+        try:
+            with pytest.raises(pymysql.err.NotSupportedError) as excinfo:
+                await asyncio.to_thread(
+                    _execute, connection, "UPDATE users SET note='agent' WHERE id=1"
+                )
+            assert excinfo.value.args[0] == 1235
+            assert "WRITE_ON_READONLY" in excinfo.value.args[1]
+        finally:
+            await asyncio.to_thread(connection.close)
+
+
 @pytest.mark.parametrize(
     ("sql", "code"),
     [
@@ -116,7 +166,7 @@ async def test_export_audit_records_real_client_ip(env):
         ("DROP TABLE users", "DDL_BLOCKED"),
     ],
 )
-async def test_writes_are_rejected_via_force_read_only(env, sql, code):
+async def test_writes_are_rejected_on_readonly_database(env, sql, code):
     account, password = await issue_credential(env)
     async with export_server(env) as (port, _):
         connection = await asyncio.to_thread(connect_export, port, account, password)

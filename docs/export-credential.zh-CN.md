@@ -20,7 +20,7 @@ GATEWAY_EXPORT_BIND=192.168.1.10   # 部署机内网网卡 IP，导出端口只�
 
 ## 6.2 签发与连接
 
-管理端「导出凭证 → 签发」选择 Token、数据源、**目标库**与有效期（不超过 `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`），并确认「允许来源 IP」——默认填当前申请页的请求 IP，凭证要交给别的机器上的脚本时改成那台机器的出口 IP。账号形如 `exp_a1b2c3d4e5f6`，明文密码只在签发页展示一次，库里只存 `auth_string`（摘要）。
+管理端「导出凭证 → 签发」选择 Token、数据源、**目标库**与有效期（可按小时/天/周/月填写，1 个月按 30 天计，折算后不超过 `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`），并确认「允许来源 IP」——默认填当前申请页的请求 IP，凭证要交给别的机器上的脚本时改成那台机器的出口 IP。账号形如 `exp_a1b2c3d4e5f6`，明文密码只在签发页展示一次，库里只存 `auth_string`（摘要）。
 
 - **目标库候选 = 该 Token 在该数据源下的可用库**（可访问库 ∩ 已授权库）。默认选中数据源的默认库（若它是可用库），否则自动选第一个可用库；无候选时下拉为空、禁用提交并提示先调整 Token 授权，服务端同样拒绝签发。
 - **目标库签发即固化**：连接建立后落在该库；之后修改数据源默认库不影响已签发的凭证。要换库就撤销重签（不提供修改与续期）。
@@ -75,7 +75,7 @@ conn.query('SELECT id, label FROM big_table').stream().on('data', (row) => { /* 
 | 并发导出 | `GATEWAY_MYSQL_EXPORT_MAX_CONCURRENT` | 2 | 1040，多出的请求直接拒绝、不排队 |
 | 最大行数 | `GATEWAY_MYSQL_EXPORT_MAX_ROWS` | 1000000 | 1105 `GATEWAY:EXPORT_ROW_LIMIT` |
 | 最长时长 | `GATEWAY_MYSQL_EXPORT_MAX_SECONDS` | 600 | 1105 `GATEWAY:EXPORT_TIME_LIMIT` |
-| 凭证有效期 | `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 72 | 过期后 1045 |
+| 凭证有效期 | `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 720 | 过期后 1045 |
 | 客户端断开 | — | — | 停止生成并 `KILL QUERY` 上游，审计 `interrupted` |
 
 所有错误包都带 `request_id=`，可与管理端审计对照；数据库原始错误只写审计详情，不返回给客户端。
@@ -83,7 +83,7 @@ conn.query('SELECT id, label FROM big_table').stream().on('data', (row) => { /* 
 ## 6.5 已知行为
 
 1. **单条语句**：多语句返回 1064；`SELECT ... INTO OUTFILE/DUMPFILE` 也是 1064（sqlglot 无法解析该语法），`SELECT ... INTO @var` 返回 1235。
-2. **只读白名单**：仅 SELECT/SHOW/DESCRIBE/EXPLAIN 等读语句；写语句、DDL、GRANT、CALL 一律 1235。
+2. **写入规则**：agent 申请（自动签发）的凭证恒只读，仅 SELECT/SHOW/DESCRIBE/EXPLAIN；管理端**手动签发**的凭证按库级读写策略执行——可写库允许 INSERT/UPDATE/DELETE，只读库与 DDL/GRANT/CALL 一律 1235。写语句同样占用导出并发配额，并受无 WHERE 拦截、写行数上限与执行超时约束；OK 包里的受影响行数固定为 0，真实行数以审计记录为准。
 3. **目标库固定**：连接后的会话当前库是凭证目标库（签发时固化）；连接串/URL 里的库名会被网关覆盖，改它不会换库。`USE` 其他库的规则见 6.8。
 4. **元数据按范围过滤**：`SHOW TABLES`、`DESCRIBE`、`SHOW COLUMNS`、`SHOW DATABASES`、`INFORMATION_SCHEMA`、`COM_FIELD_LIST` 六个入口都按签发时的表/字段白名单过滤，范围外对象不会出现。
 5. **脱敏沿用数据源策略**：脱敏列在导出通道上的列类型为 `VAR_STRING`，值与 MCP 返回一致。
@@ -186,4 +186,4 @@ GATEWAY_MCP_EXPORT_AUTO_ISSUE=true              # 默认开
   - 已暴露但该 Token 无该库任何授权 → 1235 `DATABASE_DENIED`
 - `USE` 成功后，未限定表名的 SQL、策略与授权判定、脱敏规则、上游执行与审计都按这个当前库计算；元数据（`SHOW TABLES` / `DESCRIBE` / `COM_FIELD_LIST`）随当前库变化，schema 缓存按「数据源 + 库」重建。
 - 连接时目标库已被移出可访问清单：登录成功，但下一条语句即 1235 `DATABASE_NOT_EXPOSED`（denied 审计记该库），不会被静默改到其他库。
-- 导出通道恒只读，与库级读写策略无关。
+- agent 自动签发的凭证恒只读；管理端手动签发的凭证按库级读写策略执行（可写库允许 DML，DDL 仍拒绝），写语句的受影响行数见审计。

@@ -92,9 +92,13 @@ MESSAGES: dict[str, dict[str, str]] = {
     "form.actor_policy": {"zh-CN": "行为人策略", "en": "Actor policy"},
     "form.actor_policy.ignore": {"zh-CN": "个人（忽略身份头）", "en": "Personal (ignore headers)"},
     "form.actor_policy.require": {"zh-CN": "代理（强制身份头）", "en": "Agent (require headers)"},
+    "form.actor_policy.ignore_short": {"zh-CN": "忽略身份头", "en": "Ignore"},
+    "form.actor_policy.require_short": {"zh-CN": "强制身份头", "en": "Require"},
     "form.token_kind": {"zh-CN": "令牌类型", "en": "Token kind"},
     "form.token_kind.access": {"zh-CN": "常规（可访问数据源）", "en": "Access (datasource queries)"},
     "form.token_kind.exchange": {"zh-CN": "换发（仅换短期凭证）", "en": "Exchange (mint short credentials only)"},
+    "form.token_kind.access_short": {"zh-CN": "常规访问", "en": "Access"},
+    "form.token_kind.exchange_short": {"zh-CN": "换发凭证", "en": "Exchange"},
     "token.exchange_hint": {
         "zh-CN": "换发型令牌只能调用 /api/exchange 换发短期凭证，不能查库、不能签发导出凭证；其授权范围即换发出的短期凭证的权限上限，行为人策略固定为 require。",
         "en": "Exchange tokens may only call /api/exchange; they cannot query data or issue export credentials. Their scope is the ceiling for every short credential they mint, and the actor policy is fixed to require.",
@@ -457,7 +461,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "（可访问 ∩ 该 Token 已授权）",
         "en": "(accessible ∩ granted to this token)",
     },
-    "credential.ttl_hours": {"zh-CN": "有效期（小时）", "en": "Lifetime (hours)"},
+    "credential.ttl_hours": {"zh-CN": "有效期", "en": "Lifetime"},
+    "credential.unit.hours": {"zh-CN": "小时", "en": "hours"},
+    "credential.unit.days": {"zh-CN": "天", "en": "days"},
+    "credential.unit.weeks": {"zh-CN": "周", "en": "weeks"},
+    "credential.unit.months": {"zh-CN": "个月", "en": "months"},
+    "credential.days": {"zh-CN": "{n} 天", "en": "{n} days"},
+    "credential.weeks": {"zh-CN": "{n} 周", "en": "{n} weeks"},
+    "credential.months": {"zh-CN": "{n} 个月", "en": "{n} months"},
     "credential.source_ip_label": {"zh-CN": "允许来源 IP", "en": "Allowed source IP"},
     "credential.source_ip_hint": {"zh-CN": "（仅该地址可连）", "en": "(only this address may connect)"},
     "credential.quick_ttl": {"zh-CN": "快捷有效期：", "en": "Quick TTL:"},
@@ -465,14 +476,16 @@ MESSAGES: dict[str, dict[str, str]] = {
     "credential.help": {
         "zh-CN": (
             "凭证继承所选 Token 的授权范围，目标库签发即固化（要换库就撤销重签）；"
-            "同一数据源下的其他可用库可在连接后 USE。有效期最长 {max} 小时，密码由系统生成，"
-            "仅在签发结果页展示一次。"
+            "同一数据源下的其他可用库可在连接后 USE。有效期可按小时/天/周/月填写（1 个月按 30 天计），"
+            "最长 {max} 小时。手动签发的凭证在可写库上可以执行 DML；"
+            "密码由系统生成，仅在签发结果页展示一次。"
         ),
         "en": (
             "The credential inherits the selected token's scope; the target database is fixed at issue "
             "time (revoke and reissue to change it). Other available databases on the same datasource "
-            "can be selected with USE after connecting. The maximum lifetime is {max} hours; the "
-            "password is generated and shown once on the result page."
+            "can be selected with USE after connecting. The lifetime accepts hours/days/weeks/months (a month is 30 days), "
+            "up to {max} hours. Manually issued credentials may run DML on writable "
+            "databases; the password is generated and shown once on the result page."
         ),
     },
     "credential.ip_bind_help": {
@@ -779,6 +792,14 @@ MESSAGES: dict[str, dict[str, str]] = {
     "error.credential.ttl_range": {
         "zh-CN": "有效期必须为 1-{max} 小时",
         "en": "Lifetime must be between 1 and {max} hours",
+    },
+    "error.credential.ttl_unit_invalid": {
+        "zh-CN": "有效期单位不合法，可选小时/天/周/月",
+        "en": "Invalid lifetime unit; use hours, days, weeks or months",
+    },
+    "error.credential.ttl_value_invalid": {
+        "zh-CN": "有效期必须是正整数",
+        "en": "Lifetime must be a positive integer",
     },
     "error.credential.agent_token_no_export": {
         "zh-CN": "代理型 Token（actor_policy=require）不支持签发导出凭证",

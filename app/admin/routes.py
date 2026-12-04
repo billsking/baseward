@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.admin.rendering import message_context, render, render_error, render_login
 from app.clock import SHANGHAI, utcnow
+from app.credentials.service import TTL_UNIT_HOURS, ttl_hours_from
 from app.datasources import databases as databases_module
 from app.errors import (
     AdminUnauthorized,
@@ -53,7 +54,7 @@ SCOPE_RESOLVE_LIMIT = 2000
 SUGGEST_LIMIT = 50
 CREDENTIAL_PAGE_SIZE = 20
 CREDENTIAL_PAGE_SIZE_MAX = 100
-TTL_QUICK_OPTIONS = (1, 8, 24, 72)
+TTL_PRESETS = ((8, "hours"), (1, "days"), (1, "weeks"), (1, "months"))
 
 
 def _services(request: Request) -> Services:
@@ -1498,8 +1499,14 @@ async def _credential_form_context(
         "tokens": tokens,
         "datasources": visible,
         "database_options": database_options,
-        "ttl_options": [hour for hour in TTL_QUICK_OPTIONS if hour <= ttl_max],
-        "ttl_default": min(8, ttl_max),
+        "ttl_presets": [
+            {"value": value, "unit": unit}
+            for value, unit in TTL_PRESETS
+            if value * TTL_UNIT_HOURS[unit] <= ttl_max
+        ],
+        "ttl_units": list(TTL_UNIT_HOURS),
+        "ttl_default_value": min(8, ttl_max),
+        "ttl_default_unit": "hours",
         "ttl_max": ttl_max,
         "selected_token_id": token.id if token else 0,
         "selected_datasource_id": selected.id if selected else 0,
@@ -1580,13 +1587,20 @@ async def credential_issue(request: Request) -> Response:
     token_id = _int_field(form, "token_id")
     datasource_id = _int_field(form, "datasource_id")
     database_input = str(form.get("default_database") or "").strip()
-    ttl_hours = _int_field(form, "ttl_hours")
+    ttl_value = _int_field(form, "ttl_value")
+    ttl_unit = str(form.get("ttl_unit") or "hours").strip()
+    # Older forms post ttl_hours directly; keep accepting it for one release.
+    legacy_ttl_hours = _int_field(form, "ttl_hours")
     source_input = str(form.get("source_ip") or "").strip()
     client_ip = _client_ip(request)
     error = None
     account = password = None
+    ttl_hours = 0
     if error is None:
         try:
+            ttl_hours = (
+                ttl_hours_from(ttl_value, ttl_unit) if ttl_value else legacy_ttl_hours
+            )
             account, password = await services.credentials.issue(
                 token_id=token_id,
                 datasource_id=datasource_id,
@@ -1612,7 +1626,9 @@ async def credential_issue(request: Request) -> Response:
                     "token_id": token_id,
                     "datasource_id": datasource_id,
                     "default_database": database_input,
-                    "ttl_hours": ttl_hours,
+                    "ttl_value": ttl_value,
+                    "ttl_unit": ttl_unit,
+                    "ttl_hours": legacy_ttl_hours,
                     "source_ip": source_input,
                 },
                 **context,

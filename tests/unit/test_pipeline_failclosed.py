@@ -12,6 +12,7 @@ from app.errors import AuditUnavailableError
 from app.mcp import pipeline as mcp_pipeline
 from app.mcp.pipeline import execute_sql
 from app.query import pipeline as query_pipeline
+from app.query import write as write_exec
 from app.query.pipeline import prepare_read, suggest_databases
 from app.security.principal import Principal
 from app.tokens.scope import TokenScope
@@ -134,6 +135,80 @@ async def test_write_on_readonly_is_denied() -> None:
     with pytest.raises(ToolError) as exc_info:
         await execute_sql(services, PRINCIPAL, "127.0.0.1", "demo", "UPDATE users SET name='x' WHERE id=1")
     assert error_code(exc_info.value) == "WRITE_ON_READONLY"
+    assert pool.called is False
+
+
+def error_message(exc: Exception) -> str:
+    import json
+
+    return json.loads(str(exc))["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_write_denial_names_datasource_and_database() -> None:
+    services, _audit, pool = make_services()
+    with pytest.raises(ToolError) as exc_info:
+        await execute_sql(services, PRINCIPAL, "127.0.0.1", "demo", "UPDATE users SET name='x' WHERE id=1")
+    message = error_message(exc_info.value)
+    assert "数据源 demo 的库 demo 为只读" in message
+    assert "跨库写语句的任一目标库只读即拒绝" in message
+    assert pool.called is False
+
+
+@pytest.mark.asyncio
+async def test_export_channel_write_denial_blames_channel_not_database() -> None:
+    services, _audit, pool = make_services(make_datasource(is_read_only=0))
+    with pytest.raises(query_pipeline.GatewayError) as exc_info:
+        await prepare_read(
+            services=services,
+            principal=PRINCIPAL,
+            client_ip="127.0.0.1",
+            datasource_name="demo",
+            sql="UPDATE users SET name='x' WHERE id=1",
+            channel="mysql_export",
+            force_read_only=True,
+        )
+    error = exc_info.value
+    assert error.code == "WRITE_ON_READONLY"
+    assert "自动签发的导出凭证恒为只读" in error.message
+    assert "配置为可写" in error.message
+    assert "手动签发" in error.message
+    assert "MCP execute_sql" in error.message
+    assert "库 demo 为只读" not in error.message
+    assert pool.called is False
+
+
+@pytest.mark.asyncio
+async def test_export_channel_write_denial_still_reports_readonly_database() -> None:
+    services, _audit, pool = make_services()
+    with pytest.raises(query_pipeline.GatewayError) as exc_info:
+        await prepare_read(
+            services=services,
+            principal=PRINCIPAL,
+            client_ip="127.0.0.1",
+            datasource_name="demo",
+            sql="UPDATE users SET name='x' WHERE id=1",
+            channel="mysql_export",
+            force_read_only=True,
+        )
+    assert "本身也配置为只读" in exc_info.value.message
+    assert pool.called is False
+
+
+@pytest.mark.asyncio
+async def test_export_credential_issuance_denial_names_the_readonly_rule() -> None:
+    services, _audit, pool = make_services(make_datasource(is_read_only=0))
+    with pytest.raises(query_pipeline.GatewayError) as exc_info:
+        await prepare_read(
+            services=services,
+            principal=PRINCIPAL,
+            client_ip="127.0.0.1",
+            datasource_name="demo",
+            sql="UPDATE users SET name='x' WHERE id=1",
+            channel="mcp_export",
+            force_read_only=True,
+        )
+    assert "导出凭证只接受只读语句" in exc_info.value.message
     assert pool.called is False
 
 
@@ -530,7 +605,7 @@ async def test_write_above_row_limit_is_rolled_back() -> None:
     assert error_code(exc_info.value) == "WRITE_LIMIT_EXCEEDED"
     assert audit.success == []
     assert audit.errors[-1][1] == "WRITE_LIMIT_EXCEEDED"
-    assert conn.exited[-1] is mcp_pipeline._WriteLimitExceeded
+    assert conn.exited[-1] is write_exec.WriteLimitExceeded
 
 
 @pytest.mark.asyncio

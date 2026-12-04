@@ -206,6 +206,10 @@ async def _seed_retention_default(conn: AsyncConnection) -> bool:
     return True
 
 
+# The value shipped in .env.example; refuse it so a copied template cannot become a live credential.
+_PLACEHOLDER_ADMIN_PASSWORDS = frozenset({"change-this-password"})
+
+
 async def seed_admin(session: AsyncSession, settings: Settings) -> None:
     """Create the admin on first start; ignore env vars when an admin already exists."""
     existing = await session.scalar(select(func.count()).select_from(AdminUser))
@@ -221,6 +225,8 @@ async def seed_admin(session: AsyncSession, settings: Settings) -> None:
         raise ConfigError("GATEWAY_ADMIN_USER 长度必须为 1-64 字符")
     if len(password) < 8:
         raise ConfigError("GATEWAY_ADMIN_PASSWORD 至少 8 字符")
+    if password.strip().lower() in _PLACEHOLDER_ADMIN_PASSWORDS:
+        raise ConfigError("GATEWAY_ADMIN_PASSWORD 仍是模板占位值，请设置真实口令")
     now = utcnow()
     session.add(
         AdminUser(

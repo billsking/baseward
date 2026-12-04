@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from sqlalchemy import delete, func, or_, select, update
@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_RETENTION_DAYS = 180
 CLEANUP_BATCH_SIZE = 5000
 ERROR_MESSAGE_LIMIT = 4000
+AUDIT_REQUEST_ID_MAX_LEN = 36
 CLEANUP_LAST_RUN_KEY = "audit_cleanup_last_run"
 CLEANUP_CATCHUP_INTERVAL = timedelta(hours=20)
 
@@ -34,6 +35,11 @@ def _as_naive_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value
     return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _audit_request_id(value: str) -> str:
+    """Audit ids are 36-char unique strings; a client-supplied X-Request-ID must not make the row unwritable."""
+    return value if 0 < len(value) <= AUDIT_REQUEST_ID_MAX_LEN else str(uuid4())
 
 
 class AuditService:
@@ -290,6 +296,24 @@ class AuditService:
         except Exception:  # noqa: BLE001 - the deny path must not drop the response because auditing failed
             logger.exception("审计 denied 写入失败 request_id=%s", request_id)
 
+    async def _insert_best_effort(
+        self,
+        build: Callable[[str], AuditLog],
+        request_id: str,
+        label: str,
+    ) -> None:
+        # A client-controlled request id can overflow the column or collide with an existing row;
+        # retry once with a server id so an unauthenticated caller cannot suppress this audit row.
+        for attempt in range(2):
+            rid = _audit_request_id(request_id) if attempt == 0 else str(uuid4())
+            try:
+                async with self._session_factory() as session:
+                    session.add(build(rid))
+                    await session.commit()
+                return
+            except Exception:  # noqa: BLE001 - best effort
+                logger.exception("%s写入失败 request_id=%s", label, rid)
+
     async def record_auth_failure(
         self,
         request_id: str,
@@ -298,23 +322,21 @@ class AuditService:
         code: str = "AUTH_INVALID",
     ) -> None:
         now = utcnow()
-        row = AuditLog(
-            request_id=request_id,
-            event_type="auth_failure",
-            user_name="unknown",
-            token_prefix=(token_prefix or "")[:16] or None,
-            status="denied",
-            deny_reason=code[:512],
-            client_ip=client_ip[:64] if client_ip else None,
-            created_at=now,
-            finished_at=now,
-        )
-        try:
-            async with self._session_factory() as session:
-                session.add(row)
-                await session.commit()
-        except Exception:  # noqa: BLE001 - best effort
-            logger.exception("认证失败审计写入失败 request_id=%s", request_id)
+
+        def build(rid: str) -> AuditLog:
+            return AuditLog(
+                request_id=rid,
+                event_type="auth_failure",
+                user_name="unknown",
+                token_prefix=(token_prefix or "")[:16] or None,
+                status="denied",
+                deny_reason=code[:512],
+                client_ip=client_ip[:64] if client_ip else None,
+                created_at=now,
+                finished_at=now,
+            )
+
+        await self._insert_best_effort(build, request_id, "认证失败审计")
 
     async def record_admin_login(
         self,
@@ -326,22 +348,20 @@ class AuditService:
     ) -> None:
         """Admin sign-in outcome; passwords never reach the audit, and failures are best effort."""
         now = utcnow()
-        row = AuditLog(
-            request_id=request_id,
-            event_type="admin_login",
-            user_name=(username or "").strip()[:64] or "unknown",
-            status="success" if success else "denied",
-            deny_reason=None if success else (reason or "INVALID_CREDENTIALS")[:512],
-            client_ip=client_ip[:64] if client_ip else None,
-            created_at=now,
-            finished_at=now,
-        )
-        try:
-            async with self._session_factory() as session:
-                session.add(row)
-                await session.commit()
-        except Exception:  # noqa: BLE001 - the sign-in response must not depend on auditing
-            logger.exception("管理员登录审计写入失败 request_id=%s", request_id)
+
+        def build(rid: str) -> AuditLog:
+            return AuditLog(
+                request_id=rid,
+                event_type="admin_login",
+                user_name=(username or "").strip()[:64] or "unknown",
+                status="success" if success else "denied",
+                deny_reason=None if success else (reason or "INVALID_CREDENTIALS")[:512],
+                client_ip=client_ip[:64] if client_ip else None,
+                created_at=now,
+                finished_at=now,
+            )
+
+        await self._insert_best_effort(build, request_id, "管理员登录审计")
 
     async def record_setting_change(
         self,

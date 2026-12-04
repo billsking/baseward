@@ -20,7 +20,7 @@ GATEWAY_EXPORT_BIND=192.168.1.10   # the host's private-network NIC IP; bind the
 
 ## 6.2 Issuing and connecting
 
-In the admin console, "Credentials > Issue credential": select the token, datasource, **target database** and lifetime (no more than `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`), and confirm the "Allowed source IP". It defaults to the request IP of the current issue page; when the credential goes to a script on another machine, change it to that machine's egress IP. The account looks like `exp_a1b2c3d4e5f6`, the plaintext password is shown only once on the issue page, and only `auth_string` (a digest) is stored in the database.
+In the admin console, "Credentials > Issue credential": select the token, datasource, **target database** and lifetime (hours/days/weeks/months where a month is 30 days, converted to hours and no more than `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`), and confirm the "Allowed source IP". It defaults to the request IP of the current issue page; when the credential goes to a script on another machine, change it to that machine's egress IP. The account looks like `exp_a1b2c3d4e5f6`, the plaintext password is shown only once on the issue page, and only `auth_string` (a digest) is stored in the database.
 
 - **Target database candidates = the databases usable by that token on that datasource** (accessible databases ∩ authorized databases). The datasource's default database is selected by default (if it is a usable database), otherwise the first usable database is selected automatically. With no candidates the dropdown is empty, submission is disabled and the page asks you to adjust the token's grants first; the server refuses to issue as well.
 - **The target database is fixed at issue time**: the connection lands in that database, and changing the datasource's default database later does not affect credentials already issued. To switch databases, revoke and re-issue (editing and renewal are not offered).
@@ -75,7 +75,7 @@ The server supports prepared statements and batched `COM_STMT_FETCH` (including 
 | Concurrent exports | `GATEWAY_MYSQL_EXPORT_MAX_CONCURRENT` | 2 | 1040; extra requests are rejected outright, not queued |
 | Max rows | `GATEWAY_MYSQL_EXPORT_MAX_ROWS` | 1000000 | 1105 `GATEWAY:EXPORT_ROW_LIMIT` |
 | Max duration | `GATEWAY_MYSQL_EXPORT_MAX_SECONDS` | 600 | 1105 `GATEWAY:EXPORT_TIME_LIMIT` |
-| Credential lifetime | `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 72 | 1045 after expiry |
+| Credential lifetime | `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 720 | 1045 after expiry |
 | Client disconnect | - | - | Stops producing and runs `KILL QUERY` upstream, audit `interrupted` |
 
 Every error packet carries `request_id=`, which can be matched against the admin console audit; raw database errors are written only to the audit detail and are not returned to the client.
@@ -83,7 +83,7 @@ Every error packet carries `request_id=`, which can be matched against the admin
 ## 6.5 Known behavior
 
 1. **Single statement**: multiple statements return 1064; `SELECT ... INTO OUTFILE/DUMPFILE` is also 1064 (sqlglot cannot parse that syntax), and `SELECT ... INTO @var` returns 1235.
-2. **Read-only allowlist**: only read statements such as SELECT/SHOW/DESCRIBE/EXPLAIN; write statements, DDL, GRANT and CALL are all 1235.
+2. **Write rules**: credentials requested by an agent (auto-issued) are always read-only and accept only SELECT/SHOW/DESCRIBE/EXPLAIN. Credentials **issued manually** in the admin console follow the per-database read/write policy: writable databases accept INSERT/UPDATE/DELETE, while read-only databases and DDL/GRANT/CALL are 1235. Writes also consume an export concurrency slot and are bounded by the WHERE requirement, affected-row cap and execution timeout; the OK packet reports 0 affected rows, the real count is in the audit log.
 3. **Fixed target database**: after connecting, the session's current database is the credential's target database (fixed at issue time); the database name in the connection string/URL is overridden by the gateway, and changing it does not switch databases. The rules for `USE` on other databases are in 6.8.
 4. **Metadata filtered by scope**: all six entry points, `SHOW TABLES`, `DESCRIBE`, `SHOW COLUMNS`, `SHOW DATABASES`, `INFORMATION_SCHEMA` and `COM_FIELD_LIST`, are filtered by the table/column allowlist captured at issue time; out-of-scope objects never appear.
 5. **Masking follows the datasource policy**: masked columns have the column type `VAR_STRING` on the export channel, and their values match what MCP returns.
@@ -186,4 +186,4 @@ Every credential carries a `source_ip`, which is compared at handshake with the 
   - Exposed, but the token has no grant at all on that database: 1235 `DATABASE_DENIED`
 - After a successful `USE`, SQL with unqualified table names, policy and authorization decisions, masking rules, upstream execution and audit are all computed against this current database; metadata (`SHOW TABLES` / `DESCRIBE` / `COM_FIELD_LIST`) follows the current database, and the schema cache is rebuilt per "datasource + database".
 - If the target database was already removed from the accessible list at connect time: login succeeds, but the next statement returns 1235 `DATABASE_NOT_EXPOSED` (the denied audit records that database); the session is never silently switched to another database.
-- The export channel is always read-only, regardless of the per-database read/write policy.
+- Agent auto-issued credentials are always read-only; credentials issued manually by an admin follow the per-database read/write policy (writable databases accept DML, DDL is still denied). The affected-row count is recorded in the audit log.

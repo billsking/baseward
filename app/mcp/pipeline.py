@@ -19,6 +19,13 @@ from app.masking.engine import apply as apply_masking
 from app.mcp import introspect
 from app.observability import new_request_id
 from app.query import pipeline as query_pipeline
+from app.query import write as write_exec
+from app.query.write import (
+    connection_id as _connection_id,
+    invalidate as _invalidate,
+    kill_query as _kill_query,
+    literal_sql as _literal_sql,
+)
 from app.sanitize import error_detail, json_safe
 from app.security.principal import Principal
 from app.tokens.scope import TokenScope
@@ -108,12 +115,6 @@ async def _start_audit(
         raise _tool_error("AUDIT_UNAVAILABLE", "审计服务不可用，查询已阻断", request_id) from exc
 
 
-def _literal_sql(statement: str) -> str:
-    """exec_driver_sql hands the DBAPI an empty tuple even without bound parameters, and
-    aiomysql then runs "%" formatting over the statement; literal percent signs must be doubled."""
-    return statement.replace("%", "%%")
-
-
 def _mysql_errno(exc: BaseException) -> int | None:
     original = getattr(exc, "orig", exc)
     args = getattr(original, "args", ())
@@ -122,43 +123,9 @@ def _mysql_errno(exc: BaseException) -> int | None:
     return None
 
 
-class _WriteLimitExceeded(Exception):
-    """Raised inside the transaction so that engine.begin() rolls the write back."""
-
-    def __init__(self, rows: int, limit: int) -> None:
-        super().__init__("write affected rows over limit")
-        self.rows = rows
-        self.limit = limit
-
-
 def _query_timeout(services) -> float | None:
     seconds = services.settings.mcp_query_timeout_seconds
     return seconds if seconds and seconds > 0 else None
-
-
-async def _connection_id(conn) -> int | None:
-    value = (await conn.exec_driver_sql("SELECT CONNECTION_ID()")).scalar()
-    return int(value) if value is not None else None
-
-
-async def _kill_query(engine, thread_id: int | None) -> None:
-    """Abort the upstream statement from another connection; best-effort, never raises."""
-    if thread_id is None:
-        return
-    try:
-        async with asyncio.timeout(KILL_TIMEOUT_SECONDS):
-            async with engine.connect() as killer:
-                await killer.exec_driver_sql(f"KILL QUERY {int(thread_id)}")
-    except Exception:  # noqa: BLE001 - a failed abort must not hide the timeout
-        logger.warning("MCP 查询超时后 KILL QUERY 失败 thread_id=%s", thread_id)
-
-
-async def _invalidate(conn) -> None:
-    """Discard a cancelled connection so the pool never reuses it with pending results."""
-    try:
-        await conn.invalidate()
-    except Exception:  # noqa: BLE001 - invalidation is best-effort
-        logger.warning("MCP 查询超时后连接回收失败")
 
 
 def _first_unqualified_table(ast) -> str | None:
@@ -250,56 +217,17 @@ async def execute_sql(
 
 
 async def _execute_write(services, prepared: query_pipeline.PreparedRead) -> dict:
-    request_id = prepared.request_id
-    query_started = time.perf_counter()
-    timeout = _query_timeout(services)
-    limit = services.settings.mcp_write_max_affected_rows
-    row_count = 0
     try:
-        engine = await services.pool.get(prepared.datasource)
-        async with engine.begin() as conn:
-            thread_id = None
-            try:
-                async with asyncio.timeout(timeout):
-                    await conn.exec_driver_sql(
-                        _literal_sql(databases.use_statement(prepared.database))
-                    )
-                    thread_id = await _connection_id(conn)
-                    result = await conn.exec_driver_sql(_literal_sql(prepared.exec_sql))
-                    row_count = max(int(result.rowcount or 0), 0)
-                    if limit and row_count > limit:
-                        raise _WriteLimitExceeded(row_count, limit)
-            except TimeoutError:
-                await _kill_query(engine, thread_id)
-                await _invalidate(conn)
-                raise
-            duration = query_pipeline.elapsed_ms(query_started)
-            await services.audit.mark_success(request_id, duration, row_count)
-    except _WriteLimitExceeded as exc:
-        message = t("mcp.write_limit_exceeded", rows=exc.rows, limit=exc.limit)
-        await services.audit.mark_error_best_effort(
-            request_id, WRITE_LIMIT_EXCEEDED, message, query_pipeline.elapsed_ms(query_started)
+        row_count, duration = await write_exec.execute_write(
+            services,
+            prepared,
+            timeout=_query_timeout(services),
+            max_affected_rows=services.settings.mcp_write_max_affected_rows,
         )
-        raise _tool_error(WRITE_LIMIT_EXCEEDED, message, request_id) from exc
-    except TimeoutError as exc:
-        message = t("mcp.query_timeout", seconds=timeout)
-        await services.audit.mark_error_best_effort(
-            request_id, QUERY_TIMEOUT, message, query_pipeline.elapsed_ms(query_started)
-        )
-        raise _tool_error(QUERY_TIMEOUT, message, request_id) from exc
-    except AuditUnavailableError as exc:
-        await services.audit.mark_error_best_effort(
-            request_id, "AUDIT_UNAVAILABLE", "审计结果更新失败", query_pipeline.elapsed_ms(query_started)
-        )
-        raise _tool_error("AUDIT_UNAVAILABLE", "审计服务不可用，查询已阻断", request_id) from exc
-    except Exception as exc:  # noqa: BLE001
-        code, message = query_pipeline.map_exception(exc, request_id)
-        await services.audit.mark_error_best_effort(
-            request_id, code, error_detail(exc), query_pipeline.elapsed_ms(query_started)
-        )
-        raise _tool_error(code, message, request_id) from exc
+    except query_pipeline.GatewayError as exc:
+        raise _tool_error(exc.code, exc.message, prepared.request_id) from exc
     return {
-        "request_id": request_id,
+        "request_id": prepared.request_id,
         "datasource": prepared.datasource.name,
         "database": prepared.database,
         "statement_type": prepared.decision.statement_type,

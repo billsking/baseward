@@ -31,7 +31,8 @@
 | `GATEWAY_MYSQL_EXPORT_HOST` / `_PORT` | 否 | `0.0.0.0` / `3307` | 容器内监听地址/端口；端口不得与 `GATEWAY_PORT` 相同 |
 | `GATEWAY_MYSQL_EXPORT_ALLOW_CIDRS` | 否 | 空 | 导出通道来源白名单的**首次引导值**；设置页保存过则以 DB 为准（[来源 IP 白名单](admin-ui.zh-CN.md#51-来源-ip-白名单)）。两边都空 = 拒绝所有导出连接，进程照常启动 |
 | `GATEWAY_MYSQL_EXPORT_MAX_CONCURRENT` / `_MAX_ROWS` / `_MAX_SECONDS` | 否 | `2` / `1000000` / `600` | 并发、行数与时长上限（[配额与中止](export-credential.zh-CN.md#64-配额与中止)） |
-| `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 否 | `72` | 签发凭证的有效期上限 |
+| `GATEWAY_MYSQL_EXPORT_QUERY_TIMEOUT_SECONDS` | 否 | `60` | 单条导出语句开始返回行前的执行超时（秒）；`0` 表示不限制 |
+| `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 否 | `720` | 签发凭证的有效期上限（小时）；管理端手动签发可按小时/天/周/月填写 |
 | `GATEWAY_MYSQL_EXPORT_FETCH_BATCH` | 否 | `10000` | 每次从上游 `fetchmany` 的行数（100-1000000） |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_HOST` | 自动签发时必填 | 空 | 客户端可达的导出地址；留空且监听为通配地址时只截断不签发（6.6） |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_PORT` | 否 | `0` | `0` = 使用 `MYSQL_EXPORT_PORT`；端口映射与监听端口不一致时（如容器 3307、宿主 13307）必须显式配置 |

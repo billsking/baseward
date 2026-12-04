@@ -100,6 +100,42 @@ def candidate_labels(datasources) -> str:
     return "、".join(candidate_label(item) for item in datasources[:CANDIDATE_LIMIT])
 
 
+def write_denied_message(
+    decision,
+    datasource,
+    policies,
+    *,
+    channel: str,
+    force_read_only: bool,
+) -> str:
+    """Name the datasource and the real cause; the export channel's blanket read-only is not a database policy."""
+    database = decision.database or ""
+    configured_read_only = {
+        item.name: item.is_read_only for item in policies
+    }.get(database, True)
+    if force_read_only:
+        if configured_read_only:
+            state = f"数据源 {datasource.name} 的库 {database} 本身也配置为只读"
+        else:
+            state = (
+                f"数据源 {datasource.name} 的库 {database} 配置为可写，"
+                "本次拒绝来自导出通道而非库级策略"
+            )
+        if channel == "mcp_export":
+            return (
+                f"导出凭证只接受只读语句，不执行写操作：{state}；"
+                "如需写入请由管理员手动签发凭证，或改用 MCP execute_sql"
+            )
+        return (
+            "agent 自动签发的导出凭证恒为只读，不执行写操作："
+            f"{state}；如需写入，请由管理员在后台手动签发凭证，或使用 MCP execute_sql"
+        )
+    return (
+        f"数据源 {datasource.name} 的库 {database} 为只读，禁止写操作；"
+        "跨库写语句的任一目标库只读即拒绝"
+    )
+
+
 DRIVER_MODULE_ROOTS = frozenset({"pymysql", "aiomysql"})
 
 
@@ -317,6 +353,14 @@ async def prepare_read(
     )
     if not decision.allowed:
         message = decision.message
+        if decision.code == policy.WRITE_ON_READONLY:
+            message = write_denied_message(
+                decision,
+                datasource,
+                policies,
+                channel=channel,
+                force_read_only=force_read_only,
+            )
         denied_database = (
             decision.database
             if decision.code == policy.WRITE_ON_READONLY and decision.database

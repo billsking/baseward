@@ -122,7 +122,7 @@ async def test_issue_returns_password_once_and_stores_only_auth_string(env, capl
     assert password not in str(issue_audit[0])
 
 
-@pytest.mark.parametrize("ttl_hours", [0, 73, -1])
+@pytest.mark.parametrize("ttl_hours", [0, 721, -1])
 async def test_issue_ttl_out_of_range(env, ttl_hours: int):
     with pytest.raises(ValidationError):
         await _issue(env, ttl_hours=ttl_hours)

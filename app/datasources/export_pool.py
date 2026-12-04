@@ -164,27 +164,48 @@ class ExportPool:
             )
         except Exception as exc:  # noqa: BLE001
             raise _connection_error(exc) from exc
+        aborted = False
         try:
             try:
                 await conn.select_db(database)
             except Exception as exc:  # noqa: BLE001 - missing database / no privilege is a connection error
                 raise _connection_error(exc) from exc
             cursor = await conn.cursor(aiomysql.SSCursor)
+            thread_id = int(conn.thread_id())
             try:
-                await cursor.execute(sql)
+                await self._execute_with_timeout(cursor, sql, datasource, thread_id)
+            except TimeoutError:
+                aborted = True
+                raise
             except Exception:
                 await self._close_cursor(cursor)
                 raise
             try:
                 yield ExportCursor(
                     cursor=cursor,
-                    thread_id=int(conn.thread_id()),
+                    thread_id=thread_id,
                     description=cursor.description,
                 )
             finally:
                 await self._close_cursor(cursor)
         finally:
+            if aborted:
+                # A cancelled statement leaves unread packets; never return that connection to the pool.
+                conn.close()
             pool.release(conn)
+
+    async def _execute_with_timeout(
+        self, cursor, sql: str, datasource, thread_id: int
+    ) -> None:
+        timeout = self._settings.mysql_export_query_timeout_seconds
+        if not timeout:
+            await cursor.execute(sql)
+            return
+        try:
+            await asyncio.wait_for(cursor.execute(sql), timeout=timeout)
+        except TimeoutError:
+            await self.kill_query(datasource, thread_id)
+            raise
 
     async def kill_query(self, datasource, thread_id: int) -> None:
         """Abort the upstream query from another connection; best-effort recovery that only logs failures."""

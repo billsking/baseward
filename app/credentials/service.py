@@ -52,6 +52,31 @@ STATUS_REVOKED = "revoked"
 # so the gw_ prefix rules out collisions such as an admin username starting with "mcp:".
 AUTO_ISSUER_PREFIX = "mcp:"
 AUTO_ISSUER_LIKE = "mcp:gw\\_%"
+# Token plaintexts start with gw_, so an admin username cannot produce this exact prefix by accident.
+AUTO_ISSUER_MARKER = f"{AUTO_ISSUER_PREFIX}gw_"
+
+
+def is_agent_issued(issued_by: str) -> bool:
+    """Auto-issued (agent) credentials carry mcp:<token_prefix>; manual ones carry the admin username."""
+    return (issued_by or "").startswith(AUTO_ISSUER_MARKER)
+
+
+# Manual issuance accepts these units; the admin console converts to hours before validation.
+TTL_UNIT_HOURS = {"hours": 1, "days": 24, "weeks": 24 * 7, "months": 24 * 30}
+
+
+def ttl_hours_from(value: int, unit: str) -> int:
+    """Convert a manual-issuance lifetime to hours; the max bound is checked by issue()."""
+    multiplier = TTL_UNIT_HOURS.get((unit or "").strip().lower())
+    if multiplier is None:
+        raise ValidationError(t("error.credential.ttl_unit_invalid"))
+    try:
+        amount = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(t("error.credential.ttl_value_invalid")) from exc
+    if amount < 1:
+        raise ValidationError(t("error.credential.ttl_value_invalid"))
+    return amount * multiplier
 
 
 class CredentialAuthError(GatewayError):

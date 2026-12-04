@@ -113,7 +113,9 @@ class Settings(BaseSettings):
     mysql_export_max_concurrent: int = Field(default=2, ge=1, le=64)
     mysql_export_max_rows: int = Field(default=1_000_000, ge=1, le=100_000_000)
     mysql_export_max_seconds: int = Field(default=600, ge=1, le=86400)
-    mysql_export_max_ttl_hours: int = Field(default=72, ge=1, le=720)
+    # Wall-clock budget for one exported statement to start returning rows; 0 disables it.
+    mysql_export_query_timeout_seconds: float = Field(default=60.0, ge=0, le=86400)
+    mysql_export_max_ttl_hours: int = Field(default=720, ge=1, le=720)
     mysql_export_fetch_batch: int = Field(default=10_000, ge=100, le=1_000_000)
     mysql_export_advertise_host: str = ""
     mysql_export_advertise_port: int = Field(default=0, ge=0, le=65535)

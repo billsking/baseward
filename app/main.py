@@ -62,6 +62,11 @@ async def _management_db_ready(services: Services) -> bool:
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved = settings or load_settings()
     configure_logging(resolved.log_level, resolved.log_format)
+    if not resolved.cookie_secure:
+        logger.warning(
+            "GATEWAY_COOKIE_SECURE=false：admin 会话 Cookie 不带 Secure 标记；"
+            "请仅在内网使用，或在反向代理终止 TLS 后将 GATEWAY_COOKIE_SECURE 设为 true"
+        )
 
     services = Services(resolved)
     metrics = Metrics(services) if resolved.metrics_enabled else None

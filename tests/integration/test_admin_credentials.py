@@ -41,6 +41,32 @@ async def test_credentials_require_admin(env):
     assert form.status_code == 401
 
 
+async def test_issue_accepts_week_lifetime_unit(env):
+    csrf = await admin_login(env)
+    token_id, datasource_id = await _ids(env)
+    before = {row.account_name for row in await env.services.credentials.list_all()}
+    response = await env.client.post(
+        "/admin/credentials/new",
+        data={
+            "_csrf": csrf,
+            "token_id": token_id,
+            "datasource_id": datasource_id,
+            "default_database": env.biz_db,
+            "ttl_value": 1,
+            "ttl_unit": "weeks",
+        },
+    )
+    assert response.status_code == 200, response.text
+    rows = [
+        row
+        for row in await env.services.credentials.list_all()
+        if row.account_name not in before
+    ]
+    assert len(rows) == 1
+    lifetime = rows[0].expires_at - rows[0].created_at
+    assert abs(lifetime.total_seconds() - 7 * 24 * 3600) < 120
+
+
 async def test_issue_requires_csrf(env):
     await admin_login(env)
     token_id, datasource_id = await _ids(env)
@@ -66,6 +92,8 @@ async def test_issue_shows_plaintext_once_and_list_hides_it(env):
     assert form.status_code == 200
     assert "导出通道未启用" in form.text
     assert "签发" in form.text
+    assert 'name="ttl_unit"' in form.text
+    assert 'value="months"' in form.text
 
     response = await env.client.post(
         "/admin/credentials/new",
@@ -264,7 +292,7 @@ async def test_issue_without_available_database_blocks_form_and_post(env):
         await env.services.datasources.delete(datasource.id)
 
 
-@pytest.mark.parametrize("ttl", [0, -1, 73, 1000])
+@pytest.mark.parametrize("ttl", [0, -1, 721, 1000])
 async def test_issue_ttl_out_of_range_rejected(env, ttl):
     csrf = await admin_login(env)
     token_id, datasource_id = await _ids(env)

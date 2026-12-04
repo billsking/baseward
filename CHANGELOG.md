@@ -62,6 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are writable), `no-new-privileges`, all Linux capabilities dropped, `init`, and a 30-second
   graceful shutdown. The runtime image no longer installs `curl`; its healthcheck uses the
   bundled Python, shrinking the image and its vulnerability surface.
+- Manual export credentials issued in the admin console now follow the per-database read/write
+  policy: writable databases accept INSERT/UPDATE/DELETE subject to the existing WHERE, row-cap
+  and timeout rules, while agent-issued credentials stay read-only. The admin issuance form
+  accepts lifetimes in hours, days, weeks or months (a month is 30 days) and
+  `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` now defaults to 720.
 
 ### Security
 

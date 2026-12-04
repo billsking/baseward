@@ -80,7 +80,7 @@ Write operations return `columns=[]` and `rows=[]`, `row_count` is the number of
 Errors are returned with MCP `isError=true`, and the text is JSON:
 
 ```json
-{"error": {"code": "WRITE_ON_READONLY", "message": "数据源 demo 为只读，禁止写操作", "request_id": "..."}}
+{"error": {"code": "WRITE_ON_READONLY", "message": "数据源 demo 的库 report 为只读，禁止写操作；跨库写语句的任一目标库只读即拒绝", "request_id": "..."}}
 ```
 
 Tool execution, admission-control and missing-principal errors use this JSON inside MCP `isError=true` responses. HTTP authentication rejections and `/api/exchange` errors use the same `{"error": {"code", "message", "request_id"}}` body with the appropriate HTTP status. `request_id` equals the HTTP response's `X-Request-ID`, the audit row for that call, and the `request_id` field on log lines, so one failing agent call can be traced end to end. Send your own `X-Request-ID` (letters, digits, `.`, `_`, `:`, `-`, up to 128 characters) to keep an upstream trace id.
@@ -145,3 +145,5 @@ A call over a cap is rejected immediately with `TOO_MANY_CONCURRENT` or `RATE_LI
 `NO_WHERE` also covers UPDATE/DELETE whose `WHERE` is always true (for example `WHERE 1=1` or `WHERE TRUE`). `QUERY_TIMEOUT` means the statement exceeded `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` and was killed upstream. `WRITE_LIMIT_EXCEEDED` means the UPDATE/DELETE touched more than `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS` rows and was rolled back. `RATE_LIMITED` means the token spent its per-minute budget, and `TOO_MANY_CONCURRENT` means the gateway or the token already has the maximum number of calls in flight; both are transient and safe to retry after a short delay.
 
 The messages of `DATABASE_NOT_EXPOSED` and `DATABASE_DENIED` contain only the database name, not table schemas: the former says an admin has not checked that database into the datasource's accessible databases, the latter says the database is exposed but the token has no authorization for it.
+
+The `WRITE_ON_READONLY` message now names both the datasource and the database (the same database name can be exposed by several datasources). Credentials auto-issued by an agent are always read-only; a rejected write says so and whether the database itself is writable. Credentials issued manually in the admin console may run DML on writable databases.

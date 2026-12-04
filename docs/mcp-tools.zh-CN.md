@@ -80,7 +80,7 @@
 错误以 MCP `isError=true` 返回，文本为 JSON：
 
 ```json
-{"error": {"code": "WRITE_ON_READONLY", "message": "数据源 demo 为只读，禁止写操作", "request_id": "..."}}
+{"error": {"code": "WRITE_ON_READONLY", "message": "数据源 demo 的库 report 为只读，禁止写操作；跨库写语句的任一目标库只读即拒绝", "request_id": "..."}}
 ```
 
 工具执行、准入控制和缺失身份错误都以 MCP `isError=true` 响应携带这段 JSON。HTTP 鉴权拒绝与 `/api/exchange` 错误也使用相同的 `{"error": {"code", "message", "request_id"}}` 响应体，并返回相应的 HTTP 状态码。`request_id` 与 HTTP 响应的 `X-Request-ID`、该次调用的审计记录、日志行里的 `request_id` 完全一致，一次失败的 Agent 调用可以端到端串联。也可以自行传入 `X-Request-ID`（字母、数字、`.`、`_`、`:`、`-`，最长 128 字符）以延续上游链路 id。
@@ -145,3 +145,5 @@
 `NO_WHERE` 同时覆盖 WHERE 恒真的 UPDATE/DELETE（如 `WHERE 1=1`、`WHERE TRUE`）。`QUERY_TIMEOUT` 表示语句超过 `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` 并被上游 KILL；`WRITE_LIMIT_EXCEEDED` 表示 UPDATE/DELETE 影响行数超过 `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`，事务已回滚。`RATE_LIMITED` 表示当前 Token 用完了每分钟配额，`TOO_MANY_CONCURRENT` 表示网关或该 Token 的在途调用已达上限；两者都是瞬时错误，短暂等待后重试即可。
 
 `DATABASE_NOT_EXPOSED` 与 `DATABASE_DENIED` 的消息只含库名、不含表结构：前者说明该库没被管理员勾进数据源的可访问库，后者说明库已暴露但 Token 没有该库授权。
+
+`WRITE_ON_READONLY` 的消息同时给出数据源名与库名（同名库可能挂在多个数据源下）。agent 自动签发的导出凭证恒只读，写语句被拒时会说明这是凭证类型限制、该库本身是否可写；管理端手动签发的凭证在可写库上允许 DML。

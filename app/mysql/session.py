@@ -17,7 +17,7 @@ from mysql_mimic.results import AllowedResult
 from mysql_mimic.schema import Column, InfoSchema
 from sqlglot.errors import ParseError
 
-from app.credentials.service import CredentialAuthError
+from app.credentials.service import CredentialAuthError, is_agent_issued
 from app.datasources.databases import exclude_system_schemas
 from app.mysql import streaming
 from app.mysql.errors import format_message
@@ -28,6 +28,7 @@ from app.mysql.identity import (
     client_ip_of,
 )
 from app.query import pipeline as query_pipeline
+from app.query import write as write_exec
 from app.query.pipeline import GatewayError
 from app.sanitize import error_detail
 
@@ -46,6 +47,8 @@ _ERRNO_BY_CODE = {
     EXPORT_CONCURRENCY_LIMIT: ErrorCode.CON_COUNT_ERROR,
     "EXPORT_ROW_LIMIT": ErrorCode.UNKNOWN_ERROR,
     "EXPORT_TIME_LIMIT": ErrorCode.UNKNOWN_ERROR,
+    "WRITE_LIMIT_EXCEEDED": ErrorCode.UNKNOWN_ERROR,
+    "QUERY_TIMEOUT": ErrorCode.UNKNOWN_ERROR,
     "AUDIT_UNAVAILABLE": ErrorCode.UNKNOWN_ERROR,
     "DB_UNAVAILABLE": ErrorCode.UNKNOWN_ERROR,
     "DB_ERROR": ErrorCode.UNKNOWN_ERROR,
@@ -205,7 +208,9 @@ class ExportSession(Session):
                 sql=sql,
                 database=self.database,
                 channel="mysql_export",
-                force_read_only=True,
+                # Agent-minted credentials stay read-only; only admin-issued ones follow the
+                # per-database write policy. DDL and unconditional DML are still denied upstream.
+                force_read_only=is_agent_issued(ctx.credential.issued_by),
                 engine_provider=self._services.export_pool.scope_engine,
                 request_id=request_id,
                 started_at=started,
@@ -213,6 +218,10 @@ class ExportSession(Session):
             )
         except GatewayError as exc:
             await self._raise_gateway(exc, request_id, sql, started)
+
+        if prepared.decision.is_write:
+            await self._execute_write(prepared, request_id, sql, started)
+            return None
 
         if not self.acquire_quota():
             message = "导出通道并发已满，请稍后重试"
@@ -259,6 +268,31 @@ class ExportSession(Session):
             ),
             columns=columns,
         )
+
+    async def _execute_write(
+        self, prepared, request_id: str, sql: str, started: float
+    ) -> None:
+        """Admin-issued credentials run DML over the shared write executor; the OK packet reports 0 affected rows."""
+        if not self.acquire_quota():
+            message = "导出通道并发已满，请稍后重试"
+            await query_pipeline.conclude_denied(
+                self._services, prepared, EXPORT_BUSY, message
+            )
+            raise MysqlError(
+                format_message(EXPORT_CONCURRENCY_LIMIT, message, request_id),
+                ErrorCode.CON_COUNT_ERROR,
+            )
+        try:
+            await write_exec.execute_write(
+                self._services,
+                prepared,
+                timeout=self._settings.mysql_export_query_timeout_seconds or None,
+                max_affected_rows=self._settings.mcp_write_max_affected_rows,
+            )
+        except GatewayError as exc:
+            await self._raise_gateway(exc, request_id, sql, started)
+        finally:
+            self.release_quota()
 
     # ---------- Metadata (the only exit per AC23) ----------
 

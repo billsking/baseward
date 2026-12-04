@@ -64,3 +64,13 @@ async def test_unauthenticated_admin_returns_401_login_page() -> None:
         login = await client.get("/admin/login")
     assert login.status_code == 200
     assert 'action="/admin/login"' in login.text
+
+
+def test_plaintext_cookie_default_logs_warning(monkeypatch) -> None:
+    messages: list[str] = []
+    monkeypatch.setattr(
+        "app.main.logger.warning",
+        lambda message, *args, **kwargs: messages.append(message),
+    )
+    create_app(make_settings())
+    assert any("GATEWAY_COOKIE_SECURE" in message for message in messages)

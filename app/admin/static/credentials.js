@@ -23,10 +23,14 @@
   }
 
   var ttl = document.getElementById("credential-ttl");
-  document.querySelectorAll("[data-ttl]").forEach(function (button) {
+  var ttlUnit = document.getElementById("credential-ttl-unit");
+  document.querySelectorAll("[data-ttl-value]").forEach(function (button) {
     button.addEventListener("click", function () {
       if (ttl) {
-        ttl.value = button.getAttribute("data-ttl");
+        ttl.value = button.getAttribute("data-ttl-value");
+      }
+      if (ttlUnit) {
+        ttlUnit.value = button.getAttribute("data-ttl-unit");
       }
     });
   });
