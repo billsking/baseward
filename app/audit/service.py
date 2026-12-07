@@ -542,6 +542,7 @@ class AuditService:
                     AuditLog.credential_account.like(pattern, escape="\\"),
                     AuditLog.actor_id.like(pattern, escape="\\"),
                     AuditLog.actor_name.like(pattern, escape="\\"),
+                    AuditLog.client_ip.like(pattern, escape="\\"),
                 )
             )
 

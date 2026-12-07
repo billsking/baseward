@@ -132,6 +132,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Password changed; sign in with the new password",
     },
     "flash.retention_saved": {"zh-CN": "审计保留天数已保存", "en": "Audit retention saved"},
+    "flash.health_saved": {
+        "zh-CN": "数据源健康检查间隔已保存，稍后自动生效",
+        "en": "Datasource health check interval saved; it takes effect shortly",
+    },
     "flash.allowlist_saved": {
         "zh-CN": "来源 IP 白名单已保存，立即生效",
         "en": "Source IP allowlist saved and effective immediately",
@@ -171,7 +175,15 @@ MESSAGES: dict[str, dict[str, str]] = {
     "datasource.table.address": {"zh-CN": "地址", "en": "Address"},
     "datasource.table.databases": {"zh-CN": "可访问库", "en": "Accessible databases"},
     "datasource.table.access": {"zh-CN": "读写", "en": "Access"},
+    "datasource.table.health": {"zh-CN": "健康", "en": "Health"},
     "datasource.table.remark": {"zh-CN": "备注", "en": "Remark"},
+    "datasource.health.healthy": {"zh-CN": "健康", "en": "Healthy"},
+    "datasource.health.unhealthy": {"zh-CN": "异常", "en": "Unhealthy"},
+    "datasource.health.unknown": {"zh-CN": "未检查", "en": "Not checked"},
+    "datasource.health.checked": {
+        "zh-CN": "检查于 {time}，耗时 {ms} ms",
+        "en": "Checked {time}, {ms} ms",
+    },
     "datasource.flag_default": {"zh-CN": "默认", "en": "default"},
     "datasource.flag_readonly": {"zh-CN": "只读", "en": "read-only"},
     "datasource.flag_writable": {"zh-CN": "可写", "en": "writable"},
@@ -537,8 +549,8 @@ MESSAGES: dict[str, dict[str, str]] = {
     "audit.to": {"zh-CN": "结束时间（本地）", "en": "To (local)"},
     "audit.keyword": {"zh-CN": "关键词", "en": "Keyword"},
     "audit.keyword_placeholder": {
-        "zh-CN": "SQL / 用户 / 数据源 / 凭证账号",
-        "en": "SQL / user / datasource / credential account",
+        "zh-CN": "SQL / 用户 / 数据源 / 凭证账号 / 客户端 IP",
+        "en": "SQL / user / datasource / credential account / client IP",
     },
     "audit.filter": {"zh-CN": "筛选", "en": "Filter"},
     "audit.reset": {"zh-CN": "重置", "en": "Reset"},
@@ -594,6 +606,16 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "settings.retention_days": {"zh-CN": "保留天数（1-3650）", "en": "Retention days (1-3650)"},
     "settings.save_retention": {"zh-CN": "保存保留天数", "en": "Save retention days"},
+    "settings.health_check": {"zh-CN": "数据源健康检查", "en": "Datasource health checks"},
+    "settings.health_check_hint": {
+        "zh-CN": "按下方间隔对所有启用中的数据源执行 SELECT 1，结果显示在数据源列表；状态仅作运维参考，不影响查询与访问策略。",
+        "en": "Runs SELECT 1 against every enabled datasource at the interval below; the result shows on the datasources page. Status is informational only and never affects queries or access policy.",
+    },
+    "settings.health_interval": {
+        "zh-CN": "检查间隔（秒，0 关闭，最小 10）",
+        "en": "Check interval (seconds; 0 disables, minimum 10)",
+    },
+    "settings.save_health": {"zh-CN": "保存健康检查设置", "en": "Save health check settings"},
     "settings.confirm_cleanup": {
         "zh-CN": "将立即删除超过保留期的审计记录，确认？",
         "en": "Audit records past the retention period will be deleted now. Continue?",

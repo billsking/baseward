@@ -236,6 +236,33 @@ async def test_credential_account_is_written_and_searchable(env):
     assert rows[0].request_id == denied_id
 
 
+async def test_client_ip_is_written_and_searchable(env):
+    ds = await _ds(env)
+    principal = Principal("tester", 1, env.token[:10])
+
+    denied_id = str(uuid4())
+    await env.services.audit.record_denied(
+        denied_id,
+        "mysql_export",
+        principal,
+        ds,
+        "mysql_query",
+        None,
+        "198.51.100.23",
+        "IP_NOT_ALLOWED",
+        "来源不在白名单",
+    )
+    row = await env.services.audit.get(denied_id)
+    assert row.client_ip == "198.51.100.23"
+
+    rows, total = await env.services.audit.query({"q": "198.51.100.23"}, page=1)
+    assert total == 1
+    assert rows[0].request_id == denied_id
+
+    _, total = await env.services.audit.query({"q": "198.51.100"}, page=1)
+    assert total == 1
+
+
 async def test_record_export_auth_failure(env):
     for code, account, user_name in (
         ("CREDENTIAL_NOT_FOUND", None, "unknown"),

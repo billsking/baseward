@@ -282,6 +282,8 @@ def test_render_audit_list_and_detail():
     body = response.body.decode()
     assert "共 1 条" in body
     assert row.request_id in body
+    assert "客户端 IP" in body
+    assert "10.0.0.8" in body
 
     response = render(
         make_request("/admin/audit/" + row.request_id),

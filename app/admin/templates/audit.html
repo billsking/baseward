@@ -52,7 +52,7 @@
   <div class="table-wrap">
     <table class="table">
       <thead>
-        <tr><th>{{ t("common.time") }}</th><th>{{ t("audit.table.event") }}</th><th>{{ t("common.user") }}</th><th>{{ t("column.actor") }}</th><th>{{ t("audit.table.credential") }}</th><th>{{ t("common.datasource") }}</th><th>{{ t("common.database") }}</th><th>{{ t("common.tool") }}</th><th>{{ t("common.status") }}</th><th>{{ t("audit.table.deny") }}</th><th>{{ t("common.duration") }}</th><th>{{ t("audit.table.rows") }}</th><th></th></tr>
+        <tr><th>{{ t("common.time") }}</th><th>{{ t("audit.table.event") }}</th><th>{{ t("common.user") }}</th><th>{{ t("column.actor") }}</th><th>{{ t("audit.table.credential") }}</th><th>{{ t("audit.detail.client_ip") }}</th><th>{{ t("common.datasource") }}</th><th>{{ t("common.database") }}</th><th>{{ t("common.tool") }}</th><th>{{ t("common.status") }}</th><th>{{ t("audit.table.deny") }}</th><th>{{ t("common.duration") }}</th><th>{{ t("audit.table.rows") }}</th><th></th></tr>
       </thead>
       <tbody>
         {% for row in rows %}
@@ -62,6 +62,7 @@
           <td>{{ row.user_name }}</td>
           <td>{{ row.actor_name or row.actor_id or '—' }}</td>
           <td class="mono small">{{ row.credential_account or '—' }}</td>
+          <td class="mono small">{{ row.client_ip or '—' }}</td>
           <td>{{ row.datasource_name or '—' }}</td>
           <td class="mono small">{{ row.database_name or '—' }}</td>
           <td>{{ row.tool or '—' }}</td>

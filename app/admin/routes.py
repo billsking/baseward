@@ -16,6 +16,7 @@ from app.admin.rendering import message_context, render, render_error, render_lo
 from app.clock import SHANGHAI, utcnow
 from app.credentials.service import TTL_UNIT_HOURS, ttl_hours_from
 from app.datasources import databases as databases_module
+from app.datasources.health import HEALTH_INTERVAL_SETTING_KEY
 from app.errors import (
     AdminUnauthorized,
     CSRFError,
@@ -319,6 +320,7 @@ async def datasource_list(request: Request) -> Response:
                 ds_id: any(not policy.is_read_only for policy in items)
                 for ds_id, items in policies.items()
             },
+            "health": services.datasource_health.snapshot(),
             **message_context(request),
         },
     )
@@ -1821,12 +1823,13 @@ async def audit_detail(request: Request, request_id: str) -> Response:
 
 
 async def _settings_context(services) -> dict:
-    """Settings page data: audit retention plus the effective source-IP allowlist of both entrypoints."""
+    """Settings page data: audit retention, health-check interval, and both entrypoints' effective allowlists."""
     allowlists = []
     for allowlist in (services.export_allowlist, services.mcp_allowlist):
         allowlists.append(allowlist.view(await allowlist.snapshot()))
     return {
         "retention_days": await services.audit.get_retention_days(),
+        "health_interval": await services.datasources.get_health_interval_seconds(),
         "allowlists": allowlists,
         "export_enabled": services.settings.mysql_export_enabled,
     }
@@ -1886,6 +1889,29 @@ async def settings_retention(request: Request) -> Response:
     except ValidationError as exc:
         return await _settings_page(request, services, session, str(exc), 400)
     return RedirectResponse("/admin/settings?msg=retention_saved", status_code=302)
+
+
+@router.post("/settings/datasource-health")
+async def settings_datasource_health(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    form = await _secured_form(request, session)
+    seconds = _int_field(form, "health_interval_seconds", default=-1)
+    before = await services.datasources.get_health_interval_seconds()
+    try:
+        await services.datasources.set_health_interval_seconds(seconds)
+    except ValidationError as exc:
+        return await _settings_page(request, services, session, str(exc), 400)
+    if before != seconds:
+        await services.audit.record_setting_change(
+            HEALTH_INTERVAL_SETTING_KEY,
+            str(before),
+            str(seconds),
+            session.username,
+            _client_ip(request),
+        )
+    logger.info("管理员 %s 保存数据源健康检查间隔：%s 秒", session.username, seconds)
+    return RedirectResponse("/admin/settings?msg=health_saved", status_code=302)
 
 
 @router.post("/settings/allowlist")

@@ -12,7 +12,7 @@
   <div class="table-wrap">
     <table class="table">
       <thead>
-        <tr><th>{{ t("datasource.table.name") }}</th><th>{{ t("datasource.table.address") }}</th><th>{{ t("datasource.table.databases") }}</th><th>{{ t("datasource.table.access") }}</th><th>{{ t("common.status") }}</th><th>{{ t("datasource.table.remark") }}</th><th class="right">{{ t("common.actions") }}</th></tr>
+        <tr><th>{{ t("datasource.table.name") }}</th><th>{{ t("datasource.table.address") }}</th><th>{{ t("datasource.table.databases") }}</th><th>{{ t("datasource.table.access") }}</th><th>{{ t("common.status") }}</th><th>{{ t("datasource.table.health") }}</th><th>{{ t("datasource.table.remark") }}</th><th class="right">{{ t("common.actions") }}</th></tr>
       </thead>
       <tbody>
         {% for row in rows %}
@@ -43,6 +43,23 @@
           </td>
           <td>
             {% if row.enabled %}<span class="badge badge-success">{{ t("common.enabled") }}</span>{% else %}<span class="badge badge-disabled">{{ t("common.disabled") }}</span>{% endif %}
+          </td>
+          <td>
+            {% if not row.enabled %}
+            <span class="muted">—</span>
+            {% else %}
+            {% set state = (health or {}).get(row.id) %}
+            {% if state is none %}
+            <span class="badge badge-disabled">{{ t("datasource.health.unknown") }}</span>
+            {% elif state.status == "healthy" %}
+            <span class="badge badge-success">{{ t("datasource.health.healthy") }}</span>
+            <div class="muted small">{{ t("datasource.health.checked", time=state.checked_at|dt, ms=state.latency_ms) }}</div>
+            {% else %}
+            <span class="badge badge-error">{{ t("datasource.health.unhealthy") }}</span>
+            {% if state.error %}<div class="small" title="{{ state.error }}">{{ state.error }}</div>{% endif %}
+            <div class="muted small">{{ t("datasource.health.checked", time=state.checked_at|dt, ms=state.latency_ms) }}</div>
+            {% endif %}
+            {% endif %}
           </td>
           <td class="muted">{{ row.remark or '—' }}</td>
           <td class="right actions">

@@ -7,6 +7,12 @@
   }
   var tr = window.tr;
 
+  function setBusy(button, busy) {
+    if (button && window.setButtonBusy) {
+      window.setButtonBusy(button, busy);
+    }
+  }
+
   var form = root.closest("form");
   var payloadInput = root.querySelector('input[name="scope_payload"]');
   var csrfToken = root.getAttribute("data-csrf") || "";
@@ -1030,6 +1036,7 @@
       selectedShown: TABLE_PAGE,
       controller: null,
       timer: null,
+      busyButton: null,
     };
 
     var handle = openDialog({
@@ -1317,7 +1324,7 @@
       databaseSelect.value = current;
     }
 
-    function fetchPage(reset) {
+    function fetchPage(reset, trigger) {
       if (!reset && view.loading) {
         return;
       }
@@ -1331,6 +1338,16 @@
       }
       view.loading = true;
       status.textContent = tr("scope.loading");
+      if (view.busyButton) {
+        setBusy(view.busyButton, false);
+        view.busyButton = null;
+      }
+      var busyButton =
+        trigger === "more" ? loadMore : trigger === "search" ? searchButton : null;
+      if (busyButton) {
+        setBusy(busyButton, true);
+        view.busyButton = busyButton;
+      }
       var controller = window.AbortController ? new AbortController() : null;
       view.controller = controller;
       var params = new URLSearchParams();
@@ -1372,6 +1389,10 @@
           if (view.controller === controller) {
             view.controller = null;
             view.loading = false;
+            if (busyButton && view.busyButton === busyButton) {
+              setBusy(busyButton, false);
+              view.busyButton = null;
+            }
           }
         });
     }
@@ -1503,7 +1524,7 @@
     searchInput.addEventListener("input", scheduleSearch);
     searchButton.addEventListener("click", function () {
       view.q = searchInput.value.trim();
-      fetchPage(true);
+      fetchPage(true, "search");
     });
     databaseSelect.addEventListener("change", function () {
       view.database = databaseSelect.value;
@@ -1524,7 +1545,7 @@
       switchTab("selected");
     });
     loadMore.addEventListener("click", function () {
-      fetchPage(false);
+      fetchPage(false, "more");
     });
     selectedMore.addEventListener("click", function () {
       view.selectedShown += TABLE_PAGE;
@@ -1599,6 +1620,7 @@
       error: "",
       controller: null,
       timer: null,
+      busyButton: null,
     };
 
     var handle = openDialog({
@@ -1774,7 +1796,7 @@
         : "";
     }
 
-    function fetchPage(reset) {
+    function fetchPage(reset, trigger) {
       if (!reset && view.loading) {
         return;
       }
@@ -1788,6 +1810,16 @@
       }
       view.loading = true;
       status.textContent = tr("scope.loading");
+      if (view.busyButton) {
+        setBusy(view.busyButton, false);
+        view.busyButton = null;
+      }
+      var busyButton =
+        trigger === "more" ? loadMore : trigger === "search" ? searchButton : null;
+      if (busyButton) {
+        setBusy(busyButton, true);
+        view.busyButton = busyButton;
+      }
       var controller = window.AbortController ? new AbortController() : null;
       view.controller = controller;
       var params = new URLSearchParams();
@@ -1825,6 +1857,10 @@
           if (view.controller === controller) {
             view.controller = null;
             view.loading = false;
+            if (busyButton && view.busyButton === busyButton) {
+              setBusy(busyButton, false);
+              view.busyButton = null;
+            }
           }
         });
     }
@@ -1880,10 +1916,10 @@
     });
     searchButton.addEventListener("click", function () {
       view.q = searchInput.value.trim();
-      fetchPage(true);
+      fetchPage(true, "search");
     });
     loadMore.addEventListener("click", function () {
-      fetchPage(false);
+      fetchPage(false, "more");
     });
     pickCurrent.addEventListener("click", function () {
       view.list.forEach(function (item) {
@@ -2040,6 +2076,7 @@
         n: parsed.items.length,
       });
       applyButton.disabled = true;
+      setBusy(checkButton, true);
       requestJson("/admin/tokens/scope/resolve", {
         method: "POST",
         headers: {
@@ -2102,6 +2139,9 @@
             )
           );
           applyButton.disabled = true;
+        })
+        .then(function () {
+          setBusy(checkButton, false);
         });
     }
 
@@ -2221,6 +2261,7 @@
             ) {
               return;
             }
+            setBusy(useButton, true);
             requestJson("/admin/tokens/" + token.id + "/scope")
               .then(function (scopeData) {
                 applyScopeDict(
@@ -2230,6 +2271,7 @@
                 handle.close();
               })
               .catch(function (error) {
+                setBusy(useButton, false);
                 window.alert(tr("scope.copy_failed", { error: error.message }));
               });
           });

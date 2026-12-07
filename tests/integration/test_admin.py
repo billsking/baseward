@@ -307,6 +307,7 @@ async def test_audit_list_filter_and_detail(env):
     listing = await env.client.get("/admin/audit?status=denied&q=42")
     assert listing.status_code == 200
     assert request_id in listing.text
+    assert "10.1.2.3" in listing.text
     assert pending_id not in listing.text
 
     detail = await env.client.get(f"/admin/audit/{request_id}")

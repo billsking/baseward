@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% if page_title %}{{ page_title }} · {% endif %}{{ t("app.title") }}</title>
   <link rel="icon" type="image/x-icon" href="/admin/static/favicon.ico">
-  <link rel="stylesheet" href="/admin/static/app.css?v=20261204">
+  <link rel="stylesheet" href="/admin/static/app.css?v=20261207">
 </head>
 <body>
 {% if session %}
@@ -48,7 +48,7 @@
 </main>
 <footer class="footer">{{ t("footer.text") }}</footer>
 <script nonce="{{ request.state.csp_nonce|default('') }}">window.ADMIN_I18N = {{ js_messages | tojson }};</script>
-<script src="/admin/static/app.js"></script>
+<script src="/admin/static/app.js?v=20261207"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

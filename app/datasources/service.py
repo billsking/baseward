@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from typing import Iterable, Sequence
 
@@ -10,14 +11,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import utcnow
-from app.config import Settings
+from app.config import Settings, validate_health_interval
 from app.datasources import databases as databases_module
 from app.datasources.export_pool import ExportPool
+from app.datasources.health import HEALTH_INTERVAL_SETTING_KEY
 from app.datasources.pool import DataSourcePool, test_connection
-from app.db.models import DataSource, DataSourceDatabase
+from app.db.models import DataSource, DataSourceDatabase, SystemSetting
 from app.errors import NotFound, ValidationError
 from app.i18n import t, translate_label
 from app.security.crypto import decrypt_secret, encrypt_secret
+
+logger = logging.getLogger(__name__)
 
 NAME_LIMIT = 64
 HOST_LIMIT = 255
@@ -82,6 +86,7 @@ class DataSourceService:
     ) -> None:
         self._session_factory = session_factory
         self._master_key = settings.master_key_bytes
+        self._health_interval_default = settings.datasource_health_interval_seconds
         self._pool = pool
         self._export_pool = export_pool
 
@@ -321,6 +326,43 @@ class DataSourceService:
                 raise NotFound("数据源不存在")
             row.enabled = 1 if enabled else 0
             row.updated_at = utcnow()
+            await session.commit()
+
+    async def get_health_interval_seconds(self) -> int:
+        """Effective interval: the settings-page value wins, the env default applies until it is saved."""
+        async with self._session_factory() as session:
+            value = await session.scalar(
+                select(SystemSetting.setting_value).where(
+                    SystemSetting.setting_key == HEALTH_INTERVAL_SETTING_KEY
+                )
+            )
+        if value is None:
+            return self._health_interval_default
+        try:
+            return validate_health_interval(int(value))
+        except ValueError:
+            logger.warning("数据源健康检查间隔配置非法，回退默认值：%s", value)
+            return self._health_interval_default
+
+    async def set_health_interval_seconds(self, seconds: int) -> None:
+        try:
+            seconds = validate_health_interval(seconds)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        now = utcnow()
+        async with self._session_factory() as session:
+            row = await session.get(SystemSetting, HEALTH_INTERVAL_SETTING_KEY)
+            if row is None:
+                session.add(
+                    SystemSetting(
+                        setting_key=HEALTH_INTERVAL_SETTING_KEY,
+                        setting_value=str(seconds),
+                        updated_at=now,
+                    )
+                )
+            else:
+                row.setting_value = str(seconds)
+                row.updated_at = now
             await session.commit()
 
     async def test_saved(self, datasource_id: int) -> int:

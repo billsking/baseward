@@ -12,6 +12,63 @@
     });
   };
 
+  function setButtonBusy(button, busy) {
+    if (!button) {
+      return;
+    }
+    if (busy) {
+      if (button.getAttribute("data-busy") === "1") {
+        return;
+      }
+      button.setAttribute("data-busy", "1");
+      button.classList.add("is-loading");
+      button.setAttribute("aria-busy", "true");
+      button.setAttribute("data-prev-disabled", button.disabled ? "1" : "0");
+      button.disabled = true;
+    } else {
+      if (button.getAttribute("data-busy") !== "1") {
+        return;
+      }
+      button.removeAttribute("data-busy");
+      button.classList.remove("is-loading");
+      button.removeAttribute("aria-busy");
+      button.disabled = button.getAttribute("data-prev-disabled") === "1";
+      button.removeAttribute("data-prev-disabled");
+    }
+  }
+  window.setButtonBusy = setButtonBusy;
+
+  // Runs last in the submit bubble, so every page script has already had its
+  // chance to block the submit (validation, confirm dialogs).
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form || form.tagName !== "FORM" || event.defaultPrevented) {
+      return;
+    }
+    if (form.getAttribute("data-submitting") === "1") {
+      event.preventDefault();
+      return;
+    }
+    form.setAttribute("data-submitting", "1");
+    form
+      .querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]')
+      .forEach(function (button) {
+        setButtonBusy(button, true);
+      });
+  });
+
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted) {
+      return;
+    }
+    document.querySelectorAll(".is-loading").forEach(function (button) {
+      setButtonBusy(button, false);
+    });
+    document.querySelectorAll('form[data-submitting="1"]').forEach(function (form) {
+      form.removeAttribute("data-submitting");
+    });
+  });
+
   document.querySelectorAll("form[data-confirm]").forEach(function (form) {
     form.addEventListener("submit", function (event) {
       var message = form.getAttribute("data-confirm");

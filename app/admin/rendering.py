@@ -35,6 +35,7 @@ MESSAGES = {
     "credential_revoked": "flash.credential_revoked",
     "password_changed": "flash.password_changed",
     "retention_saved": "flash.retention_saved",
+    "health_saved": "flash.health_saved",
     "allowlist_saved": "flash.allowlist_saved",
     "cleanup_done": "flash.cleanup_done",
     "short_credential_revoked": "flash.short_credential_revoked",

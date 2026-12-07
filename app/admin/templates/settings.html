@@ -35,6 +35,19 @@
 </section>
 
 <section class="card narrow">
+  <div class="card-head"><h2>{{ t("settings.health_check") }}</h2></div>
+  <p class="muted">{{ t("settings.health_check_hint") }}</p>
+  <form method="post" action="/admin/settings/datasource-health" class="stack">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <label class="field">
+      <span>{{ t("settings.health_interval") }}</span>
+      <input type="number" name="health_interval_seconds" value="{{ health_interval }}" min="0" max="86400" required>
+    </label>
+    <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("settings.save_health") }}</button></div>
+  </form>
+</section>
+
+<section class="card narrow">
   <div class="card-head"><h2>{{ t("settings.allowlist") }}</h2></div>
   <p class="muted">{{ t("settings.allowlist_hint") }}</p>
   {% if not export_enabled %}

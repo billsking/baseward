@@ -27,6 +27,7 @@
 | `GATEWAY_HOST` / `GATEWAY_PORT` | No | `0.0.0.0` / `8080` | In-code settings; Compose uses `GATEWAY_PORT` to map the host port |
 | `GATEWAY_DATASOURCE_POOL_SIZE` / `_MAX_OVERFLOW` | No | `5` / `5` | Connection pool sizing for each business datasource engine (1-200 / 0-200); the worst case per datasource is size + overflow |
 | `GATEWAY_DATASOURCE_POOL_RECYCLE_SECONDS` | No | `3600` | Recycle pooled business connections older than this many seconds (0-86400); `0` means never recycle |
+| `GATEWAY_DATASOURCE_HEALTH_INTERVAL_SECONDS` | No | `60` | Probe enabled datasources every N seconds (0 or 10-86400; `0` disables the checks). This is the bootstrap default only: once saved on the settings page, the DB value wins. Status is shown on the datasources page and never gates queries |
 | `GATEWAY_MYSQL_EXPORT_ENABLED` | No | `false` | Enable the MySQL export channel ([short-lived export credentials](export-credential.md)); when disabled it does not listen and does not load the protocol layer |
 | `GATEWAY_MYSQL_EXPORT_HOST` / `_PORT` | No | `0.0.0.0` / `3307` | Listen address/port inside the container; the port must not be the same as `GATEWAY_PORT` |
 | `GATEWAY_MYSQL_EXPORT_ALLOW_CIDRS` | No | empty | The **initial bootstrap value** of the export channel's source allowlist; once saved on the settings page the DB wins ([source IP allowlist](admin-ui.md#51-source-ip-allowlist)). Empty on both sides = deny all export connections, while the process still starts as normal |

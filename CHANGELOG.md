@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Datasources get a periodic health check: every enabled datasource is probed with `SELECT 1`
+  on a temporary connection, and the datasources page shows its latest status, check time and
+  error. The interval is set on the settings page and takes effect without a restart; the
+  bootstrap default comes from `GATEWAY_DATASOURCE_HEALTH_INTERVAL_SECONDS` (60 seconds,
+  `0` disables). Results are informational only and never gate queries.
 - API tokens accept an optional expiry at creation and expose expiry and last use in the admin
   console. Expired tokens are rejected for MCP authentication, their outstanding short/export
   credentials are rejected, and they cannot issue new derived credentials; `last_used_at` writes
@@ -67,6 +72,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and timeout rules, while agent-issued credentials stay read-only. The admin issuance form
   accepts lifetimes in hours, days, weeks or months (a month is 30 days) and
   `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` now defaults to 720.
+- The audit list carries a Client IP column, and the keyword filter now also matches `client_ip`,
+  so entries denied by the IP allowlist can be found by address instead of opening each detail page
+  to read it.
 
 ### Security
 

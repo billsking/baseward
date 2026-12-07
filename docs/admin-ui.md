@@ -7,8 +7,8 @@
 - **Policy and masking**: datasource master switch plus per-database read/write switches (5.3); manual rules (database / table / column + `mask/hash/null/off`), where the database is a dropdown of that datasource's accessible databases and the table and column inputs support dropdown autocomplete and fuzzy search; notes on the automatic keywords.
 - **Tokens**: create (kind: access or exchange; optional expiry; can be narrowed to datasource / database / table / column, plaintext shown only once), inspect expiry and last use, edit the granted scope (no plaintext rotation, effective immediately), disable (effective immediately), delete. Expired tokens and their derived credentials are rejected.
 - **Short credentials**: inspect the short credentials minted by exchange tokens (actor, source IP, expiry, last use) and revoke them early (5.4).
-- **Audit**: filter by time (entered in Asia/Shanghai), user, datasource, status and keyword, 50 entries per page; the list and the detail view carry a "Database" column (`—` when nothing was recorded), and the detail view carries the full SQL, the error and the denial reason.
-- **Settings**: change the password (all old sessions are invalidated immediately), audit retention days, purge expired audit records now, source IP allowlist (5.1).
+- **Audit**: filter by time (entered in Asia/Shanghai), user, datasource, status and keyword, 50 entries per page; the list and the detail view carry a "Database" and a "Client IP" column (`—` when nothing was recorded), and the keyword also matches the client IP so a denied source can be located and added to the allowlist; the detail view carries the full SQL, the error and the denial reason.
+- **Settings**: change the password (all old sessions are invalidated immediately), audit retention days, datasource health-check interval (5.5), purge expired audit records now, source IP allowlist (5.1).
 - **Language**: Chinese and English. The first visit selects a language from the browser's `Accept-Language`; the "中文 / EN" switch in the top right remembers the choice (cookie `gw_admin_lang`), and `?lang=en` switches explicitly. The MCP-side language is decided by `GATEWAY_MCP_LANGUAGE`.
 
 Every logged-in POST is CSRF-checked; the session cookie is `HttpOnly`, `SameSite=Lax`, `Path=/admin`, valid for 8 hours.
@@ -61,3 +61,12 @@ A datasource still corresponds to one host plus one connection account, but it c
 - **Short credentials page**: lists the credential prefix, parent exchange token, actor (id / nickname / provider), source IP, expiry, last use and status (active / expired / revoked). Early revocation takes effect immediately and is audited.
 - **Automatic supersede and cleanup**: exchanging again for the same exchange token + actor immediately revokes the previous active credential; expired rows are purged daily at 03:00 alongside audit cleanup.
 - See [credential exchange](exchange-credential.md) for the contract and endpoint details.
+
+## 5.5 Datasource health checks
+
+- Every enabled datasource is probed with `SELECT 1` on a temporary connection (the same contract as the "Test" button), one at a time; disabled datasources are not probed and show `—`.
+- The interval is set on the settings page (0 or 10-86400 seconds; `0` disables the checks) and takes effect within about 15 seconds without a restart. `GATEWAY_DATASOURCE_HEALTH_INTERVAL_SECONDS` (default 60) is only the bootstrap default — once saved from the page, the DB value wins.
+- The datasources page shows healthy / unhealthy / not-checked per enabled datasource together with the check time, and on failure the error message.
+- **Informational only**: the result never disables a datasource, changes policy or gates queries. A flapping upstream cannot take the datasource out of service; query failures are still reported per call as before.
+- The latest result is in-memory, so a restart starts from "not checked" until the first round completes (immediately at startup).
+- Every actual change of the interval is audited as `setting_change` (`old ⇒ new`); saving an identical value writes nothing.

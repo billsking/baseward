@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 MASTER_KEY_BYTES = 32
 RETENTION_MIN_DAYS = 1
 RETENTION_MAX_DAYS = 3650
+# 0 disables health checks; any enabled interval must leave the upstream breathing room.
+HEALTH_INTERVAL_MIN_ACTIVE = 10
+HEALTH_INTERVAL_MAX = 86400
 # A wildcard listen address cannot yield a client-reachable address, so auto-issue must degrade.
 WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]", "*"})
 
@@ -52,6 +55,16 @@ def _as_async_url(url: URL) -> URL:
         if "+" not in url.drivername or driver not in _ASYNC_POSTGRES_DRIVERS:
             url = url.set(drivername="postgresql+asyncpg")
     return url
+
+
+def validate_health_interval(seconds: int) -> int:
+    """0 disables the periodic check; otherwise the interval must be 10-86400 seconds."""
+    seconds = int(seconds)
+    if seconds != 0 and not HEALTH_INTERVAL_MIN_ACTIVE <= seconds <= HEALTH_INTERVAL_MAX:
+        raise ValueError(
+            f"数据源健康检查间隔必须为 0（关闭）或 {HEALTH_INTERVAL_MIN_ACTIVE}-{HEALTH_INTERVAL_MAX} 秒"
+        )
+    return seconds
 
 
 class Settings(BaseSettings):
@@ -102,6 +115,9 @@ class Settings(BaseSettings):
     datasource_pool_max_overflow: int = Field(default=5, ge=0, le=200)
     # 0 disables pool recycling.
     datasource_pool_recycle_seconds: int = Field(default=3600, ge=0, le=86400)
+    # Periodic SELECT 1 against enabled datasources; the admin settings page can override this
+    # default at runtime (0 = disabled).
+    datasource_health_interval_seconds: int = Field(default=60, ge=0, le=HEALTH_INTERVAL_MAX)
 
     mysql_export_enabled: bool = False
     mysql_export_host: str = "0.0.0.0"
@@ -138,6 +154,11 @@ class Settings(BaseSettings):
 
     exchange_ttl_minutes: int = Field(default=15, ge=1, le=1440)
     exchange_max_ttl_minutes: int = Field(default=60, ge=1, le=1440)
+
+    @field_validator("datasource_health_interval_seconds")
+    @classmethod
+    def _validate_health_interval(cls, value: int) -> int:
+        return validate_health_interval(value)
 
     @field_validator("trusted_proxies")
     @classmethod

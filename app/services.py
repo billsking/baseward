@@ -10,6 +10,7 @@ from app.audit.service import AuditService
 from app.config import Settings
 from app.credentials.service import CredentialService
 from app.datasources.export_pool import ExportPool
+from app.datasources.health import HealthRegistry
 from app.datasources.pool import DataSourcePool
 from app.datasources.service import DataSourceService
 from app.db.schema import create_management_engine, create_session_factory
@@ -30,6 +31,7 @@ class Services:
         self.session_factory: async_sessionmaker[AsyncSession] = create_session_factory(self.engine)
         self.pool = DataSourcePool(settings)
         self.export_pool = ExportPool(settings)
+        self.datasource_health = HealthRegistry()
         self.mcp_limiter = McpLimiter(
             settings.mcp_max_concurrent,
             settings.mcp_max_concurrent_per_token,

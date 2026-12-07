@@ -79,6 +79,9 @@
 
   function fail(message) {
     setStatus(message, true);
+    if (refreshButton) {
+      window.setButtonBusy(refreshButton, false);
+    }
     if (mode === "edit") {
       refreshButton.disabled = true;
     }
@@ -97,6 +100,9 @@
       });
     }
     setStatus(window.tr("db_loading"), false);
+    if (refreshButton) {
+      window.setButtonBusy(refreshButton, true);
+    }
     fetch(refreshUrl, { method: "POST", body: data, credentials: "same-origin" })
       .then(function (response) {
         return response.json().then(function (body) {
@@ -122,7 +128,9 @@
         render(names, previous);
         rebuildDefault();
         setStatus(window.tr("db_loaded", { n: names.length }), false);
-        if (refreshButton) refreshButton.disabled = false;
+        if (refreshButton) {
+          window.setButtonBusy(refreshButton, false);
+        }
         if (submitButton) submitButton.disabled = false;
       })
       .catch(function () {

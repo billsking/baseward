@@ -27,6 +27,7 @@
 | `GATEWAY_HOST` / `GATEWAY_PORT` | 否 | `0.0.0.0` / `8080` | 代码内配置项；Compose 用 `GATEWAY_PORT` 映射宿主端口 |
 | `GATEWAY_DATASOURCE_POOL_SIZE` / `_MAX_OVERFLOW` | 否 | `5` / `5` | 每个业务数据源引擎的连接池大小（1-200 / 0-200）；单数据源最坏情况为两者之和 |
 | `GATEWAY_DATASOURCE_POOL_RECYCLE_SECONDS` | 否 | `3600` | 业务连接超过该秒数后重建（0-86400）；`0` 表示不回收 |
+| `GATEWAY_DATASOURCE_HEALTH_INTERVAL_SECONDS` | 否 | `60` | 每隔 N 秒对启用中的数据源执行一次探测（0 或 10-86400；`0` 关闭）。仅为首次启动的默认值：在设置页保存过后以数据库值为准。状态只展示在数据源列表，不参与查询与策略判定 |
 | `GATEWAY_MYSQL_EXPORT_ENABLED` | 否 | `false` | 开启 MySQL 导出通道（[临时导出账号](export-credential.zh-CN.md)）；关闭时不监听、不加载协议层 |
 | `GATEWAY_MYSQL_EXPORT_HOST` / `_PORT` | 否 | `0.0.0.0` / `3307` | 容器内监听地址/端口；端口不得与 `GATEWAY_PORT` 相同 |
 | `GATEWAY_MYSQL_EXPORT_ALLOW_CIDRS` | 否 | 空 | 导出通道来源白名单的**首次引导值**；设置页保存过则以 DB 为准（[来源 IP 白名单](admin-ui.zh-CN.md#51-来源-ip-白名单)）。两边都空 = 拒绝所有导出连接，进程照常启动 |

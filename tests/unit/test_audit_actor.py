@@ -138,3 +138,13 @@ async def test_q_covers_actor_columns(audit) -> None:
     assert total == 1
     _, total = await audit.query({"q": "lisi001"})
     assert total == 1
+
+
+async def test_q_covers_client_ip(audit) -> None:
+    await _write_intent(audit, ACTOR)
+    _, total = await audit.query({"q": "127.0.0.1"})
+    assert total == 1
+    _, total = await audit.query({"q": "127.0.0"})
+    assert total == 1
+    _, total = await audit.query({"q": "192.0.2.1"})
+    assert total == 0
