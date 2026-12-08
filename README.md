@@ -142,16 +142,17 @@ Docker 20.10+ is required). `127.0.0.1` inside the container points at the conta
 |---|---|
 | Five MCP tools | `list_datasources`, `describe_datasource`, `search_objects`, `execute_sql`, `issue_export_credential` |
 | Token scopes | datasource → database → table → column; an empty level means everything at that level, never beyond the datasource's exposed databases; `SELECT *` is rewritten to the allowed columns |
-| SQL policy | AST default deny: DDL, `GRANT`, `CALL`, multi-statement, locking reads, `INTO OUTFILE`, and writes without `WHERE` |
+| SQL policy | AST default deny: DDL, `GRANT`, `CALL`, multi-statement, locking reads, `INTO OUTFILE`, executable comments (`/*! ... */`), and writes without `WHERE` (always-true predicates included); subqueries in `UPDATE`/`DELETE` join predicates are scope-checked |
 | Multi-database | one datasource exposes several schemas; usable = exposed ∩ authorized; read/write is decided per database |
+| Datasource health | every enabled datasource is probed with `SELECT 1` on a configurable interval; the admin console shows healthy / unhealthy / not checked with the check time and latency, and a failure never gates queries |
 | Upstream engines | the MySQL protocol family: MySQL, MariaDB, Percona, Aurora/RDS MySQL, TiDB, OceanBase, PolarDB, TDSQL — policy verified on MySQL 8.0, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4, see [docs/compatibility.md](docs/compatibility.md) |
 | Masking | automatic keyword detection (phone, email, ID card, name, address, password) plus manual `mask/hash/null/off` rules |
 | Audit | intent is written before execution and updated afterwards; execution is blocked when the audit store is unavailable |
-| AI audit reports | cron-scheduled or manually triggered LLM reports that highlight bulk exports, dangerous statements and access to masked tables; raw SQL never leaves the gateway |
-| Export credentials | MySQL-protocol proxy bound to the source IP; agent-issued credentials are read-only, admin-issued ones follow the per-database write policy; oversized MCP results hand off automatically |
+| AI audit reports | cron-scheduled or manually triggered LLM reports that highlight bulk exports, dangerous statements and access to masked tables; raw SQL never leaves the gateway ([details](#ai-audit-reports)) |
+| Export credentials | MySQL-protocol proxy bound to the source IP; short-term accounts have a fixed TTL, long-term accounts take a custom name and a day-level lifetime; agent-issued credentials are read-only, admin-issued ones follow the per-database write policy; each exported statement has a timeout; oversized MCP results hand off automatically |
 | Per-DingTalk-user credentials | OpenClaw bridge plugin exchanges the host-trusted sender id for a short-lived credential bound to that actor and source IP; the exchange token itself cannot query data |
 | Dual-identity audit | bot/agent calls record both the token owner and the real end user (`actor_provider` / `actor_id`), filterable in the admin console |
-| Admin console | datasources, policies, masking rules, token scopes, audit search, settings; Chinese/English UI chosen from `?lang=`, a cookie or `Accept-Language`; CSRF protection and HttpOnly sessions |
+| Admin console | datasources and health checks, policies, masking rules, token scopes, audit search, AI reports, settings; Chinese/English UI chosen from `?lang=`, a cookie or `Accept-Language`; CSRF protection and HttpOnly sessions |
 
 ## MCP tools
 
@@ -164,6 +165,34 @@ Docker 20.10+ is required). `127.0.0.1` inside the container points at the conta
 | `issue_export_credential` | Exchange a `SELECT` for a short-lived MySQL credential |
 
 Tool schemas, authorization rules and error codes: [docs/mcp-tools.md](docs/mcp-tools.md). Export protocol: [docs/export-credential.md](docs/export-credential.md).
+
+## AI audit reports
+
+The audit log records every call, but nobody reads it until something goes wrong. BaseWard can turn
+it into a risk report written by an LLM, without handing the model your data.
+
+- **What is highlighted.** Bulk exports (a single `mysql_export` that completed or was interrupted
+  at 10,000+ rows), dangerous statements (`DROP` / `TRUNCATE` / `ALTER` / `CREATE` / `RENAME` /
+  `GRANT` / `REVOKE`), bulk writes (`UPDATE` / `DELETE` affecting 1,000+ rows) and access to tables
+  covered by masking rules.
+- **What leaves the gateway.** Only aggregates — status, tool and event distributions, top users
+  and datasources, denial reasons, off-hours activity — plus risk-event metadata (account, time,
+  datasource/database, statement type, row counts). Statement types and touched tables are parsed
+  locally; raw SQL is never sent to the model.
+- **When it runs.** Enable it on the settings page with an OpenAI-compatible endpoint (base URL,
+  model, API key; `/chat/completions` is appended), then generate on a 5-field cron schedule
+  (Asia/Shanghai) or on demand from the AI reports page — over a 1-720 hour lookback window for
+  scheduled runs (default 24), or a window of up to 31 days for manual runs.
+- **Operational safety.** The API key is encrypted with a purpose-derived subkey and never appears
+  in logs or audits; the system prompt is editable (up to 4,000 characters, blank restores the
+  built-in Chinese/English default) and changes are audited as length summaries only; every
+  generation is audited as `event_type=ai_report`; a unique `slot_key` deduplicates scheduled runs
+  across replicas, and runs stuck for 30 minutes are marked failed.
+- **Reading the result.** Reports are listed in the admin console, rendered as sanitized Markdown
+  (raw HTML escaped), and the raw Markdown stays downloadable.
+
+The full field reference and generated report format are in
+[docs/admin-ui.md](docs/admin-ui.md) (section 5.6).
 
 ## One bot, one credential per DingTalk user
 

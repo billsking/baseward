@@ -123,16 +123,17 @@ GRANT CREATE, ALTER, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON db_gat
 |---|---|
 | 五个 MCP 工具 | `list_datasources`、`describe_datasource`、`search_objects`、`execute_sql`、`issue_export_credential` |
 | Token 授权 | 数据源 → 库 → 表 → 字段四级；任一层留空表示该层全部，但任何「全部」都不越过数据源的可访问库；`SELECT *` 自动改写为允许字段 |
-| SQL 策略 | AST 默认拒绝：DDL、`GRANT`、`CALL`、多语句、锁读、`INTO OUTFILE`、无 `WHERE` 写 |
+| SQL 策略 | AST 默认拒绝：DDL、`GRANT`、`CALL`、多语句、锁读、`INTO OUTFILE`、可执行注释（`/*! ... */`）、无 `WHERE` 写（含恒真条件）；`UPDATE`/`DELETE` 的 JOIN 子查询也会做授权校验 |
 | 多库数据源 | 一个数据源暴露同实例多个库；可用库 = 可访问库 ∩ 已授权库；读写按库独立判定 |
+| 数据源健康检查 | 按可配置周期用 `SELECT 1` 探测所有启用的数据源；管理端显示健康 / 异常 / 未检查、检查时间与耗时，探测结果只作展示，不影响查询 |
 | 上游引擎 | MySQL 协议族：MySQL、MariaDB、Percona、Aurora/RDS MySQL、TiDB、OceanBase、PolarDB、TDSQL——策略在 MySQL 8.0、MariaDB 11.8、TiDB v8.5、OceanBase CE 4.4 上实测通过，OceanBase 的两个部署前提见 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) |
 | 脱敏 | 按列名自动识别 phone/email/身份证/姓名/地址/密码等；支持手动 `mask/hash/null/off` |
 | 审计 | 执行前写意图、结束更新状态；审计库不可用时拒绝执行 |
-| AI 审计报告 | 按 cron 定时或手动触发大模型生成报告，重点标记大批量导出、危险语句与敏感表访问；SQL 原文不出网关 |
-| 导出凭证 | MySQL 协议代理，凭证绑定来源 IP；agent 自助签发的凭证只读，后台手动签发的凭证按库级策略可写；MCP 结果超限时自动交接 |
+| AI 审计报告 | 按 cron 定时或手动触发大模型生成报告，重点标记大批量导出、危险语句与敏感表访问；SQL 原文不出网关（[详见](#ai-审计报告)） |
+| 导出凭证 | MySQL 协议代理，凭证绑定来源 IP；短期凭证有效期固定，长期凭证支持自定义账号名并按天设置有效期；agent 自助签发的凭证只读，后台手动签发的凭证按库级策略可写；导出的每条语句都受超时限制；MCP 结果超限时自动交接 |
 | 按钉钉账号分发凭证 | OpenClaw 桥插件把宿主可信的发送者 ID 换发成短期凭证，绑定该行为人与来源 IP；换发令牌本身查不了数据 |
 | 双身份审计 | 机器人/代理平台的调用同时记录令牌属主与真实终端用户（`actor_provider` / `actor_id`），管理端可按行为人筛选 |
-| 管理端 | 数据源、策略、脱敏、Token 授权、审计检索、设置；中英双语（`?lang=`、Cookie 或 `Accept-Language`）；CSRF 校验与 HttpOnly 会话 |
+| 管理端 | 数据源与健康检查、策略、脱敏、Token 授权、审计检索、AI 报告、设置；中英双语（`?lang=`、Cookie 或 `Accept-Language`）；CSRF 校验与 HttpOnly 会话 |
 
 ## MCP 工具
 
@@ -145,6 +146,18 @@ GRANT CREATE, ALTER, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON db_gat
 | `issue_export_credential` | 用一条 SELECT 换短期 MySQL 只读凭证 |
 
 工具参数、授权口径与错误码见 [docs/mcp-tools.zh-CN.md](docs/mcp-tools.zh-CN.md)；导出协议见 [docs/export-credential.zh-CN.md](docs/export-credential.zh-CN.md)。
+
+## AI 审计报告
+
+审计日志会记录每一次调用，但往往要等出了问题才有人去翻。BaseWard 可以让大模型把审计日志写成风险报告，同时不把数据交给模型。
+
+- **重点标记什么。** 大批量导出（单次 `mysql_export` 完成或中断时达到 10,000 行以上）、危险语句（`DROP` / `TRUNCATE` / `ALTER` / `CREATE` / `RENAME` / `GRANT` / `REVOKE`）、大批量写（`UPDATE` / `DELETE` 影响 1,000 行以上），以及命中脱敏规则的表访问。
+- **离开网关的是什么。** 只有聚合数据——状态、工具与事件分布、高频用户和数据源、拒绝原因、非工作时段活动——加上风险事件元数据（账号、时间、数据源/库、语句类型、行数）。语句类型与涉及的表在本地解析，**SQL 原文不会发送给模型**。
+- **什么时候跑。** 在设置页填入 OpenAI 兼容端点（base URL、模型、API Key，自动追加 `/chat/completions`）并启用后，可按 5 段 cron 表达式定时生成（Asia/Shanghai），也可在 AI 报告页手动触发：定时任务的回看窗口为 1-720 小时（默认 24），手动任务最多可选择 31 天。
+- **安全与可靠性。** API Key 用用途派生的子密钥加密，明文不会出现在日志或审计里；系统提示词可编辑（最多 4,000 字符，留空恢复内置中英文默认值），修改只以长度摘要写入审计；每次生成都会落一条 `event_type=ai_report` 审计；`slot_key` 唯一约束让多副本部署下同一时段只生成一次，卡在生成中超过 30 分钟的任务会被标记失败。
+- **怎么看结果。** 报告在管理端列表展示，详情页以清洗后的 Markdown 渲染（原始 HTML 转义），原始 Markdown 始终可下载。
+
+完整字段说明与报告格式见 [docs/admin-ui.zh-CN.md](docs/admin-ui.zh-CN.md)（5.6 节）。
 
 ## 一个机器人，每个钉钉用户一张凭证
 
