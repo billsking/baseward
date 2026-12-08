@@ -29,7 +29,7 @@ X-BaseWard-Actor-Id: manager1234
 X-BaseWard-Actor-Name: 5p2O5Zub        # 可选，base64url(UTF-8)
 Content-Type: application/json
 
-{"ttl_minutes": 15}                     # 可选，缺省用 GATEWAY_EXCHANGE_TTL_MINUTES
+{"ttl_minutes": 15}                     # 可选，缺省用 GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES
 ```
 
 身份头契约与 [actor-identity.zh-CN.md](actor-identity.zh-CN.md#2-请求头契约) 完全一致（provider 必填且匹配 `^[a-z][a-z0-9-]{0,31}$`，id 为 1..128 个可见 ASCII 字符，昵称 base64url）。来源 IP 白名单与 MCP 入口共用同一份配置。
@@ -116,7 +116,7 @@ Authorization: Bearer sc_<短期凭证>
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
-| `GATEWAY_EXCHANGE_TTL_MINUTES` | `15` | 缺省有效期（分钟，1-1440） |
+| `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` | `30` | 短期凭证缺省有效期（分钟，1-1440）；与导出账号共用同一配置 |
 | `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | `60` | 请求可指定的上限（分钟，1-1440）；不得小于缺省值 |
 
 ## 9. OpenClaw 接入

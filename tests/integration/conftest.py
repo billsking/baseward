@@ -444,7 +444,6 @@ def export_allowlist(env: GatewayEnv, settings: Settings) -> IpAllowlist:
 
 async def issue_credential(
     env: GatewayEnv,
-    ttl_hours: int = 1,
     *,
     datasource_id: int | None = None,
     token_id: int | None = None,
@@ -461,7 +460,6 @@ async def issue_credential(
         token_id=token_id,
         datasource_id=datasource.id,
         database=database or datasource.default_database,
-        ttl_hours=ttl_hours,
         admin_username="admin",
         client_ip="127.0.0.1",
     )

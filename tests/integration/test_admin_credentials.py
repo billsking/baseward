@@ -41,7 +41,7 @@ async def test_credentials_require_admin(env):
     assert form.status_code == 401
 
 
-async def test_issue_accepts_week_lifetime_unit(env):
+async def test_issue_short_credential_uses_configured_ttl(env):
     csrf = await admin_login(env)
     token_id, datasource_id = await _ids(env)
     before = {row.account_name for row in await env.services.credentials.list_all()}
@@ -52,8 +52,7 @@ async def test_issue_accepts_week_lifetime_unit(env):
             "token_id": token_id,
             "datasource_id": datasource_id,
             "default_database": env.biz_db,
-            "ttl_value": 1,
-            "ttl_unit": "weeks",
+            "kind": "short",
         },
     )
     assert response.status_code == 200, response.text
@@ -63,8 +62,39 @@ async def test_issue_accepts_week_lifetime_unit(env):
         if row.account_name not in before
     ]
     assert len(rows) == 1
+    assert rows[0].kind == "short"
     lifetime = rows[0].expires_at - rows[0].created_at
+    expected = env.settings.short_credential_ttl_minutes * 60
+    assert abs(lifetime.total_seconds() - expected) < 120
+
+
+async def test_issue_long_credential_with_custom_username_and_days(env):
+    csrf = await admin_login(env)
+    token_id, datasource_id = await _ids(env)
+    response = await env.client.post(
+        "/admin/credentials/new",
+        data={
+            "_csrf": csrf,
+            "token_id": token_id,
+            "datasource_id": datasource_id,
+            "default_database": env.biz_db,
+            "kind": "long",
+            "username": "report_reader",
+            "ttl_days": "7",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert "report_reader" in response.text
+    row = next(
+        item
+        for item in await env.services.credentials.list_all()
+        if item.account_name == "report_reader"
+    )
+    assert row.kind == "long"
+    lifetime = row.expires_at - row.created_at
     assert abs(lifetime.total_seconds() - 7 * 24 * 3600) < 120
+    listing = await env.client.get("/admin/credentials")
+    assert "长期" in listing.text
 
 
 async def test_issue_requires_csrf(env):
@@ -77,7 +107,6 @@ async def test_issue_requires_csrf(env):
             "token_id": token_id,
             "datasource_id": datasource_id,
             "default_database": env.biz_db,
-            "ttl_hours": 1,
         },
     )
     assert response.status_code == 400
@@ -92,8 +121,9 @@ async def test_issue_shows_plaintext_once_and_list_hides_it(env):
     assert form.status_code == 200
     assert "导出通道未启用" in form.text
     assert "签发" in form.text
-    assert 'name="ttl_unit"' in form.text
-    assert 'value="months"' in form.text
+    assert 'name="kind"' in form.text
+    assert 'name="username"' in form.text
+    assert 'name="ttl_days"' in form.text
 
     response = await env.client.post(
         "/admin/credentials/new",
@@ -102,7 +132,6 @@ async def test_issue_shows_plaintext_once_and_list_hides_it(env):
             "token_id": token_id,
             "datasource_id": datasource_id,
             "default_database": env.biz_db,
-            "ttl_hours": 1,
         },
     )
     assert response.status_code == 200
@@ -205,7 +234,6 @@ async def test_issue_uses_selected_target_database(env):
                     "token_id": token_id,
                     "datasource_id": datasource.id,
                     "default_database": target_db,
-                    "ttl_hours": 1,
                 },
             )
             assert response.status_code == 200
@@ -244,7 +272,6 @@ async def test_issue_rejects_unauthorized_target_database(env):
                     "token_id": token_row.id,
                     "datasource_id": datasource.id,
                     "default_database": denied_db,
-                    "ttl_hours": 1,
                 },
             )
             assert response.status_code == 400
@@ -282,7 +309,6 @@ async def test_issue_without_available_database_blocks_form_and_post(env):
                 "token_id": token_row.id,
                 "datasource_id": datasource.id,
                 "default_database": env.biz_db,
-                "ttl_hours": 1,
             },
         )
         assert response.status_code == 400
@@ -292,8 +318,8 @@ async def test_issue_without_available_database_blocks_form_and_post(env):
         await env.services.datasources.delete(datasource.id)
 
 
-@pytest.mark.parametrize("ttl", [0, -1, 721, 1000])
-async def test_issue_ttl_out_of_range_rejected(env, ttl):
+@pytest.mark.parametrize("ttl_days", ["0", "-1", "31", "1000", "abc", ""])
+async def test_issue_long_term_invalid_ttl_rejected(env, ttl_days):
     csrf = await admin_login(env)
     token_id, datasource_id = await _ids(env)
     before = await _credential_count(env)
@@ -304,11 +330,56 @@ async def test_issue_ttl_out_of_range_rejected(env, ttl):
             "token_id": token_id,
             "datasource_id": datasource_id,
             "default_database": env.biz_db,
-            "ttl_hours": ttl,
+            "kind": "long",
+            "username": "period_reader",
+            "ttl_days": ttl_days,
         },
     )
     assert response.status_code == 400
     assert "有效期" in response.text
+    assert await _credential_count(env) == before
+
+
+@pytest.mark.parametrize("username", ["", "has space", "a" * 33])
+async def test_issue_long_term_invalid_username_rejected(env, username):
+    csrf = await admin_login(env)
+    token_id, datasource_id = await _ids(env)
+    before = await _credential_count(env)
+    response = await env.client.post(
+        "/admin/credentials/new",
+        data={
+            "_csrf": csrf,
+            "token_id": token_id,
+            "datasource_id": datasource_id,
+            "default_database": env.biz_db,
+            "kind": "long",
+            "username": username,
+            "ttl_days": "1",
+        },
+    )
+    assert response.status_code == 400
+    assert "用户名" in response.text
+    assert await _credential_count(env) == before
+
+
+async def test_issue_long_term_duplicate_username_rejected(env):
+    csrf = await admin_login(env)
+    token_id, datasource_id = await _ids(env)
+    payload = {
+        "_csrf": csrf,
+        "token_id": token_id,
+        "datasource_id": datasource_id,
+        "default_database": env.biz_db,
+        "kind": "long",
+        "username": "dup_reader",
+        "ttl_days": "1",
+    }
+    first = await env.client.post("/admin/credentials/new", data=payload)
+    assert first.status_code == 200, first.text
+    before = await _credential_count(env)
+    second = await env.client.post("/admin/credentials/new", data=payload)
+    assert second.status_code == 400
+    assert "已被使用" in second.text
     assert await _credential_count(env) == before
 
 
@@ -338,7 +409,6 @@ async def test_issue_datasource_outside_scope_rejected(env):
             "token_id": token_row.id,
             "datasource_id": outside.id,
             "default_database": env.biz_db,
-            "ttl_hours": 1,
         },
     )
     assert response.status_code == 400
@@ -369,7 +439,6 @@ async def test_issue_binds_form_source_ip(env):
             "token_id": token_id,
             "datasource_id": datasource_id,
             "default_database": env.biz_db,
-            "ttl_hours": 1,
             "source_ip": "::ffff:172.16.0.9",
         },
     )
@@ -392,7 +461,6 @@ async def test_issue_defaults_to_request_ip(env):
             "token_id": token_id,
             "datasource_id": datasource_id,
             "default_database": env.biz_db,
-            "ttl_hours": 1,
         },
     )
     assert response.status_code == 200
@@ -412,7 +480,6 @@ async def test_issue_invalid_source_ip_rejected(env, source_ip):
             "token_id": token_id,
             "datasource_id": datasource_id,
             "default_database": env.biz_db,
-            "ttl_hours": 1,
             "source_ip": source_ip,
         },
     )
@@ -428,7 +495,6 @@ async def test_revoke_updates_status(env):
         token_id=token_id,
         datasource_id=datasource_id,
         database=env.biz_db,
-        ttl_hours=1,
         admin_username=env.admin_user,
         client_ip="127.0.0.1",
     )

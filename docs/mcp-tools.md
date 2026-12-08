@@ -113,7 +113,7 @@ When you already know the result set will exceed the return limit, or that `exec
 - `sql` is required: before issuance it is pre-checked against the token's authorization scope and read-only policy, but not executed; write statements, DDL and out-of-scope access are rejected outright.
 - `reason` is required (≤200 characters): written to the audit, and used to distinguish a deliberate request from the truncation fallback.
 - `database` is optional: the credential's **target database**, taken from the datasource default database when omitted; the returned `database` is the target database actually in effect, fixed once the credential is issued.
-- The lifetime is fixed at `GATEWAY_MCP_EXPORT_TTL_SECONDS`; active credentials for the same token + datasource are limited by `GATEWAY_MCP_EXPORT_MAX_ACTIVE`.
+- The lifetime is fixed at `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` (minutes); active credentials for the same token + datasource are limited by `GATEWAY_MCP_EXPORT_MAX_ACTIVE`.
 - `source_ip` is the source IP the gateway sees for this MCP request, and the fetching script must connect from that same address (6.7); the MCP side does not allow the caller to specify the bound value.
 - Do not write the returned password into code or configuration files; the script reads it from the `GATEWAY_EXPORT_PASSWORD` environment variable (see `sample_code`).
 - When the channel is not enabled or `ADVERTISE_HOST` is not configured, the call returns `EXPORT_UNAVAILABLE`; invalid parameters return `INVALID_ARGUMENT`.

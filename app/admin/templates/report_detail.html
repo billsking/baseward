@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("page.report_detail") }} #{{ row.id }}</h1>
+  <a class="btn btn-secondary" href="/admin/reports">{{ t("common.back_to_list") }}</a>
+</div>
+
+<section class="card">
+  <dl class="detail-grid">
+    <dt>{{ t("common.status") }}</dt>
+    <dd><span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span></dd>
+    <dt>{{ t("reports.trigger") }}</dt>
+    <dd>{{ t("reports.trigger." ~ row.trigger_type) }}</dd>
+    <dt>{{ t("reports.period") }}</dt>
+    <dd class="mono small">{{ row.period_start|dt }} ~ {{ row.period_end|dt }}</dd>
+    <dt>{{ t("reports.model") }}</dt>
+    <dd class="mono small">{{ row.model or '—' }}</dd>
+    <dt>{{ t("reports.tokens") }}</dt>
+    <dd class="mono small">
+      {% if row.prompt_tokens is not none or row.completion_tokens is not none %}{{ row.prompt_tokens or 0 }} / {{ row.completion_tokens or 0 }}{% else %}—{% endif %}
+    </dd>
+    <dt>{{ t("common.duration") }}</dt>
+    <dd class="mono">{% if row.duration_ms is not none %}{{ row.duration_ms }} ms{% else %}—{% endif %}</dd>
+    <dt>{{ t("reports.requested_by") }}</dt>
+    <dd>{{ row.requested_by or '—' }}</dd>
+    <dt>{{ t("common.time") }}</dt>
+    <dd class="mono">{{ row.created_at|dt }}</dd>
+    <dt>{{ t("reports.finished_at") }}</dt>
+    <dd class="mono">{{ row.finished_at|dt or '—' }}</dd>
+  </dl>
+  {% if row.status == 'running' %}
+  <p class="muted">{{ t("reports.running_hint") }}</p>
+  {% endif %}
+  {% if row.error_message %}
+  <div class="alert alert-error">{{ row.error_message }}</div>
+  {% endif %}
+  {% if row.content %}
+  <div class="form-actions">
+    <a class="btn btn-secondary" href="/admin/reports/{{ row.id }}/download">{{ t("reports.download") }}</a>
+  </div>
+  <div class="report-markdown">{{ row.content|markdown|safe }}</div>
+  {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+{% if row.status == 'running' %}
+<script nonce="{{ request.state.csp_nonce|default('') }}">setTimeout(function () { location.reload(); }, 4000);</script>
+{% endif %}
+{% endblock %}

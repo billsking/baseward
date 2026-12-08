@@ -43,7 +43,6 @@ async def test_require_token_admin_issue_denied(env) -> None:
             token_id=row.id,
             datasource_id=1,
             database="db",
-            ttl_hours=1,
             admin_username="admin",
             client_ip="127.0.0.1",
         )

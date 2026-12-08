@@ -90,6 +90,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "两次输入的新密码不一致": "The two new passwords do not match",
     # Admin metadata endpoints
     "请先填写完整的连接参数（含密码）": "Fill in the complete connection settings (including the password) first",
+    "请先填写完整的连接参数": "Fill in the complete connection settings first",
     "数据源参数不正确": "Invalid datasource parameter",
     "搜索关键词过长": "Search term is too long",
     "库名或表名不正确": "Invalid database or table name",

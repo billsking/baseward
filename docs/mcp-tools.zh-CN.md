@@ -113,7 +113,7 @@
 - `sql` 必填：签发前按该 Token 的授权范围与只读策略预检，但不执行；写语句、DDL、越权直接拒绝。
 - `reason` 必填（≤200 字符）：写入审计，用于区分主动申请和截断兜底。
 - `database` 可选：凭证的**目标库**，不传时取数据源默认库；返回的 `database` 是实际生效的目标库，凭证签发即固化。
-- 有效期固定为 `GATEWAY_MCP_EXPORT_TTL_SECONDS`；同一 Token + 数据源的活跃凭证受 `GATEWAY_MCP_EXPORT_MAX_ACTIVE` 限制。
+- 有效期固定为 `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES`（分钟）；同一 Token + 数据源的活跃凭证受 `GATEWAY_MCP_EXPORT_MAX_ACTIVE` 限制。
 - `source_ip` 是本次 MCP 请求被网关看到的来源 IP，取数脚本必须从同一地址连接（6.7）；MCP 侧不允许调用方指定绑定值。
 - 不要把返回的密码写进代码或配置文件；脚本从 `GATEWAY_EXPORT_PASSWORD` 环境变量读取（见 `sample_code`）。
 - 通道未启用或未配置 `ADVERTISE_HOST` 时返回 `EXPORT_UNAVAILABLE`；参数非法返回 `INVALID_ARGUMENT`。

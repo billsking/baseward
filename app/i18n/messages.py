@@ -49,6 +49,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "nav.credentials": {"zh-CN": "凭证", "en": "Credentials"},
     "nav.short_credentials": {"zh-CN": "短期凭证", "en": "Short credentials"},
     "nav.audit": {"zh-CN": "审计", "en": "Audit"},
+    "nav.reports": {"zh-CN": "AI 报告", "en": "AI reports"},
     "nav.settings": {"zh-CN": "设置", "en": "Settings"},
     "nav.logout": {"zh-CN": "退出", "en": "Sign out"},
     "nav.language": {"zh-CN": "语言", "en": "Language"},
@@ -71,12 +72,14 @@ MESSAGES: dict[str, dict[str, str]] = {
     "page.policy": {"zh-CN": "策略与脱敏 · {name}", "en": "Policy and masking · {name}"},
     "page.tokens": {"zh-CN": "Token", "en": "Tokens"},
     "page.token_edit": {"zh-CN": "编辑 Token 授权", "en": "Edit token scope"},
-    "page.credentials": {"zh-CN": "临时导出凭证", "en": "Temporary export credentials"},
+    "page.credentials": {"zh-CN": "导出凭证", "en": "Export credentials"},
     "page.short_credentials": {"zh-CN": "短期凭证", "en": "Short-lived credentials"},
-    "page.credential_new": {"zh-CN": "签发临时导出凭证", "en": "Issue temporary export credential"},
+    "page.credential_new": {"zh-CN": "签发导出凭证", "en": "Issue export credential"},
     "page.credential_issued": {"zh-CN": "凭证已签发", "en": "Credential issued"},
     "page.audit": {"zh-CN": "审计日志", "en": "Audit log"},
     "page.audit_detail": {"zh-CN": "审计详情", "en": "Audit detail"},
+    "page.reports": {"zh-CN": "AI 审计报告", "en": "AI audit reports"},
+    "page.report_detail": {"zh-CN": "AI 审计报告详情", "en": "AI audit report"},
     "page.settings": {"zh-CN": "设置", "en": "Settings"},
     # Flash messages
     "flash.datasource_created": {"zh-CN": "数据源已创建", "en": "Datasource created"},
@@ -136,6 +139,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "数据源健康检查间隔已保存，稍后自动生效",
         "en": "Datasource health check interval saved; it takes effect shortly",
     },
+    "flash.ai_report_saved": {"zh-CN": "AI 报告设置已保存", "en": "AI report settings saved"},
+    "flash.report_started": {"zh-CN": "报告已开始生成", "en": "Report generation started"},
     "flash.allowlist_saved": {
         "zh-CN": "来源 IP 白名单已保存，立即生效",
         "en": "Source IP allowlist saved and effective immediately",
@@ -172,7 +177,6 @@ MESSAGES: dict[str, dict[str, str]] = {
     # Datasource list
     "datasource.new": {"zh-CN": "新建数据源", "en": "New datasource"},
     "datasource.table.name": {"zh-CN": "名称", "en": "Name"},
-    "datasource.table.address": {"zh-CN": "地址", "en": "Address"},
     "datasource.table.databases": {"zh-CN": "可访问库", "en": "Accessible databases"},
     "datasource.table.access": {"zh-CN": "读写", "en": "Access"},
     "datasource.table.health": {"zh-CN": "健康", "en": "Health"},
@@ -268,8 +272,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Saving is blocked until the database list can be read (same rule as a failed connection test).",
     },
     "datasource.read_hint_edit": {
-        "zh-CN": "读取失败时仍可查看已保存清单，但不能刷新或新增库。",
-        "en": "If loading fails you can still view the saved list, but cannot refresh or add databases.",
+        "zh-CN": "读取库清单会使用上方当前填写的连接参数；读取失败时仍可查看已保存清单。",
+        "en": "Loading databases uses the connection settings currently filled in above; if it fails you can still view the saved list.",
     },
     "datasource.default_database_placeholder": {
         "zh-CN": "（先勾选可访问库）",
@@ -443,6 +447,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "credential.list_title": {"zh-CN": "凭证列表", "en": "Credentials"},
     "credential.table.account": {"zh-CN": "账号", "en": "Account"},
+    "credential.table.kind": {"zh-CN": "类型", "en": "Kind"},
     "credential.table.database": {"zh-CN": "目标库", "en": "Target database"},
     "credential.table.issuer": {"zh-CN": "签发人", "en": "Issued by"},
     "credential.table.source_ip": {"zh-CN": "来源 IP", "en": "Source IP"},
@@ -457,8 +462,8 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "credential.revoke": {"zh-CN": "撤销", "en": "Revoke"},
     "credential.empty": {
-        "zh-CN": "还没有临时导出凭证。",
-        "en": "No temporary export credentials yet.",
+        "zh-CN": "还没有导出凭证。",
+        "en": "No export credentials yet.",
     },
     "credential.no_db_for_token": {
         "zh-CN": "该 Token 在此数据源下没有可用库，请先调整授权。",
@@ -473,31 +478,52 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "（可访问 ∩ 该 Token 已授权）",
         "en": "(accessible ∩ granted to this token)",
     },
-    "credential.ttl_hours": {"zh-CN": "有效期", "en": "Lifetime"},
-    "credential.unit.hours": {"zh-CN": "小时", "en": "hours"},
-    "credential.unit.days": {"zh-CN": "天", "en": "days"},
-    "credential.unit.weeks": {"zh-CN": "周", "en": "weeks"},
-    "credential.unit.months": {"zh-CN": "个月", "en": "months"},
-    "credential.days": {"zh-CN": "{n} 天", "en": "{n} days"},
-    "credential.weeks": {"zh-CN": "{n} 周", "en": "{n} weeks"},
-    "credential.months": {"zh-CN": "{n} 个月", "en": "{n} months"},
+    "credential.kind_label": {"zh-CN": "凭证类型", "en": "Credential kind"},
+    "credential.kind.short_option": {
+        "zh-CN": "短期凭证（{minutes} 分钟）",
+        "en": "Short-term ({minutes} minutes)",
+    },
+    "credential.kind.long_option": {
+        "zh-CN": "长期凭证（最长 {max} 天）",
+        "en": "Long-term (up to {max} days)",
+    },
+    "credential.kind.short_badge": {"zh-CN": "短期", "en": "Short-term"},
+    "credential.kind.long_badge": {"zh-CN": "长期", "en": "Long-term"},
+    "credential.username": {"zh-CN": "用户名", "en": "Username"},
+    "credential.username_hint": {
+        "zh-CN": "（允许自定义，最长 32 位）",
+        "en": "(custom; up to 32 characters)",
+    },
+    "credential.ttl_days": {"zh-CN": "有效期（天）", "en": "Lifetime (days)"},
+    "credential.ttl_days_hint": {
+        "zh-CN": "（必填，1-{max} 天）",
+        "en": "(required, 1-{max} days)",
+    },
+    "credential.ttl_short": {"zh-CN": "有效期", "en": "Lifetime"},
+    "credential.ttl_short_value": {
+        "zh-CN": "{minutes} 分钟",
+        "en": "{minutes} minutes",
+    },
+    "credential.ttl_short_hint": {
+        "zh-CN": "（由 GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES 统一配置）",
+        "en": "(fixed by GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES)",
+    },
     "credential.source_ip_label": {"zh-CN": "允许来源 IP", "en": "Allowed source IP"},
     "credential.source_ip_hint": {"zh-CN": "（仅该地址可连）", "en": "(only this address may connect)"},
-    "credential.quick_ttl": {"zh-CN": "快捷有效期：", "en": "Quick TTL:"},
-    "credential.hours": {"zh-CN": "{n} 小时", "en": "{n} hours"},
     "credential.help": {
         "zh-CN": (
             "凭证继承所选 Token 的授权范围，目标库签发即固化（要换库就撤销重签）；"
-            "同一数据源下的其他可用库可在连接后 USE。有效期可按小时/天/周/月填写（1 个月按 30 天计），"
-            "最长 {max} 小时。手动签发的凭证在可写库上可以执行 DML；"
-            "密码由系统生成，仅在签发结果页展示一次。"
+            "同一数据源下的其他可用库可在连接后 USE。短期凭证的有效期统一为 {minutes} 分钟，"
+            "账号与密码随机生成；长期凭证可自定义用户名，有效期按天填写（1-{max} 天）。"
+            "手动签发的凭证在可写库上可以执行 DML；密码由系统随机生成，仅在签发结果页展示一次。"
         ),
         "en": (
             "The credential inherits the selected token's scope; the target database is fixed at issue "
             "time (revoke and reissue to change it). Other available databases on the same datasource "
-            "can be selected with USE after connecting. The lifetime accepts hours/days/weeks/months (a month is 30 days), "
-            "up to {max} hours. Manually issued credentials may run DML on writable "
-            "databases; the password is generated and shown once on the result page."
+            "can be selected with USE after connecting. Short-term credentials live {minutes} minutes and "
+            "get a random username and password; long-term credentials take a custom username and a "
+            "lifetime in days (1-{max}). Manually issued credentials may run DML on writable "
+            "databases; the password is randomly generated and shown once on the result page."
         ),
     },
     "credential.ip_bind_help": {
@@ -573,9 +599,11 @@ MESSAGES: dict[str, dict[str, str]] = {
     "audit.detail.no_sql": {"zh-CN": "本次调用没有 SQL。", "en": "This call had no SQL."},
     "audit.detail.error": {"zh-CN": "错误详情", "en": "Error details"},
     "audit.status.pending": {"zh-CN": "执行中", "en": "Running"},
+    "audit.status.running": {"zh-CN": "生成中", "en": "Generating"},
     "audit.status.success": {"zh-CN": "成功", "en": "Success"},
     "audit.status.denied": {"zh-CN": "已拒绝", "en": "Denied"},
     "audit.status.error": {"zh-CN": "失败", "en": "Failed"},
+    "audit.status.failed": {"zh-CN": "生成失败", "en": "Failed"},
     "audit.status.interrupted": {"zh-CN": "已中断", "en": "Interrupted"},
     "audit.event.mcp_tool": {"zh-CN": "MCP 调用", "en": "MCP call"},
     "audit.event.auth_failure": {"zh-CN": "认证失败", "en": "Authentication failure"},
@@ -586,6 +614,48 @@ MESSAGES: dict[str, dict[str, str]] = {
     "audit.event.setting_change": {"zh-CN": "设置变更", "en": "Setting change"},
     "audit.event.policy_change": {"zh-CN": "策略变更", "en": "Policy change"},
     "audit.event.admin_login": {"zh-CN": "管理员登录", "en": "Admin sign-in"},
+    "audit.event.ai_report": {"zh-CN": "AI 报告", "en": "AI report"},
+    # AI reports
+    "reports.run_title": {"zh-CN": "手动生成", "en": "Generate now"},
+    "reports.run_hint": {
+        "zh-CN": "选择统计窗口后手动触发一次生成；窗口最长 31 天，留空则使用最近的回看窗口。",
+        "en": "Pick a window and generate a report now; up to 31 days. Leave blank to use the configured lookback window.",
+    },
+    "reports.period_start": {"zh-CN": "开始时间", "en": "Start"},
+    "reports.period_end": {"zh-CN": "结束时间", "en": "End"},
+    "reports.run_submit": {"zh-CN": "立即生成", "en": "Generate"},
+    "reports.not_configured": {
+        "zh-CN": "AI 报告尚未配置完成，请先在设置页填写接口地址、模型与 API Key。",
+        "en": "AI reports are not configured yet. Fill in the API URL, model and API key on the settings page first.",
+    },
+    "reports.schedule_enabled": {
+        "zh-CN": "定时生成已开启：{cron}（Asia/Shanghai）",
+        "en": "Scheduled generation on: {cron} (Asia/Shanghai)",
+    },
+    "reports.disabled": {"zh-CN": "定时生成未开启", "en": "Scheduled generation is off"},
+    "reports.next_run": {"zh-CN": "下次运行：{time}", "en": "Next run: {time}"},
+    "reports.privacy_note": {
+        "zh-CN": "发给大模型的只有聚合统计与风险事件元数据；SQL 原文不会离开网关。",
+        "en": "Only aggregates and risk-event metadata are sent to the model; raw SQL never leaves the gateway.",
+    },
+    "reports.trigger": {"zh-CN": "触发方式", "en": "Trigger"},
+    "reports.trigger.scheduled": {"zh-CN": "定时", "en": "Scheduled"},
+    "reports.trigger.manual": {"zh-CN": "手动", "en": "Manual"},
+    "reports.period": {"zh-CN": "统计窗口", "en": "Period"},
+    "reports.model": {"zh-CN": "模型", "en": "Model"},
+    "reports.requested_by": {"zh-CN": "发起人", "en": "Requested by"},
+    "reports.view": {"zh-CN": "查看", "en": "View"},
+    "reports.empty": {
+        "zh-CN": "暂无 AI 报告。开启定时生成，或在上方手动触发一次。",
+        "en": "No AI reports yet. Enable scheduled generation or trigger one above.",
+    },
+    "reports.running_hint": {
+        "zh-CN": "报告生成中，页面会自动刷新。",
+        "en": "Report is generating; this page refreshes automatically.",
+    },
+    "reports.tokens": {"zh-CN": "Token 用量（输入 / 输出）", "en": "Tokens (prompt / completion)"},
+    "reports.download": {"zh-CN": "下载 Markdown", "en": "Download Markdown"},
+    "reports.finished_at": {"zh-CN": "完成时间", "en": "Finished"},
     # Settings
     "settings.change_password": {"zh-CN": "修改密码", "en": "Change password"},
     "settings.current_password": {"zh-CN": "当前密码", "en": "Current password"},
@@ -662,6 +732,62 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "缺少白名单字段：{fields}",
         "en": "Missing allowlist fields: {fields}",
     },
+    "settings.ai_report": {"zh-CN": "AI 审计报告", "en": "AI audit reports"},
+    "settings.ai_report_hint": {
+        "zh-CN": (
+            "开启后按 cron 表达式定时调用大模型生成审计报告（时区 Asia/Shanghai），"
+            "统计最近的回看窗口；也可以随时在 AI 报告页手动触发。报告重点分析大批量导出、"
+            "危险语句、敏感表访问等高风险行为。"
+        ),
+        "en": (
+            "When enabled, the gateway generates audit reports on a cron schedule (Asia/Shanghai) "
+            "over the configured lookback window. Reports can also be triggered manually. Reports "
+            "focus on bulk exports, dangerous statements and access to masked (sensitive) tables."
+        ),
+    },
+    "settings.ai_report_enabled": {"zh-CN": "启用定时生成", "en": "Enable scheduled generation"},
+    "settings.ai_report_cron": {"zh-CN": "Cron 表达式", "en": "Cron expression"},
+    "settings.ai_report_cron_hint": {
+        "zh-CN": "5 段格式：分 时 日 月 周，如 0 9 * * * 表示每天 09:00。",
+        "en": "Five fields: minute hour day month weekday, e.g. 0 9 * * * means 09:00 daily.",
+    },
+    "settings.ai_report_lookback": {"zh-CN": "回看窗口（小时，1-720）", "en": "Lookback window (hours, 1-720)"},
+    "settings.ai_report_base_url": {"zh-CN": "接口地址", "en": "API base URL"},
+    "settings.ai_report_base_url_hint": {
+        "zh-CN": "OpenAI 兼容接口，如 https://host/v1（自动追加 /chat/completions）。",
+        "en": "OpenAI-compatible API, e.g. https://host/v1 (/chat/completions is appended).",
+    },
+    "settings.ai_report_model": {"zh-CN": "模型名称", "en": "Model"},
+    "settings.ai_report_api_key": {"zh-CN": "API Key", "en": "API key"},
+    "settings.ai_report_api_key_set": {
+        "zh-CN": "已配置，留空保持不变",
+        "en": "Configured; leave blank to keep it",
+    },
+    "settings.ai_report_api_key_unset": {"zh-CN": "未配置", "en": "Not configured"},
+    "settings.ai_report_clear_key": {
+        "zh-CN": "清除已保存的 API Key",
+        "en": "Clear the stored API key",
+    },
+    "settings.ai_report_save": {"zh-CN": "保存 AI 报告设置", "en": "Save AI report settings"},
+    "settings.ai_report_prompt": {"zh-CN": "系统提示词（可选）", "en": "System prompt (optional)"},
+    "settings.ai_report_prompt_hint": {
+        "zh-CN": "留空使用内置默认提示词；最长 4000 字符。用户消息中的统计摘要由系统固定注入。",
+        "en": "Leave blank to use the built-in default; up to 4,000 characters. The statistics digest is always injected by the system.",
+    },
+    "settings.ai_report_prompt_empty": {
+        "zh-CN": "留空使用内置默认提示词",
+        "en": "Leave blank to use the built-in default prompt",
+    },
+    "settings.ai_report_prompt_default": {
+        "zh-CN": "查看内置默认提示词",
+        "en": "Show the built-in default prompt",
+    },
+    "settings.ai_report_language_hint": {
+        "zh-CN": "定时报告的内置提示词语言：{language}（跟随最近一次保存本卡片时的界面语言；自定义提示词不受影响）。",
+        "en": "Built-in prompt language for scheduled reports: {language} (follows the UI language used when this card was last saved; a custom prompt overrides it).",
+    },
+    "settings.ai_report_language_zh": {"zh-CN": "中文", "en": "Chinese"},
+    "settings.ai_report_language_en": {"zh-CN": "English", "en": "English"},
     # Error pages
     "error.not_found": {"zh-CN": "未找到", "en": "Not found"},
     "error.request_rejected": {"zh-CN": "请求被拒绝", "en": "Request rejected"},
@@ -811,17 +937,33 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "来源 IP 不合法：{value}",
         "en": "Invalid source IP: {value}",
     },
-    "error.credential.ttl_range": {
-        "zh-CN": "有效期必须为 1-{max} 小时",
-        "en": "Lifetime must be between 1 and {max} hours",
+    "error.credential.kind_invalid": {
+        "zh-CN": "凭证类型不合法",
+        "en": "Invalid credential kind",
     },
-    "error.credential.ttl_unit_invalid": {
-        "zh-CN": "有效期单位不合法，可选小时/天/周/月",
-        "en": "Invalid lifetime unit; use hours, days, weeks or months",
+    "error.credential.username_required": {
+        "zh-CN": "请填写长期凭证的用户名",
+        "en": "A username is required for a long-term credential",
     },
-    "error.credential.ttl_value_invalid": {
-        "zh-CN": "有效期必须是正整数",
-        "en": "Lifetime must be a positive integer",
+    "error.credential.username_invalid": {
+        "zh-CN": "用户名只能包含字母、数字、下划线、点和短横线，且以字母、数字或下划线开头，最长 32 位",
+        "en": "Username may contain letters, digits, underscores, dots and hyphens, must start with a letter, digit or underscore, and is at most 32 characters",
+    },
+    "error.credential.username_taken": {
+        "zh-CN": "用户名 {name} 已被使用，请更换",
+        "en": "Username {name} is already in use; choose another one",
+    },
+    "error.credential.ttl_days_required": {
+        "zh-CN": "长期凭证必须填写有效期（天）",
+        "en": "A long-term credential requires a lifetime in days",
+    },
+    "error.credential.ttl_days_invalid": {
+        "zh-CN": "有效期必须是正整数（天）",
+        "en": "Lifetime must be a positive integer (days)",
+    },
+    "error.credential.ttl_days_range": {
+        "zh-CN": "有效期必须为 1-{max} 天",
+        "en": "Lifetime must be between 1 and {max} days",
     },
     "error.credential.agent_token_no_export": {
         "zh-CN": "代理型 Token（actor_policy=require）不支持签发导出凭证",

@@ -20,7 +20,12 @@ GATEWAY_EXPORT_BIND=192.168.1.10   # 部署机内网网卡 IP，导出端口只�
 
 ## 6.2 签发与连接
 
-管理端「导出凭证 → 签发」选择 Token、数据源、**目标库**与有效期（可按小时/天/周/月填写，1 个月按 30 天计，折算后不超过 `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`），并确认「允许来源 IP」——默认填当前申请页的请求 IP，凭证要交给别的机器上的脚本时改成那台机器的出口 IP。账号形如 `exp_a1b2c3d4e5f6`，明文密码只在签发页展示一次，库里只存 `auth_string`（摘要）。
+管理端「导出凭证 → 签发」选择 Token、数据源与**目标库**，再选凭证类型并确认「允许来源 IP」——默认填当前申请页的请求 IP，凭证要交给别的机器上的脚本时改成那台机器的出口 IP：
+
+- **短期凭证**：用户名与密码由系统随机生成（账号形如 `exp_a1b2c3d4e5f6`），有效期统一由 `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` 配置（分钟）。Agent 自动签发的导出账号也属于这一类。
+- **长期凭证**：用户名允许自定义（字母/数字/下划线/点/短横线，最长 32 位），密码由系统随机生成；有效期按天填写、必填，且不得超过 `GATEWAY_LONG_CREDENTIAL_MAX_DAYS`（默认 30 天）。
+
+无论哪种类型，密码都是 32 位 URL 安全随机串（192 位熵），明文只在签发页展示一次，库里只存 `auth_string`（摘要）。
 
 - **目标库候选 = 该 Token 在该数据源下的可用库**（可访问库 ∩ 已授权库）。默认选中数据源的默认库（若它是可用库），否则自动选第一个可用库；无候选时下拉为空、禁用提交并提示先调整 Token 授权，服务端同样拒绝签发。
 - **目标库签发即固化**：连接建立后落在该库；之后修改数据源默认库不影响已签发的凭证。要换库就撤销重签（不提供修改与续期）。
@@ -75,7 +80,8 @@ conn.query('SELECT id, label FROM big_table').stream().on('data', (row) => { /* 
 | 并发导出 | `GATEWAY_MYSQL_EXPORT_MAX_CONCURRENT` | 2 | 1040，多出的请求直接拒绝、不排队 |
 | 最大行数 | `GATEWAY_MYSQL_EXPORT_MAX_ROWS` | 1000000 | 1105 `GATEWAY:EXPORT_ROW_LIMIT` |
 | 最长时长 | `GATEWAY_MYSQL_EXPORT_MAX_SECONDS` | 600 | 1105 `GATEWAY:EXPORT_TIME_LIMIT` |
-| 凭证有效期 | `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 720 | 过期后 1045 |
+| 短期凭证有效期 | `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` | 30 分钟 | 过期后 1045 |
+| 长期凭证有效期 | `GATEWAY_LONG_CREDENTIAL_MAX_DAYS` | 30 天 | 签发时按天填写，超过上限拒绝签发；过期后 1045 |
 | 客户端断开 | — | — | 停止生成并 `KILL QUERY` 上游，审计 `interrupted` |
 
 所有错误包都带 `request_id=`，可与管理端审计对照；数据库原始错误只写审计详情，不返回给客户端。
@@ -173,7 +179,7 @@ GATEWAY_MCP_EXPORT_AUTO_ISSUE=true              # 默认开
 - 口径是**精确匹配**，不做 CIDR 容忍；`::ffff:192.0.2.1` 与 `192.0.2.1` 先归一再比，双栈监听不会误拒。
 - 与 6.1 的白名单是两层：白名单管哪些网段能进导出端口（在网络层拦截、认证之前），`source_ip` 管这张凭证只能被哪一个地址使用（撤销/收敛粒度到单张凭证）。
 - 取不到申请 IP 时**拒绝签发**（fail-closed），不会退化成不绑定。
-- 迁移前的存量凭证 `source_ip` 为 NULL，视为未绑定、不校验来源，到期或被撤销后自然收敛（上限 `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`）；不留常驻开关。
+- 迁移前的存量凭证 `source_ip` 为 NULL，视为未绑定、不校验来源，到期或被撤销后自然收敛；不留常驻开关。
 - **部署注意**：MCP 侧记录的是网关看到的来源 IP。若 MCP 前面还有反代且没传 `X-Forwarded-For`，记录到的是反代地址，脚本从别处连就会被拒——排查顺序：签发响应/管理端列表里的 `source_ip` → 反代是否透传 `X-Forwarded-For` → 脚本所在机器的实际出口 IP。管理端签发可以把 `source_ip` 手动改成脚本的出口 IP。
 - 同一台机器上也要用**同一个地址**：连 `127.0.0.1:3307` 时网关看到的来源是 `127.0.0.1`，连内网 IP `:3307` 时看到的是那张网卡的 IP。MCP 请求走 `http://127.0.0.1:8000/mcp`、取数脚本却连内网地址，两者来源不同即被拒（冒烟脚本的 `--export-host` 同理）。
 

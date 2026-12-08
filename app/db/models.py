@@ -14,6 +14,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -162,8 +163,41 @@ class SystemSetting(Base):
     setting_key: Mapped[str] = mapped_column(String(64), primary_key=True)
     # Keys such as the source-IP allowlist must hold a whole CIDR list; a missing row means "never saved",
     # while an existing but empty row means "configured to deny all". The two differ, so a seed row cannot represent both.
-    setting_value: Mapped[str] = mapped_column(String(1024), nullable=False)
+    # 4096 also fits a custom AI report system prompt (migrations/011_setting_value_4096.sql).
+    setting_value: Mapped[str] = mapped_column(String(4096), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class AiReport(Base):
+    """One AI audit report run; slot_key is set for scheduled runs and dedupes replicas."""
+
+    __tablename__ = "ai_report"
+    __table_args__ = (
+        UniqueConstraint("slot_key", name="uq_ai_report_slot"),
+        Index("idx_ai_report_created", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(AutoId, primary_key=True, autoincrement=True)
+    trigger_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    slot_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    requested_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    period_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    content: Mapped[str | None] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True
+    )
+    stats_json: Mapped[str | None] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class ExportCredential(Base):
@@ -176,6 +210,10 @@ class ExportCredential(Base):
     id: Mapped[int] = mapped_column(AutoId, primary_key=True, autoincrement=True)
     account_name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     auth_string: Mapped[str] = mapped_column(String(40), nullable=False)
+    # "short" (minutes, random account) or "long" (days, custom account); legacy rows are short-lived exports.
+    kind: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="short", server_default="short"
+    )
     token_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("api_token.id", ondelete="CASCADE"), nullable=False
     )

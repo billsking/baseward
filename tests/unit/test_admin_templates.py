@@ -9,6 +9,7 @@ import pytest
 from starlette.requests import Request
 
 from app.admin.rendering import render, render_error, render_login
+from app.aireport.service import AiReportConfig
 from app.masking.rules import AUTO_RULES, PATTERNS, STRICTNESS
 
 
@@ -299,12 +300,30 @@ def test_render_settings():
     response = render(
         make_request("/admin/settings"),
         "settings.html",
-        {"session": SESSION, "retention_days": 180},
+        {
+            "session": SESSION,
+            "retention_days": 180,
+            "ai_report": AiReportConfig(
+                enabled=False,
+                cron="0 9 * * *",
+                lookback_hours=24,
+                base_url="",
+                model="",
+                api_key_configured=False,
+                prompt="",
+                language="zh-CN",
+            ),
+            "ai_report_default_prompt": "默认提示词",
+        },
     )
     body = response.body.decode()
     assert 'value="180"' in body
     assert "/admin/settings/password" in body
     assert "/admin/settings/cleanup" in body
+    assert "/admin/settings/ai-report" in body
+    assert "0 9 * * *" in body
+    assert 'name="ai_report_prompt"' in body
+    assert "默认提示词" in body
 
 
 def test_templates_escape_user_content():
@@ -316,6 +335,36 @@ def test_templates_escape_user_content():
         {"session": SESSION, "row": row},
     )
     body = response.body.decode()
+    assert "<script>alert(1)</script>" not in body
+    assert "&lt;script&gt;" in body
+
+
+def test_report_detail_renders_markdown_and_escapes_html():
+    now = datetime(2026, 12, 8, 9, 0, 0)
+    row = SimpleNamespace(
+        id=1,
+        trigger_type="manual",
+        status="success",
+        requested_by="admin",
+        period_start=now,
+        period_end=now,
+        model="qwen-max",
+        content="# 报告标题\n\n<script>alert(1)</script>\n\n| 列 | 值 |\n|---|---|\n| 风险 | 高 |",
+        prompt_tokens=10,
+        completion_tokens=5,
+        duration_ms=1200,
+        created_at=now,
+        finished_at=now,
+        error_message=None,
+    )
+    response = render(
+        make_request("/admin/reports/1"),
+        "report_detail.html",
+        {"session": SESSION, "row": row},
+    )
+    body = response.body.decode()
+    assert "<h1>报告标题</h1>" in body
+    assert "<table>" in body
     assert "<script>alert(1)</script>" not in body
     assert "&lt;script&gt;" in body
 

@@ -9,11 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AI audit reports: once enabled on the settings page, the gateway calls an OpenAI-compatible
+  endpoint on a 5-field cron schedule (Asia/Shanghai) or on demand from the AI reports page, over
+  a configurable lookback window (1-720 hours, default 24). The API key is encrypted with a
+  purpose-derived subkey and never appears in logs or audits. Reports highlight bulk exports,
+  dangerous statements (`DROP` / `TRUNCATE` / `ALTER` / `CREATE`), bulk writes and access to
+  masked (sensitive) tables; statement types and touched table names are derived locally, so raw
+  SQL never leaves the gateway. Scheduled slots are deduplicated across replicas through a unique
+  `slot_key`, stale runs are failed after 30 minutes, and every generation is audited as
+  `event_type=ai_report`.
+- New `ai_report` table (migration `010_ai_report.sql`).
+- The AI report system prompt is editable on the settings page (blank restores the built-in
+  default, up to 4,000 characters, with the default viewable inline). The built-in defaults come
+  in Chinese and English and switch automatically: manual runs use the UI language at trigger
+  time, scheduled runs use the UI language of the last save of the AI settings card, and the
+  localized user message follows the same language; a custom prompt overrides both. Prompt
+  changes are audited as length summaries instead of full text. `system_setting.setting_value`
+  is widened to 4,096 characters (migration `011_setting_value_4096.sql`).
+- AI report content is rendered as sanitized Markdown on the detail page (raw HTML stays escaped
+  and dangerous link schemes are dropped); the raw Markdown download is unchanged.
+- `httpx` is now a direct runtime dependency for the OpenAI-compatible client.
+
 - Datasources get a periodic health check: every enabled datasource is probed with `SELECT 1`
-  on a temporary connection, and the datasources page shows its latest status, check time and
-  error. The interval is set on the settings page and takes effect without a restart; the
+  on a temporary connection, and the datasources page shows its latest status as an icon, with
+  the check time and error detail in the hover tooltip. The interval is set on the settings page
+  and takes effect without a restart; the
   bootstrap default comes from `GATEWAY_DATASOURCE_HEALTH_INTERVAL_SECONDS` (60 seconds,
   `0` disables). Results are informational only and never gate queries.
+- Export credentials are split into short-term and long-term kinds. Short-term credentials
+  (agent auto-issue and admin-issued) use a random account name and a lifetime fixed by the new
+  `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` (minutes, default 30; the same setting is the default
+  for `sc_` exchange credentials). Long-term credentials accept a custom account name, keep a
+  random password, and require a day-level lifetime capped by the new
+  `GATEWAY_LONG_CREDENTIAL_MAX_DAYS` (default 30 days). The admin issue page offers both kinds,
+  and the credentials list carries a kind badge.
 - API tokens accept an optional expiry at creation and expose expiry and last use in the admin
   console. Expired tokens are rejected for MCP authentication, their outstanding short/export
   credentials are rejected, and they cannot issue new derived credentials; `last_used_at` writes
@@ -89,8 +118,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP authentication and admission-control errors and `/api/exchange` errors now use the same
   `{"error": {"code", "message", "request_id"}}` structure as tool errors, reusing the inbound or
   generated `X-Request-ID` instead of returning inconsistent payloads or blank request ids.
+- The datasources list drops the address column; connection details stay available on the edit page.
+- `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`, `GATEWAY_MCP_EXPORT_TTL_SECONDS` and
+  `GATEWAY_EXCHANGE_TTL_MINUTES` are replaced by `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` (shared by
+  all short-lived credentials) and `GATEWAY_LONG_CREDENTIAL_MAX_DAYS`; the admin issue form no
+  longer accepts hours/weeks/months.
 
 ### Fixed
+
+- Loading the database list on the datasource edit page now probes with the connection values
+  currently entered in the form (a blank password keeps the stored one), so a datasource saved
+  with a broken connection can be repaired and re-read before saving; a failed read no longer
+  disables the button and blocks the retry.
 
 - Masking rules now follow column lineage through derived tables, CTEs and `UNION`
   branches, so aliasing a sensitive column (for example

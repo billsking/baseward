@@ -294,7 +294,9 @@ class ShortCredentialService:
 
     def _resolve_ttl(self, ttl_minutes: int | None) -> int:
         minutes = (
-            self._settings.exchange_ttl_minutes if ttl_minutes is None else ttl_minutes
+            self._settings.short_credential_ttl_minutes
+            if ttl_minutes is None
+            else ttl_minutes
         )
         if not 1 <= minutes <= self._settings.exchange_max_ttl_minutes:
             raise ValidationError(

@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("page.reports") }}</h1>
+  <span class="muted">{{ t("common.total", n=total) }}</span>
+</div>
+
+<section class="card">
+  <div class="card-head"><h2>{{ t("reports.run_title") }}</h2></div>
+  <p class="muted">{{ t("reports.run_hint") }}</p>
+  <p class="muted small">
+    {% if config.enabled %}{{ t("reports.schedule_enabled", cron=config.cron) }}{% else %}{{ t("reports.disabled") }}{% endif %}
+    {% if next_run %} · {{ t("reports.next_run", time=next_run.strftime("%Y-%m-%d %H:%M")) }}{% endif %}
+  </p>
+  {% if not ai_ready %}
+  <p class="muted small">{{ t("reports.not_configured") }}</p>
+  {% endif %}
+  <form method="post" action="/admin/reports/run" class="filter-grid">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <label class="field">
+      <span>{{ t("reports.period_start") }}</span>
+      <input type="datetime-local" name="period_start" value="{{ default_start }}">
+    </label>
+    <label class="field">
+      <span>{{ t("reports.period_end") }}</span>
+      <input type="datetime-local" name="period_end" value="{{ default_end }}">
+    </label>
+    <div class="form-actions align-end">
+      <button type="submit" class="btn btn-primary" {% if not ai_ready %}disabled{% endif %}>{{ t("reports.run_submit") }}</button>
+    </div>
+  </form>
+  <p class="muted small">{{ t("reports.privacy_note") }}</p>
+</section>
+
+<section class="card">
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>{{ t("common.time") }}</th><th>{{ t("reports.trigger") }}</th><th>{{ t("reports.period") }}</th><th>{{ t("common.status") }}</th><th>{{ t("reports.model") }}</th><th>{{ t("common.duration") }}</th><th>{{ t("reports.requested_by") }}</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td class="mono">{{ row.created_at|dt }}</td>
+          <td>{{ t("reports.trigger." ~ row.trigger_type) }}</td>
+          <td class="mono small">{{ row.period_start|dt }} ~ {{ row.period_end|dt }}</td>
+          <td><span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span></td>
+          <td class="mono small">{{ row.model or '—' }}</td>
+          <td class="mono">{% if row.duration_ms is not none %}{{ row.duration_ms }} ms{% else %}—{% endif %}</td>
+          <td>{{ row.requested_by or '—' }}</td>
+          <td><a class="link" href="/admin/reports/{{ row.id }}">{{ t("reports.view") }}</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="pagination">
+    <span class="muted">{{ t("common.page_of", page=page, pages=pages) }}</span>
+    <div class="actions">
+      {% if page > 1 %}<a class="btn btn-small btn-secondary" href="/admin/reports?page={{ page - 1 }}">{{ t("common.prev") }}</a>{% endif %}
+      {% if page < pages %}<a class="btn btn-small btn-secondary" href="/admin/reports?page={{ page + 1 }}">{{ t("common.next") }}</a>{% endif %}
+    </div>
+  </div>
+  {% else %}
+  <p class="empty">{{ t("reports.empty") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

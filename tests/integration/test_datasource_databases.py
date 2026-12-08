@@ -189,6 +189,36 @@ async def test_upstream_failure_keeps_saved_list_but_blocks_new_save(env):
     assert env.biz_db in page.text
 
 
+async def test_edit_refresh_uses_form_values_when_saved_connection_is_broken(env):
+    """A datasource saved with a broken connection can be repaired on the edit page and re-read before saving."""
+    csrf = await admin_login(env)
+    datasource = await env.services.datasources.get_by_name(env.ds_name)
+    async with env.services.session_factory() as session:
+        await session.execute(
+            text("UPDATE datasource SET port=1 WHERE id=:id"), {"id": datasource.id}
+        )
+        await session.commit()
+
+    repaired = await env.client.post(
+        f"/admin/datasources/{datasource.id}/databases/refresh",
+        data={
+            "_csrf": csrf,
+            "host": env.db_host,
+            "port": str(env.db_port),
+            "username": env.db_user,
+            "password": "",
+        },
+    )
+    assert repaired.status_code == 200, repaired.text
+    assert env.biz_db in repaired.json()["databases"]
+
+    incomplete = await env.client.post(
+        f"/admin/datasources/{datasource.id}/databases/refresh",
+        data={"_csrf": csrf, "host": env.db_host, "port": "abc", "username": env.db_user},
+    )
+    assert incomplete.status_code == 400
+
+
 async def test_database_names_are_validated(env):
     csrf = await admin_login(env)
     duplicate = await env.client.post(

@@ -22,16 +22,23 @@
     datasource.addEventListener("change", reload);
   }
 
-  var ttl = document.getElementById("credential-ttl");
-  var ttlUnit = document.getElementById("credential-ttl-unit");
-  document.querySelectorAll("[data-ttl-value]").forEach(function (button) {
-    button.addEventListener("click", function () {
-      if (ttl) {
-        ttl.value = button.getAttribute("data-ttl-value");
-      }
-      if (ttlUnit) {
-        ttlUnit.value = button.getAttribute("data-ttl-unit");
-      }
+  var kind = document.getElementById("credential-kind");
+
+  function syncKindFields() {
+    var isLong = kind && kind.value === "long";
+    document.querySelectorAll('[data-kind-field="long"]').forEach(function (field) {
+      field.hidden = !isLong;
     });
-  });
+    document.querySelectorAll('[data-kind-field="short"]').forEach(function (field) {
+      field.hidden = isLong;
+    });
+    document.querySelectorAll("[data-long-required]").forEach(function (field) {
+      field.required = isLong;
+    });
+  }
+
+  if (kind) {
+    kind.addEventListener("change", syncKindFields);
+  }
+  syncKindFields();
 })();

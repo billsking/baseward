@@ -254,7 +254,7 @@ async def test_auto_credential_ttl_expiry_and_token_disable(env) -> None:
             port,
             mcp_result_max_rows=2,
             mcp_result_max_bytes=0,
-            mcp_export_ttl_seconds=60,
+            short_credential_ttl_minutes=1,
         )
         install_handoff_settings(env, settings)
         async with mcp_session(env) as session:

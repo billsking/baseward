@@ -107,7 +107,6 @@ async def test_delete_cascades_masking_rules(env):
         token_id=token_row.id,
         datasource_id=ds.id,
         database=ds.default_database,
-        ttl_hours=1,
         admin_username="admin",
         client_ip="127.0.0.1",
     )

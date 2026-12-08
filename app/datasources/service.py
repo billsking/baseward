@@ -424,3 +424,24 @@ class DataSourceService:
         return await databases_module.list_upstream_databases(
             row, master_key=self._master_key
         )
+
+    async def refresh_form_databases(
+        self,
+        datasource_id: int,
+        *,
+        host: str,
+        port: int,
+        username: str,
+        password: str,
+    ) -> list[str]:
+        """Read the upstream list with the edit form's unsaved connection parameters; a blank password keeps the stored one."""
+        row = await self.get(datasource_id)
+        target = SimpleNamespace(
+            host=host,
+            port=port,
+            username=username,
+            password=password or decrypt_secret(row.password_cipher, self._master_key),
+            # The probe only reads information_schema; skip the stored default database because it may not exist on the target.
+            default_database="",
+        )
+        return await databases_module.list_upstream_databases(target)

@@ -1,0 +1,487 @@
+"""AI audit report service: configuration, report records, and generation."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from urllib.parse import urlparse
+
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.aireport.analyzer import build_prompt, collect_report_data
+from app.aireport.client import LLMCredentials, LLMError, LLMResult, complete_chat
+from app.aireport.cron import parse_cron
+from app.audit.service import AuditService
+from app.clock import SHANGHAI, utcnow
+from app.db.models import AiReport, SystemSetting
+from app.errors import CryptoError, ValidationError
+from app.i18n import normalize_locale
+from app.security.crypto import decrypt_secret, derive_key, encrypt_secret
+
+logger = logging.getLogger(__name__)
+
+ENABLED_KEY = "ai_report_enabled"
+CRON_KEY = "ai_report_cron"
+LOOKBACK_KEY = "ai_report_lookback_hours"
+BASE_URL_KEY = "ai_report_base_url"
+MODEL_KEY = "ai_report_model"
+API_KEY_ENC_KEY = "ai_report_api_key_enc"
+PROMPT_KEY = "ai_report_prompt"
+LANGUAGE_KEY = "ai_report_language"
+ALL_KEYS = (
+    ENABLED_KEY,
+    CRON_KEY,
+    LOOKBACK_KEY,
+    BASE_URL_KEY,
+    MODEL_KEY,
+    API_KEY_ENC_KEY,
+    PROMPT_KEY,
+    LANGUAGE_KEY,
+)
+
+DEFAULT_CRON = "0 9 * * *"
+DEFAULT_LOOKBACK_HOURS = 24
+MAX_LOOKBACK_HOURS = 720
+BASE_URL_LIMIT = 512
+MODEL_LIMIT = 128
+API_KEY_LIMIT = 512
+PROMPT_LIMIT = 4000
+MAX_MANUAL_RANGE = timedelta(days=31)
+# A run older than this is treated as dead (process restart) so it cannot block the scheduler forever.
+ACTIVE_RUN_SECONDS = 30 * 60
+LLM_TIMEOUT_SECONDS = 120.0
+LLM_MAX_TOKENS = 3_000
+
+
+class AiReportError(Exception):
+    """AI report configuration or generation failure with a displayable message."""
+
+
+@dataclass(frozen=True)
+class AiReportConfig:
+    enabled: bool
+    cron: str
+    lookback_hours: int
+    base_url: str
+    model: str
+    api_key_configured: bool
+    prompt: str
+    language: str
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.model and self.api_key_configured)
+
+
+def validate_manual_period(period_start: datetime, period_end: datetime) -> None:
+    if period_start >= period_end:
+        raise ValidationError("开始时间必须早于结束时间")
+    if period_end - period_start > MAX_MANUAL_RANGE:
+        raise ValidationError("手动报告的统计窗口最长 31 天")
+
+
+def _safe_int(value: str | None, default: int) -> int:
+    try:
+        parsed = int(value or "")
+    except (TypeError, ValueError):
+        return default
+    return parsed if 1 <= parsed <= MAX_LOOKBACK_HOURS else default
+
+
+def _limit_text(text: str, limit: int) -> str:
+    return text[:limit]
+
+
+def _prompt_label(value: str) -> str:
+    """Audit summary for the prompt: never dump thousands of characters into the audit list."""
+    return f"自定义（{len(value)} 字符）" if value else "默认"
+
+
+class AiReportService:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        audit: AuditService,
+        master_key: bytes,
+    ) -> None:
+        self._session_factory = session_factory
+        self._audit = audit
+        self._key = derive_key(master_key, b"dbgw-ai-report")
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    # ---------- configuration ----------
+
+    async def _read_values(self, session: AsyncSession) -> dict[str, str]:
+        rows = await session.execute(
+            select(SystemSetting.setting_key, SystemSetting.setting_value).where(
+                SystemSetting.setting_key.in_(ALL_KEYS)
+            )
+        )
+        return dict(rows.all())
+
+    async def get_config(self) -> AiReportConfig:
+        async with self._session_factory() as session:
+            values = await self._read_values(session)
+        return AiReportConfig(
+            enabled=values.get(ENABLED_KEY) == "1",
+            cron=(values.get(CRON_KEY) or "").strip() or DEFAULT_CRON,
+            lookback_hours=_safe_int(values.get(LOOKBACK_KEY), DEFAULT_LOOKBACK_HOURS),
+            base_url=(values.get(BASE_URL_KEY) or "").strip(),
+            model=(values.get(MODEL_KEY) or "").strip(),
+            api_key_configured=bool(values.get(API_KEY_ENC_KEY)),
+            prompt=values.get(PROMPT_KEY) or "",
+            language=normalize_locale(values.get(LANGUAGE_KEY)) or "zh-CN",
+        )
+
+    async def save_config(
+        self,
+        *,
+        enabled: bool,
+        cron: str,
+        lookback_hours: int,
+        base_url: str,
+        model: str,
+        api_key: str,
+        clear_api_key: bool,
+        prompt: str,
+        language: str,
+        admin_username: str,
+        client_ip: str,
+    ) -> None:
+        cron = (cron or "").strip() or DEFAULT_CRON
+        try:
+            schedule = parse_cron(cron)
+        except ValueError as exc:
+            raise ValidationError(f"Cron 表达式不合法：{exc}") from exc
+        if schedule.next_fire(datetime.now(SHANGHAI)) is None:
+            raise ValidationError("Cron 表达式在未来一年内不会触发，请检查日期/月份组合")
+        if not 1 <= lookback_hours <= MAX_LOOKBACK_HOURS:
+            raise ValidationError(f"回看窗口必须为 1-{MAX_LOOKBACK_HOURS} 小时")
+        base_url = (base_url or "").strip().rstrip("/")
+        if len(base_url) > BASE_URL_LIMIT:
+            raise ValidationError(f"接口地址不能超过 {BASE_URL_LIMIT} 字符")
+        if base_url:
+            parsed = urlparse(base_url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValidationError("接口地址必须是 http(s) URL")
+        model = (model or "").strip()
+        if len(model) > MODEL_LIMIT:
+            raise ValidationError(f"模型名称不能超过 {MODEL_LIMIT} 字符")
+        api_key = (api_key or "").strip()
+        if len(api_key) > API_KEY_LIMIT:
+            raise ValidationError(f"API Key 不能超过 {API_KEY_LIMIT} 字符")
+        prompt = (prompt or "").strip()
+        if len(prompt) > PROMPT_LIMIT:
+            raise ValidationError(f"自定义提示词不能超过 {PROMPT_LIMIT} 字符")
+        language = normalize_locale(language) or "zh-CN"
+
+        async with self._session_factory() as session:
+            values = await self._read_values(session)
+            key_before = values.get(API_KEY_ENC_KEY) or ""
+            if api_key:
+                key_after = encrypt_secret(api_key, self._key)
+            elif clear_api_key:
+                key_after = ""
+            else:
+                key_after = key_before
+            if enabled and not (base_url and model and key_after):
+                raise ValidationError("启用定时生成前，请先完整填写接口地址、模型与 API Key")
+
+            stored = {
+                ENABLED_KEY: "1" if enabled else "0",
+                CRON_KEY: cron,
+                LOOKBACK_KEY: str(lookback_hours),
+                BASE_URL_KEY: base_url,
+                MODEL_KEY: model,
+                PROMPT_KEY: prompt,
+                # Implicit: the UI language of the admin who saves this card drives the
+                # built-in prompt for scheduled runs (there is no request locale then).
+                LANGUAGE_KEY: language,
+            }
+            before = {
+                ENABLED_KEY: values.get(ENABLED_KEY, "0"),
+                CRON_KEY: (values.get(CRON_KEY) or "").strip() or DEFAULT_CRON,
+                LOOKBACK_KEY: values.get(LOOKBACK_KEY) or str(DEFAULT_LOOKBACK_HOURS),
+                BASE_URL_KEY: (values.get(BASE_URL_KEY) or "").strip(),
+                MODEL_KEY: (values.get(MODEL_KEY) or "").strip(),
+                PROMPT_KEY: values.get(PROMPT_KEY) or "",
+                LANGUAGE_KEY: normalize_locale(values.get(LANGUAGE_KEY)) or "zh-CN",
+            }
+            now = utcnow()
+            for key, value in stored.items():
+                await self._upsert(session, key, value, now)
+            if key_after != key_before:
+                await self._upsert(session, API_KEY_ENC_KEY, key_after, now)
+            await session.commit()
+
+        for key, value in stored.items():
+            if before[key] == value or key == LANGUAGE_KEY:
+                continue
+            if key == PROMPT_KEY:
+                await self._audit.record_setting_change(
+                    key, _prompt_label(before[key]), _prompt_label(value), admin_username, client_ip
+                )
+            else:
+                await self._audit.record_setting_change(
+                    key, before[key], value, admin_username, client_ip
+                )
+        if key_after != key_before:
+            await self._audit.record_setting_change(
+                API_KEY_ENC_KEY,
+                "已配置" if key_before else "未配置",
+                "已配置" if key_after else "未配置",
+                admin_username,
+                client_ip,
+            )
+
+    @staticmethod
+    async def _upsert(session: AsyncSession, key: str, value: str, now: datetime) -> None:
+        row = await session.get(SystemSetting, key)
+        if row is None:
+            session.add(SystemSetting(setting_key=key, setting_value=value, updated_at=now))
+        else:
+            row.setting_value = value
+            row.updated_at = now
+
+    async def _custom_prompt(self) -> str:
+        async with self._session_factory() as session:
+            value = await session.scalar(
+                select(SystemSetting.setting_value).where(
+                    SystemSetting.setting_key == PROMPT_KEY
+                )
+            )
+        return (value or "").strip()
+
+    async def _report_language(self) -> str:
+        """Scheduled runs have no request locale; use the language stored when the card was last saved."""
+        async with self._session_factory() as session:
+            value = await session.scalar(
+                select(SystemSetting.setting_value).where(
+                    SystemSetting.setting_key == LANGUAGE_KEY
+                )
+            )
+        return normalize_locale(value) or "zh-CN"
+
+    async def _resolved_credentials(self) -> LLMCredentials | None:
+        async with self._session_factory() as session:
+            values = await self._read_values(session)
+        base_url = (values.get(BASE_URL_KEY) or "").strip()
+        model = (values.get(MODEL_KEY) or "").strip()
+        encrypted = values.get(API_KEY_ENC_KEY) or ""
+        if not (base_url and model and encrypted):
+            return None
+        try:
+            api_key = decrypt_secret(encrypted, self._key)
+        except CryptoError as exc:
+            raise AiReportError("API Key 解密失败，请在设置页重新保存") from exc
+        return LLMCredentials(base_url=base_url, model=model, api_key=api_key)
+
+    def preview_next_run(self, config: AiReportConfig) -> datetime | None:
+        if not config.enabled:
+            return None
+        try:
+            return parse_cron(config.cron).next_fire(datetime.now(SHANGHAI))
+        except ValueError:
+            return None
+
+    # ---------- report records ----------
+
+    async def start_manual(
+        self,
+        *,
+        period_start: datetime,
+        period_end: datetime,
+        requested_by: str,
+        language: str,
+    ) -> AiReport:
+        row = await self._create_report("manual", None, requested_by, period_start, period_end)
+        self._spawn(row.id, normalize_locale(language) or "zh-CN")
+        return row
+
+    async def claim_scheduled(
+        self,
+        *,
+        slot_key: str,
+        period_start: datetime,
+        period_end: datetime,
+    ) -> AiReport | None:
+        try:
+            row = await self._create_report("scheduled", slot_key, None, period_start, period_end)
+        except IntegrityError:
+            return None
+        self._spawn(row.id)
+        return row
+
+    async def _create_report(
+        self,
+        trigger_type: str,
+        slot_key: str | None,
+        requested_by: str | None,
+        period_start: datetime,
+        period_end: datetime,
+    ) -> AiReport:
+        now = utcnow()
+        row = AiReport(
+            trigger_type=trigger_type,
+            status="running",
+            slot_key=slot_key,
+            requested_by=(requested_by or "")[:64] or None,
+            period_start=period_start,
+            period_end=period_end,
+            created_at=now,
+            started_at=now,
+        )
+        async with self._session_factory() as session:
+            session.add(row)
+            await session.commit()
+        return row
+
+    async def list_page(self, page: int, page_size: int) -> tuple[list[AiReport], int]:
+        page = max(1, page)
+        async with self._session_factory() as session:
+            total = await session.scalar(select(func.count()).select_from(AiReport))
+            rows = (
+                await session.scalars(
+                    select(AiReport)
+                    .order_by(AiReport.created_at.desc(), AiReport.id.desc())
+                    .offset((page - 1) * page_size)
+                    .limit(page_size)
+                )
+            ).all()
+        return list(rows), int(total or 0)
+
+    async def get_report(self, report_id: int) -> AiReport | None:
+        async with self._session_factory() as session:
+            return await session.get(AiReport, report_id)
+
+    async def has_active_scheduled(self) -> bool:
+        cutoff = utcnow() - timedelta(seconds=ACTIVE_RUN_SECONDS)
+        async with self._session_factory() as session:
+            active = await session.scalar(
+                select(func.count())
+                .select_from(AiReport)
+                .where(
+                    AiReport.trigger_type == "scheduled",
+                    AiReport.status == "running",
+                    AiReport.started_at >= cutoff,
+                )
+            )
+        return bool(active)
+
+    async def fail_stale_runs(self) -> int:
+        """Mark runs orphaned by a process restart as failed so they stop blocking the scheduler."""
+        cutoff = utcnow() - timedelta(seconds=ACTIVE_RUN_SECONDS)
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(AiReport)
+                .where(AiReport.status == "running", AiReport.started_at < cutoff)
+                .values(
+                    status="failed",
+                    error_message="任务超时或进程重启中断",
+                    finished_at=utcnow(),
+                )
+            )
+            await session.commit()
+        return int(result.rowcount or 0)
+
+    # ---------- generation ----------
+
+    def _spawn(self, report_id: int, language: str | None = None) -> None:
+        task = asyncio.create_task(self._run(report_id, language))
+        self._tasks.add(task)
+
+        def _done(done: asyncio.Task[None]) -> None:
+            self._tasks.discard(done)
+            if done.cancelled():
+                return
+            error = done.exception()
+            if error is not None:
+                logger.error("AI 报告任务异常退出 report_id=%s", report_id, exc_info=error)
+
+        task.add_done_callback(_done)
+
+    async def _run(self, report_id: int, language: str | None = None) -> None:
+        started = time.perf_counter()
+        async with self._session_factory() as session:
+            row = await session.get(AiReport, report_id)
+        if row is None:
+            return
+        payload = None
+        credentials: LLMCredentials | None = None
+        result: LLMResult | None = None
+        failure: str | None = None
+        try:
+            credentials = await self._resolved_credentials()
+            if credentials is None:
+                raise AiReportError("AI 报告配置不完整：缺少接口地址、模型或 API Key")
+            payload = await collect_report_data(
+                self._session_factory, row.period_start, row.period_end
+            )
+            locale = language or await self._report_language()
+            system_prompt, user_prompt = build_prompt(
+                payload, await self._custom_prompt(), locale
+            )
+            result = await self._call_llm(credentials, system_prompt, user_prompt)
+        except Exception as exc:  # noqa: BLE001 - every failure is persisted on the report row
+            if isinstance(exc, (AiReportError, LLMError, ValidationError)):
+                failure = _limit_text(str(exc), 4000)
+            else:
+                failure = _limit_text(f"{exc.__class__.__name__}: {exc}", 4000)
+            logger.warning("AI 报告生成失败 report_id=%s：%s", report_id, failure)
+
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        now = utcnow()
+        trigger = row.trigger_type
+        requested_by = row.requested_by or "system"
+        async with self._session_factory() as session:
+            stored = await session.get(AiReport, report_id)
+            if stored is None:
+                return
+            stored.finished_at = now
+            stored.duration_ms = duration_ms
+            if failure is None and result is not None and credentials is not None:
+                stored.status = "success"
+                stored.content = result.content
+                stored.model = credentials.model
+                stored.prompt_tokens = result.prompt_tokens
+                stored.completion_tokens = result.completion_tokens
+                stored.stats_json = json.dumps(payload, ensure_ascii=False) if payload else None
+            else:
+                stored.status = "failed"
+                stored.error_message = failure or "未知错误"
+                stored.model = credentials.model if credentials is not None else None
+                if payload is not None:
+                    stored.stats_json = json.dumps(payload, ensure_ascii=False)
+            await session.commit()
+
+        await self._audit.record_ai_report(
+            trigger=trigger,
+            status="success" if failure is None else "failed",
+            report_id=report_id,
+            user_name=requested_by,
+            duration_ms=duration_ms,
+            message=failure,
+        )
+        logger.info(
+            "AI 报告生成结束 report_id=%s status=%s duration_ms=%s",
+            report_id,
+            "success" if failure is None else "failed",
+            duration_ms,
+        )
+
+    async def _call_llm(
+        self, credentials: LLMCredentials, system_prompt: str, user_prompt: str
+    ) -> LLMResult:
+        return await complete_chat(
+            credentials=credentials,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            timeout_seconds=LLM_TIMEOUT_SECONDS,
+            max_tokens=LLM_MAX_TOKENS,
+        )

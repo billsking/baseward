@@ -20,7 +20,12 @@ GATEWAY_EXPORT_BIND=192.168.1.10   # the host's private-network NIC IP; bind the
 
 ## 6.2 Issuing and connecting
 
-In the admin console, "Credentials > Issue credential": select the token, datasource, **target database** and lifetime (hours/days/weeks/months where a month is 30 days, converted to hours and no more than `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`), and confirm the "Allowed source IP". It defaults to the request IP of the current issue page; when the credential goes to a script on another machine, change it to that machine's egress IP. The account looks like `exp_a1b2c3d4e5f6`, the plaintext password is shown only once on the issue page, and only `auth_string` (a digest) is stored in the database.
+In the admin console, "Export credentials > Issue credential": select the token, datasource and **target database**, pick the credential kind, then confirm the "Allowed source IP". It defaults to the request IP of the current issue page; when the credential goes to a script on another machine, change it to that machine's egress IP.
+
+- **Short-term**: the username and password are randomly generated (the account looks like `exp_a1b2c3d4e5f6`) and the lifetime is fixed by `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` (minutes). Export accounts auto-issued by the agent belong to this kind as well.
+- **Long-term**: the username is customizable (letters/digits/underscores/dots/hyphens, up to 32 characters) while the password is still randomly generated; the lifetime is entered in days, is required, and must not exceed `GATEWAY_LONG_CREDENTIAL_MAX_DAYS` (default 30 days).
+
+Either way the password is a 32-character URL-safe random string (192 bits of entropy), the plaintext is shown only once on the issue page, and only `auth_string` (a digest) is stored in the database.
 
 - **Target database candidates = the databases usable by that token on that datasource** (accessible databases ∩ authorized databases). The datasource's default database is selected by default (if it is a usable database), otherwise the first usable database is selected automatically. With no candidates the dropdown is empty, submission is disabled and the page asks you to adjust the token's grants first; the server refuses to issue as well.
 - **The target database is fixed at issue time**: the connection lands in that database, and changing the datasource's default database later does not affect credentials already issued. To switch databases, revoke and re-issue (editing and renewal are not offered).
@@ -75,7 +80,8 @@ The server supports prepared statements and batched `COM_STMT_FETCH` (including 
 | Concurrent exports | `GATEWAY_MYSQL_EXPORT_MAX_CONCURRENT` | 2 | 1040; extra requests are rejected outright, not queued |
 | Max rows | `GATEWAY_MYSQL_EXPORT_MAX_ROWS` | 1000000 | 1105 `GATEWAY:EXPORT_ROW_LIMIT` |
 | Max duration | `GATEWAY_MYSQL_EXPORT_MAX_SECONDS` | 600 | 1105 `GATEWAY:EXPORT_TIME_LIMIT` |
-| Credential lifetime | `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 720 | 1045 after expiry |
+| Short-term lifetime | `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` | 30 minutes | 1045 after expiry |
+| Long-term lifetime | `GATEWAY_LONG_CREDENTIAL_MAX_DAYS` | 30 days | Entered in days at issue time; exceeding the cap refuses issuance; 1045 after expiry |
 | Client disconnect | - | - | Stops producing and runs `KILL QUERY` upstream, audit `interrupted` |
 
 Every error packet carries `request_id=`, which can be matched against the admin console audit; raw database errors are written only to the audit detail and are not returned to the client.
@@ -173,7 +179,7 @@ Every credential carries a `source_ip`, which is compared at handshake with the 
 - The contract is **exact match**, with no CIDR tolerance; `::ffff:192.0.2.1` and `192.0.2.1` are normalized before comparison, so a dual-stack listener does not reject by mistake.
 - This is a second layer alongside the allowlist in 6.1: the allowlist governs which network segments may reach the export port (intercepted at the network layer, before authentication), while `source_ip` governs which single address may use this credential (revocation/tightening granularity down to one credential).
 - When the requesting IP cannot be obtained, issuance is **refused** (fail-closed); it never degrades to an unbound credential.
-- Credentials that predate the migration have `source_ip` NULL: they are treated as unbound and their source is not checked, and they converge naturally as they expire or are revoked (bounded by `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS`). No permanent toggle is kept.
+- Credentials that predate the migration have `source_ip` NULL: they are treated as unbound and their source is not checked, and they converge naturally as they expire or are revoked. No permanent toggle is kept.
 - **Deployment note**: the MCP side records the source IP as the gateway sees it. If a reverse proxy sits in front of MCP and does not pass `X-Forwarded-For`, the recorded address is the proxy's, and a script connecting from elsewhere is rejected. Troubleshooting order: the `source_ip` in the issue response / admin console list, then whether the reverse proxy forwards `X-Forwarded-For`, then the actual egress IP of the machine running the script. Admin console issuance lets you set `source_ip` manually to the script's egress IP.
 - Even on the same machine you must use **the same address**: connecting to `127.0.0.1:3307` makes the gateway see `127.0.0.1` as the source, while connecting to the LAN IP `:3307` makes it see that NIC's IP. If the MCP request goes to `http://127.0.0.1:8000/mcp` but the fetching script connects to the LAN address, the two sources differ and the connection is rejected (the same applies to the smoke script's `--export-host`).
 

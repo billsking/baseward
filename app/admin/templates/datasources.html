@@ -12,13 +12,12 @@
   <div class="table-wrap">
     <table class="table">
       <thead>
-        <tr><th>{{ t("datasource.table.name") }}</th><th>{{ t("datasource.table.address") }}</th><th>{{ t("datasource.table.databases") }}</th><th>{{ t("datasource.table.access") }}</th><th>{{ t("common.status") }}</th><th>{{ t("datasource.table.health") }}</th><th>{{ t("datasource.table.remark") }}</th><th class="right">{{ t("common.actions") }}</th></tr>
+        <tr><th>{{ t("datasource.table.name") }}</th><th>{{ t("datasource.table.databases") }}</th><th>{{ t("datasource.table.access") }}</th><th>{{ t("common.status") }}</th><th>{{ t("datasource.table.health") }}</th><th>{{ t("datasource.table.remark") }}</th><th class="right">{{ t("common.actions") }}</th></tr>
       </thead>
       <tbody>
         {% for row in rows %}
         <tr>
           <td class="strong">{{ row.name }}</td>
-          <td class="mono">{{ row.host }}:{{ row.port }}</td>
           <td class="mono">
             <div class="db-chips">
               {% for policy in (policies or {}).get(row.id) or [] %}
@@ -50,14 +49,30 @@
             {% else %}
             {% set state = (health or {}).get(row.id) %}
             {% if state is none %}
-            <span class="badge badge-disabled">{{ t("datasource.health.unknown") }}</span>
+            <span class="health-flag health-unknown" role="img" title="{{ t('datasource.health.unknown') }}" aria-label="{{ t('datasource.health.unknown') }}">
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M7.6 7.5a2.4 2.4 0 1 1 3.6 2.1c-.8.5-1.2 1-1.2 1.9v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                <circle cx="10" cy="14.4" r="1" fill="currentColor"/>
+              </svg>
+            </span>
             {% elif state.status == "healthy" %}
-            <span class="badge badge-success">{{ t("datasource.health.healthy") }}</span>
-            <div class="muted small">{{ t("datasource.health.checked", time=state.checked_at|dt, ms=state.latency_ms) }}</div>
+            {% set checked = t("datasource.health.checked", time=state.checked_at|dt, ms=state.latency_ms) %}
+            <span class="health-flag health-ok" role="img" title="{{ t('datasource.health.healthy') }} · {{ checked }}" aria-label="{{ t('datasource.health.healthy') }}">
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M6.2 10.4l2.5 2.5 5.1-5.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
             {% else %}
-            <span class="badge badge-error">{{ t("datasource.health.unhealthy") }}</span>
-            {% if state.error %}<div class="small" title="{{ state.error }}">{{ state.error }}</div>{% endif %}
-            <div class="muted small">{{ t("datasource.health.checked", time=state.checked_at|dt, ms=state.latency_ms) }}</div>
+            {% set checked = t("datasource.health.checked", time=state.checked_at|dt, ms=state.latency_ms) %}
+            <span class="health-flag health-bad" role="img" title="{{ t('datasource.health.unhealthy') }}{% if state.error %} · {{ state.error }}{% endif %} · {{ checked }}" aria-label="{{ t('datasource.health.unhealthy') }}">
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M10 5.6v5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                <circle cx="10" cy="14.2" r="1" fill="currentColor"/>
+              </svg>
+            </span>
             {% endif %}
             {% endif %}
           </td>

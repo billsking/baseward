@@ -1,8 +1,14 @@
-"""Temporary export credentials: issue, revoke, auth lookup, and expiry cleanup."""
+"""Export credentials: issue, revoke, auth lookup, and expiry cleanup.
+
+Two kinds share the MySQL export channel: short-term accounts have a fixed minute-level TTL
+from configuration and a random account name, while long-term accounts let the admin pick a
+custom account name and a day-level lifetime capped by configuration.
+"""
 
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -55,28 +61,45 @@ AUTO_ISSUER_LIKE = "mcp:gw\\_%"
 # Token plaintexts start with gw_, so an admin username cannot produce this exact prefix by accident.
 AUTO_ISSUER_MARKER = f"{AUTO_ISSUER_PREFIX}gw_"
 
+CREDENTIAL_KIND_SHORT = "short"
+CREDENTIAL_KIND_LONG = "long"
+CREDENTIAL_KINDS = (CREDENTIAL_KIND_SHORT, CREDENTIAL_KIND_LONG)
+# MySQL account names are capped at 32 characters; the allowed set keeps the name safe in URLs and shell snippets.
+LONG_ACCOUNT_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$")
+
 
 def is_agent_issued(issued_by: str) -> bool:
     """Auto-issued (agent) credentials carry mcp:<token_prefix>; manual ones carry the admin username."""
     return (issued_by or "").startswith(AUTO_ISSUER_MARKER)
 
 
-# Manual issuance accepts these units; the admin console converts to hours before validation.
-TTL_UNIT_HOURS = {"hours": 1, "days": 24, "weeks": 24 * 7, "months": 24 * 30}
+def _validate_kind(kind: str) -> str:
+    normalized = (kind or "").strip().lower()
+    if normalized not in CREDENTIAL_KINDS:
+        raise ValidationError(t("error.credential.kind_invalid"))
+    return normalized
 
 
-def ttl_hours_from(value: int, unit: str) -> int:
-    """Convert a manual-issuance lifetime to hours; the max bound is checked by issue()."""
-    multiplier = TTL_UNIT_HOURS.get((unit or "").strip().lower())
-    if multiplier is None:
-        raise ValidationError(t("error.credential.ttl_unit_invalid"))
+def _validate_long_account(username: str | None) -> str:
+    value = (username or "").strip()
+    if not value:
+        raise ValidationError(t("error.credential.username_required"))
+    if not LONG_ACCOUNT_PATTERN.fullmatch(value):
+        raise ValidationError(t("error.credential.username_invalid"))
+    return value
+
+
+def _validate_ttl_days(value: int | str | None, max_days: int) -> int:
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        raise ValidationError(t("error.credential.ttl_days_required"))
     try:
-        amount = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValidationError(t("error.credential.ttl_value_invalid")) from exc
-    if amount < 1:
-        raise ValidationError(t("error.credential.ttl_value_invalid"))
-    return amount * multiplier
+        days = int(text)
+    except ValueError as exc:
+        raise ValidationError(t("error.credential.ttl_days_invalid")) from exc
+    if not 1 <= days <= max_days:
+        raise ValidationError(t("error.credential.ttl_days_range", max=max_days))
+    return days
 
 
 class CredentialAuthError(GatewayError):
@@ -91,6 +114,7 @@ class CredentialAuthError(GatewayError):
 class ExportCredentialView:
     id: int
     account_name: str
+    kind: str
     user_name: str
     datasource_name: str
     default_database: str
@@ -161,25 +185,32 @@ class CredentialService:
         token_id: int,
         datasource_id: int,
         database: str,
-        ttl_hours: int,
+        kind: str = CREDENTIAL_KIND_SHORT,
+        username: str | None = None,
+        ttl_days: int | str | None = None,
         admin_username: str,
         client_ip: str,
         source_ip: str | None = None,
     ) -> tuple[str, str]:
         """Issue a credential and return (account name, plaintext password); the plaintext appears once.
 
-        database is the caller-selected target database and is fixed at issue time; source_ip lets
-        an admin pin the actual consumer IP (credentials are often delivered to scripts elsewhere)
-        and defaults to the requesting IP when empty.
+        Short-term credentials get a random account and the configured minute-level TTL. Long-term
+        credentials take the admin's custom account name and a required day-level lifetime capped by
+        GATEWAY_LONG_CREDENTIAL_MAX_DAYS. database is the caller-selected target database and is fixed
+        at issue time; source_ip lets an admin pin the actual consumer IP (credentials are often
+        delivered to scripts elsewhere) and defaults to the requesting IP when empty.
         """
         datasource: DataSource | None = None
         try:
-            if not 1 <= int(ttl_hours) <= self._settings.mysql_export_max_ttl_hours:
-                raise ValidationError(
-                    t(
-                        "error.credential.ttl_range",
-                        max=self._settings.mysql_export_max_ttl_hours,
-                    )
+            kind = _validate_kind(kind)
+            custom_account: str | None = None
+            if kind == CREDENTIAL_KIND_LONG:
+                custom_account = _validate_long_account(username)
+                days = _validate_ttl_days(ttl_days, self._settings.long_credential_max_days)
+                expires_at = utcnow() + timedelta(days=days)
+            else:
+                expires_at = utcnow() + timedelta(
+                    minutes=self._settings.short_credential_ttl_minutes
                 )
             token = await self._token_for_issue(token_id)
             datasource = await self._datasource_for_issue(datasource_id)
@@ -192,11 +223,12 @@ class CredentialService:
             await self._record_issue_denied(str(exc), datasource, client_ip)
             raise
 
-        expires_at = utcnow() + timedelta(hours=int(ttl_hours))
         account_name, password = await self._create_credential(
             token=token,
             datasource=datasource,
             database=database,
+            kind=kind,
+            custom_account=custom_account,
             issued_by=admin_username,
             expires_at=expires_at,
             source_ip=bound_ip,
@@ -250,12 +282,13 @@ class CredentialService:
             token.id, datasource.id, trigger_request_id, client_ip
         )
         expires_at = utcnow() + timedelta(
-            seconds=self._settings.mcp_export_ttl_seconds
+            minutes=self._settings.short_credential_ttl_minutes
         )
         account_name, password = await self._create_credential(
             token=token,
             datasource=datasource,
             database=database,
+            kind=CREDENTIAL_KIND_SHORT,
             issued_by=issued_by,
             expires_at=expires_at,
             source_ip=bound_ip,
@@ -369,6 +402,7 @@ class CredentialService:
             ExportCredentialView(
                 id=row.id,
                 account_name=row.account_name,
+                kind=row.kind,
                 user_name=user_name,
                 datasource_name=datasource_name,
                 default_database=row.default_database,
@@ -428,17 +462,21 @@ class CredentialService:
         token: ApiToken,
         datasource: DataSource,
         database: str,
+        kind: str,
         issued_by: str,
         expires_at: datetime,
         source_ip: str,
+        custom_account: str | None = None,
     ) -> tuple[str, str]:
-        """Generate account name and password, persist, and return (account name, plaintext password)."""
-        for _ in range(ACCOUNT_RETRY_LIMIT):
-            account_name = generate_export_account()
+        """Generate or accept the account name, generate the password, persist, and return both."""
+        attempts = ACCOUNT_RETRY_LIMIT if custom_account is None else 1
+        for _ in range(attempts):
+            account_name = custom_account or generate_export_account()
             password = generate_export_password()
             row = ExportCredential(
                 account_name=account_name,
                 auth_string=native_auth_string(password),
+                kind=kind,
                 token_id=token.id,
                 datasource_id=datasource.id,
                 default_database=database,
@@ -453,6 +491,10 @@ class CredentialService:
                     await session.commit()
                 except IntegrityError:
                     await session.rollback()
+                    if custom_account is not None:
+                        raise ValidationError(
+                            t("error.credential.username_taken", name=custom_account)
+                        ) from None
                     continue
             return account_name, password
         raise ValidationError("凭证账号生成冲突，请重试")

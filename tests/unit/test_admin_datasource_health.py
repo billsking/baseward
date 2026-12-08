@@ -130,16 +130,42 @@ def test_datasource_list_renders_health_column() -> None:
         enabled=1,
         remark=None,
     )
+    healthy = SimpleNamespace(
+        id=2,
+        name="healthy-ds",
+        host="10.0.0.10",
+        port=3306,
+        default_database="demo",
+        is_read_only=1,
+        enabled=1,
+        remark=None,
+    )
+    unchecked = SimpleNamespace(
+        id=3,
+        name="unchecked-ds",
+        host="10.0.0.11",
+        port=3306,
+        default_database="demo",
+        is_read_only=1,
+        enabled=1,
+        remark=None,
+    )
     response = render(
         request,
         "datasources.html",
         {
             "session": SimpleNamespace(username="admin", csrf="c"),
-            "rows": [ds],
-            "health": {1: HealthState("unhealthy", utcnow(), 5, "数据源连接失败")},
+            "rows": [ds, healthy, unchecked],
+            "health": {
+                1: HealthState("unhealthy", utcnow(), 5, "数据源连接失败"),
+                2: HealthState("healthy", utcnow(), 5, None),
+            },
         },
     )
     body = response.body.decode()
     assert "健康" in body
-    assert "异常" in body
+    assert "health-bad" in body
+    assert "health-ok" in body
+    assert "health-unknown" in body
     assert "数据源连接失败" in body
+    assert "10.0.0.9" not in body

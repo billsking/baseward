@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% if page_title %}{{ page_title }} · {% endif %}{{ t("app.title") }}</title>
   <link rel="icon" type="image/x-icon" href="/admin/static/favicon.ico">
-  <link rel="stylesheet" href="/admin/static/app.css?v=20261207">
+  <link rel="stylesheet" href="/admin/static/app.css?v=20261208a">
 </head>
 <body>
 {% if session %}
@@ -21,6 +21,7 @@
       <a href="/admin/credentials" class="{% if request.url.path.startswith('/admin/credentials') %}active{% endif %}">{{ t("nav.credentials") }}</a>
       <a href="/admin/short-credentials" class="{% if request.url.path.startswith('/admin/short-credentials') %}active{% endif %}">{{ t("nav.short_credentials") }}</a>
       <a href="/admin/audit" class="{% if request.url.path.startswith('/admin/audit') %}active{% endif %}">{{ t("nav.audit") }}</a>
+      <a href="/admin/reports" class="{% if request.url.path.startswith('/admin/reports') %}active{% endif %}">{{ t("nav.reports") }}</a>
       <a href="/admin/settings" class="{% if request.url.path.startswith('/admin/settings') %}active{% endif %}">{{ t("nav.settings") }}</a>
     </nav>
     <div class="account">

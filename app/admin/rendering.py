@@ -10,12 +10,14 @@ from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.aireport.markdown import render_markdown
 from app.clock import format_shanghai
 from app.i18n import get_locale, js_messages, t, translate_error
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 templates.env.filters["dt"] = format_shanghai
+templates.env.filters["markdown"] = render_markdown
 templates.env.trim_blocks = True
 templates.env.lstrip_blocks = True
 
@@ -39,13 +41,17 @@ MESSAGES = {
     "allowlist_saved": "flash.allowlist_saved",
     "cleanup_done": "flash.cleanup_done",
     "short_credential_revoked": "flash.short_credential_revoked",
+    "ai_report_saved": "flash.ai_report_saved",
+    "report_started": "flash.report_started",
 }
 
 STATUS_LABELS = {
     "pending": "audit.status.pending",
+    "running": "audit.status.running",
     "success": "audit.status.success",
     "denied": "audit.status.denied",
     "error": "audit.status.error",
+    "failed": "audit.status.failed",
     "interrupted": "audit.status.interrupted",
 }
 
@@ -59,6 +65,7 @@ EVENT_LABELS = {
     "setting_change": "audit.event.setting_change",
     "policy_change": "audit.event.policy_change",
     "admin_login": "audit.event.admin_login",
+    "ai_report": "audit.event.ai_report",
 }
 
 

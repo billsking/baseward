@@ -47,7 +47,7 @@ async def _issue(env, **overrides) -> tuple[str, str]:
         "token_id": principal.token_id,
         "datasource_id": await _ds_id(env),
         "database": env.biz_db,
-        "ttl_hours": 2,
+        "kind": "short",
         "admin_username": env.admin_user,
         "client_ip": "192.0.2.9",
     }
@@ -122,12 +122,56 @@ async def test_issue_returns_password_once_and_stores_only_auth_string(env, capl
     assert password not in str(issue_audit[0])
 
 
-@pytest.mark.parametrize("ttl_hours", [0, 721, -1])
-async def test_issue_ttl_out_of_range(env, ttl_hours: int):
+@pytest.mark.parametrize("ttl_days", [0, 31, -1])
+async def test_long_term_ttl_out_of_range(env, ttl_days: int):
     with pytest.raises(ValidationError):
-        await _issue(env, ttl_hours=ttl_hours)
+        await _issue(env, kind="long", username="long-reader", ttl_days=ttl_days)
     denied = [item for item in await _audit_rows(env, "credential_lifecycle") if item.status == "denied"]
     assert denied and denied[0].deny_reason == "CREDENTIAL_ISSUE_DENIED"
+
+
+async def test_issue_long_term_credential_with_custom_account(env):
+    account, password = await _issue(
+        env, kind="long", username="report_reader", ttl_days=7
+    )
+    assert account == "report_reader"
+    assert len(password) == 32
+    view = next(
+        item for item in await env.services.credentials.list_all() if item.account_name == account
+    )
+    assert view.kind == "long"
+    lifetime = view.expires_at - view.created_at
+    assert abs(lifetime.total_seconds() - 7 * 24 * 3600) < 120
+
+    record = await _credential_by_account(env, account)
+    assert record is not None
+    principal, datasource = await env.services.credentials.resolve_principal(record)
+    assert principal.user_name == "tester"
+    assert datasource.name == env.ds_name
+
+
+@pytest.mark.parametrize("username", ["", "has space", "a" * 33, "-leading", "with@at"])
+async def test_long_term_username_is_validated(env, username: str):
+    with pytest.raises(ValidationError):
+        await _issue(env, kind="long", username=username, ttl_days=1)
+
+
+async def test_long_term_username_must_be_unique(env):
+    first, _ = await _issue(env, kind="long", username="dup_reader", ttl_days=1)
+    assert first == "dup_reader"
+    with pytest.raises(ValidationError, match="已被使用"):
+        await _issue(env, kind="long", username="dup_reader", ttl_days=1)
+
+
+async def test_short_term_credentials_use_the_configured_ttl(env):
+    account, _ = await _issue(env)
+    view = next(
+        item for item in await env.services.credentials.list_all() if item.account_name == account
+    )
+    assert view.kind == "short"
+    expected = env.settings.short_credential_ttl_minutes * 60
+    lifetime = (view.expires_at - view.created_at).total_seconds()
+    assert abs(lifetime - expected) < 120
 
 
 async def test_issue_rejects_disabled_token(env):
@@ -139,7 +183,6 @@ async def test_issue_rejects_disabled_token(env):
             token_id=principal.token_id,
             datasource_id=ds_id,
             database=env.biz_db,
-            ttl_hours=1,
             admin_username=env.admin_user,
             client_ip="192.0.2.9",
         )
@@ -177,7 +220,6 @@ async def test_issue_rejects_datasource_outside_token_scope(env):
             token_id=limited.token_id,
             datasource_id=other.id,
             database=env.biz_db,
-            ttl_hours=1,
             admin_username=env.admin_user,
             client_ip="192.0.2.9",
         )
@@ -404,7 +446,6 @@ async def test_issue_rejects_database_outside_token_scope(env):
                     token_id=token_row.id,
                     datasource_id=datasource.id,
                     database=scoped_db,
-                    ttl_hours=1,
                     admin_username=env.admin_user,
                     client_ip="192.0.2.9",
                 )
@@ -432,7 +473,6 @@ async def test_issue_rejects_token_without_available_database(env):
                 token_id=token_row.id,
                 datasource_id=datasource.id,
                 database=env.biz_db,
-                ttl_hours=1,
                 admin_username=env.admin_user,
                 client_ip="192.0.2.9",
             )

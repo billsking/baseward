@@ -13,8 +13,10 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.admin.rendering import message_context, render, render_error, render_login
+from app.aireport.analyzer import default_system_prompt
+from app.aireport.service import validate_manual_period
 from app.clock import SHANGHAI, utcnow
-from app.credentials.service import TTL_UNIT_HOURS, ttl_hours_from
+from app.credentials.service import CREDENTIAL_KIND_SHORT
 from app.datasources import databases as databases_module
 from app.datasources.health import HEALTH_INTERVAL_SETTING_KEY
 from app.errors import (
@@ -24,7 +26,7 @@ from app.errors import (
     NotFound,
     ValidationError,
 )
-from app.i18n import t, translate_error
+from app.i18n import get_locale, t, translate_error
 from app.tokens.scope import UNRESTRICTED, TokenScope
 from app.masking.rules import AUTO_RULES, PATTERNS, STRICTNESS, detect_auto
 from app.netallow import save_many
@@ -47,6 +49,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin")
 
 AUDIT_PAGE_SIZE = 50
+REPORT_PAGE_SIZE = 20
 SCOPE_PAYLOAD_LIMIT = 2_000_000
 SCOPE_NAME_LIMIT = 128
 SCOPE_PAGE_SIZE_DEFAULT = 50
@@ -55,7 +58,6 @@ SCOPE_RESOLVE_LIMIT = 2000
 SUGGEST_LIMIT = 50
 CREDENTIAL_PAGE_SIZE = 20
 CREDENTIAL_PAGE_SIZE_MAX = 100
-TTL_PRESETS = ((8, "hours"), (1, "days"), (1, "weeks"), (1, "months"))
 
 
 def _services(request: Request) -> Services:
@@ -590,9 +592,25 @@ async def datasource_databases_refresh(request: Request, datasource_id: int) -> 
         session = await _current(request)
     except AdminUnauthorized:
         return _metadata_error("UNAUTHORIZED", "未登录或会话已过期", 401)
-    await _secured_form(request, session)
+    form = await _secured_form(request, session)
     try:
-        names = await _services(request).datasources.refresh_saved_databases(datasource_id)
+        if any(name in form for name in ("host", "port", "username", "password")):
+            # Edit form parameters (possibly still unsaved): probe with what is currently entered, so a broken
+            # saved connection can be repaired and re-read before saving. A blank password keeps the stored one.
+            host = str(form.get("host") or "").strip()
+            username = str(form.get("username") or "").strip()
+            port = _int_field(form, "port")
+            if not host or not username or not 1 <= port <= 65535:
+                return _metadata_error("INVALID_ARGUMENT", "请先填写完整的连接参数", 400)
+            names = await _services(request).datasources.refresh_form_databases(
+                datasource_id,
+                host=host,
+                port=port,
+                username=username,
+                password=str(form.get("password") or ""),
+            )
+        else:
+            names = await _services(request).datasources.refresh_saved_databases(datasource_id)
     except NotFound:
         return _metadata_error("NOT_FOUND", "数据源不存在", 404)
     except DataSourceConnectionError as exc:
@@ -1496,20 +1514,13 @@ async def _credential_form_context(
             if selected.default_database in names
             else (names[0] if names else "")
         )
-    ttl_max = services.settings.mysql_export_max_ttl_hours
+    ttl_max = services.settings.long_credential_max_days
     return {
         "tokens": tokens,
         "datasources": visible,
         "database_options": database_options,
-        "ttl_presets": [
-            {"value": value, "unit": unit}
-            for value, unit in TTL_PRESETS
-            if value * TTL_UNIT_HOURS[unit] <= ttl_max
-        ],
-        "ttl_units": list(TTL_UNIT_HOURS),
-        "ttl_default_value": min(8, ttl_max),
-        "ttl_default_unit": "hours",
-        "ttl_max": ttl_max,
+        "short_ttl_minutes": services.settings.short_credential_ttl_minutes,
+        "long_max_days": ttl_max,
         "selected_token_id": token.id if token else 0,
         "selected_datasource_id": selected.id if selected else 0,
         "selected_database": selected_database,
@@ -1589,25 +1600,22 @@ async def credential_issue(request: Request) -> Response:
     token_id = _int_field(form, "token_id")
     datasource_id = _int_field(form, "datasource_id")
     database_input = str(form.get("default_database") or "").strip()
-    ttl_value = _int_field(form, "ttl_value")
-    ttl_unit = str(form.get("ttl_unit") or "hours").strip()
-    # Older forms post ttl_hours directly; keep accepting it for one release.
-    legacy_ttl_hours = _int_field(form, "ttl_hours")
+    kind = str(form.get("kind") or CREDENTIAL_KIND_SHORT).strip().lower()
+    username_input = str(form.get("username") or "").strip()
+    ttl_days_input = str(form.get("ttl_days") or "").strip()
     source_input = str(form.get("source_ip") or "").strip()
     client_ip = _client_ip(request)
     error = None
     account = password = None
-    ttl_hours = 0
     if error is None:
         try:
-            ttl_hours = (
-                ttl_hours_from(ttl_value, ttl_unit) if ttl_value else legacy_ttl_hours
-            )
             account, password = await services.credentials.issue(
                 token_id=token_id,
                 datasource_id=datasource_id,
                 database=database_input,
-                ttl_hours=ttl_hours,
+                kind=kind,
+                username=username_input,
+                ttl_days=ttl_days_input or None,
                 admin_username=session.username,
                 client_ip=client_ip,
                 source_ip=source_input or None,
@@ -1625,12 +1633,12 @@ async def credential_issue(request: Request) -> Response:
                 "export_enabled": services.settings.mysql_export_enabled,
                 "error": error,
                 "values": {
+                    "kind": kind,
+                    "username": username_input,
+                    "ttl_days": ttl_days_input,
                     "token_id": token_id,
                     "datasource_id": datasource_id,
                     "default_database": database_input,
-                    "ttl_value": ttl_value,
-                    "ttl_unit": ttl_unit,
-                    "ttl_hours": legacy_ttl_hours,
                     "source_ip": source_input,
                 },
                 **context,
@@ -1653,11 +1661,12 @@ async def credential_issue(request: Request) -> Response:
             "page_title": t("page.credential_issued"),
             "account": account,
             "password": password,
+            "kind": credential.kind if credential is not None else kind,
             "datasource_name": datasource.name,
             "source_ip": credential.source_ip if credential else "",
             "database": target_database,
             "database_notice": t("credential.database_notice", db=target_database),
-            "expires_at": utcnow() + timedelta(hours=ttl_hours),
+            "expires_at": credential.expires_at if credential is not None else utcnow(),
             "mysql_snippet": (
                 f"mysql -h {host} -P {port} -u {account} "
                 f"-p'{password}' {target_database}"
@@ -1822,16 +1831,142 @@ async def audit_detail(request: Request, request_id: str) -> Response:
     )
 
 
+async def _reports_context(services, page: int = 1) -> dict:
+    config = await services.ai_reports.get_config()
+    rows, total = await services.ai_reports.list_page(page, REPORT_PAGE_SIZE)
+    now_local = datetime.now(SHANGHAI).replace(second=0, microsecond=0)
+    default_start = now_local - timedelta(hours=config.lookback_hours)
+    return {
+        "rows": rows,
+        "total": total,
+        "page": max(1, page),
+        "pages": max(1, ceil(total / REPORT_PAGE_SIZE)),
+        "config": config,
+        "ai_ready": config.configured,
+        "next_run": services.ai_reports.preview_next_run(config),
+        "default_start": default_start.strftime("%Y-%m-%dT%H:%M"),
+        "default_end": now_local.strftime("%Y-%m-%dT%H:%M"),
+    }
+
+
+async def _reports_page(
+    request: Request,
+    services,
+    session,
+    error: str | None = None,
+    status_code: int = 200,
+    page: int = 1,
+) -> Response:
+    context = {
+        "session": session,
+        "page_title": t("page.reports"),
+        **(await _reports_context(services, page)),
+    }
+    if error is not None:
+        context["error"] = error
+    else:
+        context.update(message_context(request))
+    return _page(request, "reports.html", context, status_code=status_code)
+
+
+@router.get("/reports")
+async def reports_list(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    try:
+        page = max(1, int(request.query_params.get("page", "1")))
+    except ValueError:
+        page = 1
+    return await _reports_page(request, services, session, page=page)
+
+
+@router.post("/reports/run")
+async def reports_run(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    form = await _secured_form(request, session)
+    config = await services.ai_reports.get_config()
+    if not config.configured:
+        return await _reports_page(
+            request,
+            services,
+            session,
+            "AI 报告尚未配置完成，请先在设置页填写接口地址、模型与 API Key",
+            400,
+        )
+    period_start = _parse_local_datetime(str(form.get("period_start") or ""))
+    period_end = _parse_local_datetime(str(form.get("period_end") or ""))
+    now_utc = utcnow()
+    if period_start is None:
+        period_start = now_utc - timedelta(hours=config.lookback_hours)
+    if period_end is None or period_end > now_utc:
+        period_end = now_utc
+    try:
+        validate_manual_period(period_start, period_end)
+    except ValidationError as exc:
+        return await _reports_page(request, services, session, str(exc), 400)
+    row = await services.ai_reports.start_manual(
+        period_start=period_start,
+        period_end=period_end,
+        requested_by=session.username,
+        language=get_locale(),
+    )
+    logger.info("管理员 %s 手动触发 AI 审计报告 report_id=%s", session.username, row.id)
+    return RedirectResponse(f"/admin/reports/{row.id}?msg=report_started", status_code=302)
+
+
+@router.get("/reports/{report_id}")
+async def report_detail(request: Request, report_id: int) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    row = await services.ai_reports.get_report(report_id)
+    if row is None:
+        return render_error(request, 404, t("error.not_found"), "报告不存在")
+    return _page(
+        request,
+        "report_detail.html",
+        {
+            "session": session,
+            "page_title": t("page.report_detail"),
+            "row": row,
+            **message_context(request),
+        },
+    )
+
+
+@router.get("/reports/{report_id}/download")
+async def report_download(request: Request, report_id: int) -> Response:
+    services = _services(request)
+    await _current(request)
+    row = await services.ai_reports.get_report(report_id)
+    if row is None or not row.content:
+        return render_error(request, 404, t("error.not_found"), "报告内容不存在")
+    return Response(
+        content=row.content,
+        media_type="text/markdown",
+        headers={"Content-Disposition": f'attachment; filename="ai-report-{row.id}.md"'},
+    )
+
+
 async def _settings_context(services) -> dict:
-    """Settings page data: audit retention, health-check interval, and both entrypoints' effective allowlists."""
+    """Settings page data: audit retention, health-check interval, AI reports, and both entrypoints' effective allowlists."""
     allowlists = []
     for allowlist in (services.export_allowlist, services.mcp_allowlist):
         allowlists.append(allowlist.view(await allowlist.snapshot()))
+    ai_report = await services.ai_reports.get_config()
     return {
         "retention_days": await services.audit.get_retention_days(),
         "health_interval": await services.datasources.get_health_interval_seconds(),
         "allowlists": allowlists,
         "export_enabled": services.settings.mysql_export_enabled,
+        "ai_report": ai_report,
+        "ai_report_next_run": services.ai_reports.preview_next_run(ai_report),
+        "ai_report_default_prompt": default_system_prompt(get_locale()),
+        "ai_report_language_label": t(
+            "settings.ai_report_language_en"
+            if ai_report.language == "en"
+            else "settings.ai_report_language_zh"
+        ),
     }
 
 
@@ -1912,6 +2047,31 @@ async def settings_datasource_health(request: Request) -> Response:
         )
     logger.info("管理员 %s 保存数据源健康检查间隔：%s 秒", session.username, seconds)
     return RedirectResponse("/admin/settings?msg=health_saved", status_code=302)
+
+
+@router.post("/settings/ai-report")
+async def settings_ai_report(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    form = await _secured_form(request, session)
+    try:
+        await services.ai_reports.save_config(
+            enabled=str(form.get("ai_report_enabled") or "") in {"on", "1", "true"},
+            cron=str(form.get("ai_report_cron") or ""),
+            lookback_hours=_int_field(form, "ai_report_lookback_hours", default=-1),
+            base_url=str(form.get("ai_report_base_url") or ""),
+            model=str(form.get("ai_report_model") or ""),
+            api_key=str(form.get("ai_report_api_key") or ""),
+            clear_api_key=str(form.get("ai_report_clear_key") or "") in {"on", "1", "true"},
+            prompt=str(form.get("ai_report_prompt") or ""),
+            language=get_locale(),
+            admin_username=session.username,
+            client_ip=_client_ip(request),
+        )
+    except ValidationError as exc:
+        return await _settings_page(request, services, session, str(exc), 400)
+    logger.info("管理员 %s 保存 AI 报告设置", session.username)
+    return RedirectResponse("/admin/settings?msg=ai_report_saved", status_code=302)
 
 
 @router.post("/settings/allowlist")

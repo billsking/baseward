@@ -82,9 +82,6 @@
     if (refreshButton) {
       window.setButtonBusy(refreshButton, false);
     }
-    if (mode === "edit") {
-      refreshButton.disabled = true;
-    }
     if (mode === "new" && submitButton) {
       submitButton.disabled = true;
     }
@@ -93,12 +90,14 @@
   function refresh() {
     var data = new FormData();
     data.append("_csrf", csrf);
+    var fields = ["host", "port", "username", "password"];
     if (mode === "new") {
-      ["host", "port", "username", "password", "default_database"].forEach(function (name) {
-        var field = form.querySelector('[name="' + name + '"]');
-        data.append(name, field ? field.value : "");
-      });
+      fields.push("default_database");
     }
+    fields.forEach(function (name) {
+      var field = form.querySelector('[name="' + name + '"]');
+      data.append(name, field ? field.value : "");
+    });
     setStatus(window.tr("db_loading"), false);
     if (refreshButton) {
       window.setButtonBusy(refreshButton, true);

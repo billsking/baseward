@@ -66,4 +66,53 @@
     <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("settings.save_allowlist") }}</button></div>
   </form>
 </section>
+
+<section class="card narrow">
+  <div class="card-head"><h2>{{ t("settings.ai_report") }}</h2></div>
+  <p class="muted">{{ t("settings.ai_report_hint") }}</p>
+  <form method="post" action="/admin/settings/ai-report" class="stack">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <label class="check"><input type="checkbox" name="ai_report_enabled" value="1" {% if ai_report.enabled %}checked{% endif %}> {{ t("settings.ai_report_enabled") }}</label>
+    <label class="field">
+      <span>{{ t("settings.ai_report_cron") }}</span>
+      <input type="text" name="ai_report_cron" value="{{ ai_report.cron }}" maxlength="64" spellcheck="false">
+      <em class="hint">{{ t("settings.ai_report_cron_hint") }}</em>
+    </label>
+    {% if ai_report_next_run %}
+    <p class="muted small">{{ t("reports.next_run", time=ai_report_next_run.strftime("%Y-%m-%d %H:%M")) }}</p>
+    {% endif %}
+    <label class="field">
+      <span>{{ t("settings.ai_report_lookback") }}</span>
+      <input type="number" name="ai_report_lookback_hours" value="{{ ai_report.lookback_hours }}" min="1" max="720" required>
+    </label>
+    <label class="field">
+      <span>{{ t("settings.ai_report_base_url") }}</span>
+      <input type="text" name="ai_report_base_url" value="{{ ai_report.base_url }}" maxlength="512" spellcheck="false" placeholder="https://host/v1">
+      <em class="hint">{{ t("settings.ai_report_base_url_hint") }}</em>
+    </label>
+    <label class="field">
+      <span>{{ t("settings.ai_report_model") }}</span>
+      <input type="text" name="ai_report_model" value="{{ ai_report.model }}" maxlength="128" spellcheck="false">
+    </label>
+    <label class="field">
+      <span>{{ t("settings.ai_report_api_key") }}</span>
+      <input type="password" name="ai_report_api_key" autocomplete="off" maxlength="512" placeholder="{% if ai_report.api_key_configured %}{{ t('settings.ai_report_api_key_set') }}{% else %}{{ t('settings.ai_report_api_key_unset') }}{% endif %}">
+      <em class="hint">{{ t("settings.ai_report_api_key_set") if ai_report.api_key_configured else t("settings.ai_report_api_key_unset") }}</em>
+    </label>
+    {% if ai_report.api_key_configured %}
+    <label class="check"><input type="checkbox" name="ai_report_clear_key" value="1"> {{ t("settings.ai_report_clear_key") }}</label>
+    {% endif %}
+    <label class="field">
+      <span>{{ t("settings.ai_report_prompt") }}</span>
+      <textarea name="ai_report_prompt" rows="8" maxlength="4000" spellcheck="false" placeholder="{{ t('settings.ai_report_prompt_empty') }}">{{ ai_report.prompt }}</textarea>
+      <em class="hint">{{ t("settings.ai_report_prompt_hint") }}</em>
+    </label>
+    <p class="muted small">{{ t("settings.ai_report_language_hint", language=ai_report_language_label) }}</p>
+    <details class="prompt-default">
+      <summary>{{ t("settings.ai_report_prompt_default") }}</summary>
+      <pre class="sql report-content">{{ ai_report_default_prompt }}</pre>
+    </details>
+    <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("settings.ai_report_save") }}</button></div>
+  </form>
+</section>
 {% endblock %}

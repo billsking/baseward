@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.aireport.service import AiReportService
 from app.audit.service import AuditService
 from app.config import Settings
 from app.credentials.service import CredentialService
@@ -38,6 +39,9 @@ class Services:
             settings.mcp_rate_limit_per_minute,
         )
         self.audit = AuditService(self.session_factory)
+        self.ai_reports = AiReportService(
+            self.session_factory, self.audit, settings.master_key_bytes
+        )
         self.login_guard = LoginGuard(
             settings.admin_login_max_attempts,
             settings.admin_login_window_seconds,

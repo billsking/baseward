@@ -94,7 +94,7 @@ async def test_exchange_issue_returns_short_credential(env) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["credential"].startswith("sc_")
-    assert body["ttl_seconds"] == 900
+    assert body["ttl_seconds"] == 1800
     assert body["expires_at"].endswith("Z")
     assert body["actor"] == {"provider": "dingtalk", "id": "manager1234", "name": "李四"}
 
@@ -381,7 +381,6 @@ async def test_exchange_token_cannot_issue_export_credentials(env) -> None:
             token_id=row.id,
             datasource_id=1,
             database="demo",
-            ttl_hours=1,
             admin_username="admin",
             client_ip="127.0.0.1",
         )

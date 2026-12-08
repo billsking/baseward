@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.admin.rendering import BASE_DIR, render_error, render_login
 from app.admin.routes import router as admin_router
+from app.aireport.scheduler import report_loop
 from app.audit.cleanup import cleanup_loop
 from app.config import Settings, load_settings
 from app.datasources.health import health_loop
@@ -99,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         stop_event = asyncio.Event()
         cleanup_task = asyncio.create_task(cleanup_loop(services, stop_event))
         health_task = asyncio.create_task(health_loop(services, stop_event))
+        report_task = asyncio.create_task(report_loop(services, stop_event))
         if resolved.mysql_export_enabled:
             # Import the protocol layer only when enabled; a disabled process carries no mysql-mimic patches.
             from app.mysql.server import build_export_server, start as start_export
@@ -120,10 +122,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stop_event.set()
             cleanup_task.cancel()
             health_task.cancel()
+            report_task.cancel()
             with suppress(asyncio.CancelledError):
                 await cleanup_task
             with suppress(asyncio.CancelledError):
                 await health_task
+            with suppress(asyncio.CancelledError):
+                await report_task
             if export_server is not None:
                 from app.mysql.server import stop as stop_export
 

@@ -128,6 +128,7 @@ GRANT CREATE, ALTER, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON db_gat
 | 上游引擎 | MySQL 协议族：MySQL、MariaDB、Percona、Aurora/RDS MySQL、TiDB、OceanBase、PolarDB、TDSQL——策略在 MySQL 8.0、MariaDB 11.8、TiDB v8.5、OceanBase CE 4.4 上实测通过，OceanBase 的两个部署前提见 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) |
 | 脱敏 | 按列名自动识别 phone/email/身份证/姓名/地址/密码等；支持手动 `mask/hash/null/off` |
 | 审计 | 执行前写意图、结束更新状态；审计库不可用时拒绝执行 |
+| AI 审计报告 | 按 cron 定时或手动触发大模型生成报告，重点标记大批量导出、危险语句与敏感表访问；SQL 原文不出网关 |
 | 导出凭证 | MySQL 协议代理，凭证绑定来源 IP；agent 自助签发的凭证只读，后台手动签发的凭证按库级策略可写；MCP 结果超限时自动交接 |
 | 按钉钉账号分发凭证 | OpenClaw 桥插件把宿主可信的发送者 ID 换发成短期凭证，绑定该行为人与来源 IP；换发令牌本身查不了数据 |
 | 双身份审计 | 机器人/代理平台的调用同时记录令牌属主与真实终端用户（`actor_provider` / `actor_id`），管理端可按行为人筛选 |

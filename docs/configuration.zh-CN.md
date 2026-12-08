@@ -33,7 +33,7 @@
 | `GATEWAY_MYSQL_EXPORT_ALLOW_CIDRS` | 否 | 空 | 导出通道来源白名单的**首次引导值**；设置页保存过则以 DB 为准（[来源 IP 白名单](admin-ui.zh-CN.md#51-来源-ip-白名单)）。两边都空 = 拒绝所有导出连接，进程照常启动 |
 | `GATEWAY_MYSQL_EXPORT_MAX_CONCURRENT` / `_MAX_ROWS` / `_MAX_SECONDS` | 否 | `2` / `1000000` / `600` | 并发、行数与时长上限（[配额与中止](export-credential.zh-CN.md#64-配额与中止)） |
 | `GATEWAY_MYSQL_EXPORT_QUERY_TIMEOUT_SECONDS` | 否 | `60` | 单条导出语句开始返回行前的执行超时（秒）；`0` 表示不限制 |
-| `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | 否 | `720` | 签发凭证的有效期上限（小时）；管理端手动签发可按小时/天/周/月填写 |
+| `GATEWAY_LONG_CREDENTIAL_MAX_DAYS` | 否 | `30` | 长期导出凭证的最大有效时长（天，1-3650）；签发时必填且不得超过该值（[签发与连接](export-credential.zh-CN.md#62-签发与连接)） |
 | `GATEWAY_MYSQL_EXPORT_FETCH_BATCH` | 否 | `10000` | 每次从上游 `fetchmany` 的行数（100-1000000） |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_HOST` | 自动签发时必填 | 空 | 客户端可达的导出地址；留空且监听为通配地址时只截断不签发（6.6） |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_PORT` | 否 | `0` | `0` = 使用 `MYSQL_EXPORT_PORT`；端口映射与监听端口不一致时（如容器 3307、宿主 13307）必须显式配置 |
@@ -47,10 +47,9 @@
 | `GATEWAY_MCP_MAX_CONCURRENT_PER_TOKEN` | 否 | `4` | 单个 Token 的在途 MCP 调用上限（0-1000）；`0` 表示只保留网关全局上限 |
 | `GATEWAY_MCP_RATE_LIMIT_PER_MINUTE` | 否 | `120` | 单个 Token 在固定 60 秒窗口内的调用配额（0-100000）；超限返回 `RATE_LIMITED`；`0` 表示关闭 |
 | `GATEWAY_MCP_EXPORT_AUTO_ISSUE` | 否 | `true` | 结果超限时自动签发临时导出凭证；导出通道未启用时该项不生效 |
-| `GATEWAY_MCP_EXPORT_TTL_SECONDS` | 否 | `1800` | 自动签发凭证有效期（秒，60-86400），不得超过 `MYSQL_EXPORT_MAX_TTL_HOURS * 3600` |
+| `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` | 否 | `30` | 所有短期凭证的统一有效期（分钟，1-1440）：Agent 自动签发的导出账号、管理端签发的短期导出账号、`sc_` 换发凭证的缺省值；不得超过 `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` |
 | `GATEWAY_MCP_EXPORT_MAX_ACTIVE` | 否 | `3` | 同 Token + 数据源的在途自动凭证上限，超出时先撤销最旧的自动凭证；手工签发的凭证不受影响 |
-| `GATEWAY_EXCHANGE_TTL_MINUTES` | 否 | `15` | 短期凭证缺省有效期（分钟，1-1440），见[短期凭证换发](exchange-credential.zh-CN.md) |
-| `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | 否 | `60` | 换发请求可指定的有效期上限（分钟，1-1440）；不得小于缺省值 |
+| `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | 否 | `60` | 换发请求可指定的有效期上限（分钟，1-1440）；不得小于 `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` |
 | `GATEWAY_MCP_ALLOW_CIDRS` | 否 | 空 | MCP 入口来源白名单的首次引导值；同样在设置页维护。**与导出通道口径相反**：DB 和环境变量都没配过时不限制来源（升级不会挡掉已接入的调用方），配过之后白名单外一律 403 |
 | `GATEWAY_TRUSTED_PROXIES` | 否 | 空 | 逗号分隔的代理网段；只有 TCP 对端落在其中才采信 `X-Forwarded-For`，并自右向左取第一个非可信跳。直接对外暴露时留空，否则来源 IP 可被伪造 |
 

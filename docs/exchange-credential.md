@@ -29,7 +29,7 @@ X-BaseWard-Actor-Id: manager1234
 X-BaseWard-Actor-Name: 5p2O5Zub        # optional, base64url(UTF-8)
 Content-Type: application/json
 
-{"ttl_minutes": 15}                     # optional, defaults to GATEWAY_EXCHANGE_TTL_MINUTES
+{"ttl_minutes": 15}                     # optional, defaults to GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES
 ```
 
 The identity headers follow the same contract as [actor-identity.md](actor-identity.md#2-request-header-contract) (provider required, matching `^[a-z][a-z0-9-]{0,31}$`; id is 1..128 visible ASCII characters; nickname base64url). The source IP allowlist is shared with the MCP edge.
@@ -116,7 +116,7 @@ Exchange-chain events: `credential_lifecycle` (`exchange_issue` / `exchange_supe
 
 | Variable | Default | Description |
 |---|---|---|
-| `GATEWAY_EXCHANGE_TTL_MINUTES` | `15` | Default lifetime in minutes (1-1440) |
+| `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` | `30` | Default lifetime in minutes (1-1440); shared with export accounts |
 | `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | `60` | Upper bound a request may ask for (minutes, 1-1440); must not be below the default |
 
 ## 9. OpenClaw integration

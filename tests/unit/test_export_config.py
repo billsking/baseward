@@ -97,8 +97,10 @@ def test_same_port_is_tolerated_while_export_disabled() -> None:
         ("mysql_export_max_rows", 100_000_001),
         ("mysql_export_max_seconds", 0),
         ("mysql_export_max_seconds", 86_401),
-        ("mysql_export_max_ttl_hours", 0),
-        ("mysql_export_max_ttl_hours", 721),
+        ("long_credential_max_days", 0),
+        ("long_credential_max_days", 3_651),
+        ("short_credential_ttl_minutes", 0),
+        ("short_credential_ttl_minutes", 1_441),
         ("mysql_export_fetch_batch", 99),
         ("mysql_export_fetch_batch", 1_000_001),
         ("mysql_export_port", 0),
@@ -118,7 +120,8 @@ def test_handoff_defaults() -> None:
     assert settings.mcp_result_max_rows == 2000
     assert settings.mcp_result_max_bytes == 2_000_000
     assert settings.mcp_export_auto_issue is True
-    assert settings.mcp_export_ttl_seconds == 1800
+    assert settings.short_credential_ttl_minutes == 30
+    assert settings.long_credential_max_days == 30
     assert settings.mcp_export_max_active == 3
 
 
@@ -131,8 +134,9 @@ def test_handoff_defaults() -> None:
         ("mcp_result_max_bytes", 1_000_000_000),
         ("mcp_export_max_active", 1),
         ("mcp_export_max_active", 64),
-        ("mcp_export_ttl_seconds", 60),
-        ("mcp_export_ttl_seconds", 86400),
+        ("short_credential_ttl_minutes", 1),
+        ("long_credential_max_days", 1),
+        ("long_credential_max_days", 3_650),
     ],
 )
 def test_handoff_bounds_accept_edge_values(field: str, value: int) -> None:
@@ -148,8 +152,10 @@ def test_handoff_bounds_accept_edge_values(field: str, value: int) -> None:
         ("mcp_result_max_bytes", 1_000_000_001),
         ("mcp_export_max_active", 0),
         ("mcp_export_max_active", 65),
-        ("mcp_export_ttl_seconds", 59),
-        ("mcp_export_ttl_seconds", 86_401),
+        ("short_credential_ttl_minutes", 0),
+        ("short_credential_ttl_minutes", 1_441),
+        ("long_credential_max_days", 0),
+        ("long_credential_max_days", 3_651),
         ("mysql_export_advertise_port", -1),
         ("mysql_export_advertise_port", 65_536),
     ],
@@ -159,20 +165,22 @@ def test_handoff_bounds_reject_out_of_range(field: str, value: int) -> None:
         make_settings(**{field: value})
 
 
-def test_auto_ttl_cannot_exceed_manual_ttl_when_export_enabled() -> None:
+def test_short_credential_ttl_cannot_exceed_exchange_max() -> None:
     with pytest.raises(ConfigError) as excinfo:
-        make_settings(
-            mysql_export_enabled=True,
-            mysql_export_allow_cidrs="192.0.2.0/24",
-            mysql_export_max_ttl_hours=1,
-            mcp_export_ttl_seconds=7200,
-        )
-    assert "GATEWAY_MCP_EXPORT_TTL_SECONDS" in str(excinfo.value)
+        make_settings(short_credential_ttl_minutes=61)
+    assert "GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES" in str(excinfo.value)
 
 
-def test_auto_ttl_check_is_skipped_while_export_disabled() -> None:
-    settings = make_settings(mysql_export_max_ttl_hours=1, mcp_export_ttl_seconds=7200)
-    assert settings.mcp_export_ttl_seconds == 7200
+def test_short_credential_ttl_may_equal_exchange_max() -> None:
+    settings = make_settings(short_credential_ttl_minutes=60)
+    assert settings.short_credential_ttl_minutes == 60
+
+
+def test_short_credential_ttl_upper_bound() -> None:
+    settings = make_settings(
+        short_credential_ttl_minutes=1_440, exchange_max_ttl_minutes=1_440
+    )
+    assert settings.short_credential_ttl_minutes == 1_440
 
 
 def test_auto_issue_without_export_only_warns(caplog: pytest.LogCaptureFixture) -> None:

@@ -393,6 +393,36 @@ class AuditService:
         except Exception:  # noqa: BLE001 - best effort
             logger.exception("设置变更审计写入失败 key=%s", setting_key)
 
+    async def record_ai_report(
+        self,
+        *,
+        trigger: str,
+        status: str,
+        report_id: int,
+        user_name: str,
+        duration_ms: int | None = None,
+        message: str | None = None,
+    ) -> None:
+        """Best-effort audit row for one AI report generation attempt."""
+        now = utcnow()
+        row = AuditLog(
+            request_id=str(uuid4()),
+            event_type="ai_report",
+            user_name=(user_name or "system")[:64],
+            tool=f"ai_report:{trigger}"[:32],
+            status="success" if status == "success" else "failed",
+            error_message=(message or "")[:ERROR_MESSAGE_LIMIT] or None,
+            duration_ms=duration_ms,
+            created_at=now,
+            finished_at=now,
+        )
+        try:
+            async with self._session_factory() as session:
+                session.add(row)
+                await session.commit()
+        except Exception:  # noqa: BLE001 - report generation must not fail on the audit trail
+            logger.exception("AI 报告审计写入失败 report_id=%s", report_id)
+
     async def record_policy_change(
         self,
         datasource_name: str,

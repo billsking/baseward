@@ -131,7 +131,8 @@ class Settings(BaseSettings):
     mysql_export_max_seconds: int = Field(default=600, ge=1, le=86400)
     # Wall-clock budget for one exported statement to start returning rows; 0 disables it.
     mysql_export_query_timeout_seconds: float = Field(default=60.0, ge=0, le=86400)
-    mysql_export_max_ttl_hours: int = Field(default=720, ge=1, le=720)
+    # Long-term export credentials: lifetime is chosen per credential in days, capped by this value.
+    long_credential_max_days: int = Field(default=30, ge=1, le=3650)
     mysql_export_fetch_batch: int = Field(default=10_000, ge=100, le=1_000_000)
     mysql_export_advertise_host: str = ""
     mysql_export_advertise_port: int = Field(default=0, ge=0, le=65535)
@@ -149,10 +150,10 @@ class Settings(BaseSettings):
     mcp_max_concurrent_per_token: int = Field(default=4, ge=0, le=1000)
     mcp_rate_limit_per_minute: int = Field(default=120, ge=0, le=100_000)
     mcp_export_auto_issue: bool = True
-    mcp_export_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
+    # One lifetime for every short-lived credential: auto-issued MCP export accounts and the sc_ exchange credentials.
+    short_credential_ttl_minutes: int = Field(default=30, ge=1, le=1440)
     mcp_export_max_active: int = Field(default=3, ge=1, le=64)
 
-    exchange_ttl_minutes: int = Field(default=15, ge=1, le=1440)
     exchange_max_ttl_minutes: int = Field(default=60, ge=1, le=1440)
 
     @field_validator("datasource_health_interval_seconds")
@@ -275,13 +276,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_mcp_handoff(self) -> "Settings":
-        if self.mysql_export_enabled and self.mcp_export_ttl_seconds > (
-            self.mysql_export_max_ttl_hours * 3600
-        ):
-            raise ConfigError(
-                "GATEWAY_MCP_EXPORT_TTL_SECONDS 不能超过 "
-                "GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS * 3600；自动签发的凭证不得比手工签发的活得更久"
-            )
         if self.mcp_export_auto_issue and not self.mysql_export_enabled:
             logger.warning(
                 "已开启 MCP 自动签发导出凭证但导出通道未启用（GATEWAY_MYSQL_EXPORT_ENABLED=false）；"
@@ -290,11 +284,11 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _validate_exchange_ttl(self) -> "Settings":
-        if self.exchange_ttl_minutes > self.exchange_max_ttl_minutes:
+    def _validate_short_credential_ttl(self) -> "Settings":
+        if self.short_credential_ttl_minutes > self.exchange_max_ttl_minutes:
             raise ConfigError(
-                "GATEWAY_EXCHANGE_TTL_MINUTES 不能超过 GATEWAY_EXCHANGE_MAX_TTL_MINUTES；"
-                "默认有效期不得比允许的上限更久"
+                "GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES 不能超过 GATEWAY_EXCHANGE_MAX_TTL_MINUTES；"
+                "短期凭证缺省有效期不得比换发接口允许的上限更久"
             )
         return self
 

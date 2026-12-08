@@ -33,7 +33,7 @@
 | `GATEWAY_MYSQL_EXPORT_ALLOW_CIDRS` | No | empty | The **initial bootstrap value** of the export channel's source allowlist; once saved on the settings page the DB wins ([source IP allowlist](admin-ui.md#51-source-ip-allowlist)). Empty on both sides = deny all export connections, while the process still starts as normal |
 | `GATEWAY_MYSQL_EXPORT_MAX_CONCURRENT` / `_MAX_ROWS` / `_MAX_SECONDS` | No | `2` / `1000000` / `600` | Concurrency, row count and duration limits ([quotas and aborts](export-credential.md#64-quotas-and-aborts)) |
 | `GATEWAY_MYSQL_EXPORT_QUERY_TIMEOUT_SECONDS` | No | `60` | Wall-clock budget for one exported statement to start returning rows; `0` disables it |
-| `GATEWAY_MYSQL_EXPORT_MAX_TTL_HOURS` | No | `720` | Upper bound on issued credential lifetime in hours; manual issuance accepts hours/days/weeks/months |
+| `GATEWAY_LONG_CREDENTIAL_MAX_DAYS` | No | `30` | Maximum lifetime of a long-term export credential in days (1-3650); the issue form requires a lifetime no greater than this ([issuing and connecting](export-credential.md#62-issuing-and-connecting)) |
 | `GATEWAY_MYSQL_EXPORT_FETCH_BATCH` | No | `10000` | Rows per `fetchmany` call against the upstream (100-1000000) |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_HOST` | Required for auto-issue | empty | Export address reachable by the client; if left empty while the listener is on a wildcard address, results are only truncated and no credential is issued (6.6) |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_PORT` | No | `0` | `0` = use `MYSQL_EXPORT_PORT`; must be set explicitly when the port mapping differs from the listen port (such as container 3307, host 13307) |
@@ -47,10 +47,9 @@
 | `GATEWAY_MCP_MAX_CONCURRENT_PER_TOKEN` | No | `4` | Cap on in-flight MCP tool calls per token (0-1000); `0` leaves only the gateway-wide cap |
 | `GATEWAY_MCP_RATE_LIMIT_PER_MINUTE` | No | `120` | Per-token tool-call budget per fixed 60-second window (0-100000); over-budget calls return `RATE_LIMITED`; `0` disables it |
 | `GATEWAY_MCP_EXPORT_AUTO_ISSUE` | No | `true` | Automatically issue a short-lived export credential when a result exceeds the limits; has no effect when the export channel is not enabled |
-| `GATEWAY_MCP_EXPORT_TTL_SECONDS` | No | `1800` | Lifetime of auto-issued credentials (seconds, 60-86400); must not exceed `MYSQL_EXPORT_MAX_TTL_HOURS * 3600` |
+| `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` | No | `30` | Unified lifetime of every short-term credential in minutes (1-1440): auto-issued export accounts, admin-issued short-term export accounts, and the default for `sc_` exchange credentials; must not exceed `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` |
 | `GATEWAY_MCP_EXPORT_MAX_ACTIVE` | No | `3` | Cap on in-flight auto credentials for the same token + datasource; when exceeded, the oldest auto credential is revoked first; manually issued credentials are unaffected |
-| `GATEWAY_EXCHANGE_TTL_MINUTES` | No | `15` | Default short-credential lifetime in minutes (1-1440); see [credential exchange](exchange-credential.md) |
-| `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | No | `60` | Upper bound a request may ask for (minutes, 1-1440); must not be below the default |
+| `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | No | `60` | Upper bound a request may ask for (minutes, 1-1440); must not be below `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` |
 | `GATEWAY_MCP_ALLOW_CIDRS` | No | empty | Initial bootstrap value of the MCP entry point's source allowlist; also maintained on the settings page. **Opposite semantics to the export channel**: when neither the DB nor the environment variable has ever been configured, sources are unrestricted (an upgrade does not cut off callers already connected); once configured, anything outside the allowlist gets 403 |
 | `GATEWAY_TRUSTED_PROXIES` | No | empty | Comma-separated proxy CIDRs; `X-Forwarded-For` is trusted only when the TCP peer falls inside one of them, and the first non-trusted hop is taken from right to left. Leave it empty when exposing the service directly, otherwise the source IP can be forged |
 

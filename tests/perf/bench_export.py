@@ -399,6 +399,7 @@ async def run_bench(args: argparse.Namespace) -> dict:
             mysql_export_max_rows=args.rows + args.conc_rows + 1000,
             mysql_export_max_seconds=600,
             mysql_export_fetch_batch=args.fetch_batch,
+            short_credential_ttl_minutes=480,
         )
         app = create_app(settings)
         server = uvicorn.Server(
@@ -423,7 +424,7 @@ async def run_bench(args: argparse.Namespace) -> dict:
             token_id=token_row.id,
             datasource_id=datasource.id,
             database=biz_db,
-            ttl_hours=8,
+            kind="short",
             admin_username="bench-admin",
             client_ip="127.0.0.1",
         )

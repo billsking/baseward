@@ -147,6 +147,7 @@ Docker 20.10+ is required). `127.0.0.1` inside the container points at the conta
 | Upstream engines | the MySQL protocol family: MySQL, MariaDB, Percona, Aurora/RDS MySQL, TiDB, OceanBase, PolarDB, TDSQL — policy verified on MySQL 8.0, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4, see [docs/compatibility.md](docs/compatibility.md) |
 | Masking | automatic keyword detection (phone, email, ID card, name, address, password) plus manual `mask/hash/null/off` rules |
 | Audit | intent is written before execution and updated afterwards; execution is blocked when the audit store is unavailable |
+| AI audit reports | cron-scheduled or manually triggered LLM reports that highlight bulk exports, dangerous statements and access to masked tables; raw SQL never leaves the gateway |
 | Export credentials | MySQL-protocol proxy bound to the source IP; agent-issued credentials are read-only, admin-issued ones follow the per-database write policy; oversized MCP results hand off automatically |
 | Per-DingTalk-user credentials | OpenClaw bridge plugin exchanges the host-trusted sender id for a short-lived credential bound to that actor and source IP; the exchange token itself cannot query data |
 | Dual-identity audit | bot/agent calls record both the token owner and the real end user (`actor_provider` / `actor_id`), filterable in the admin console |

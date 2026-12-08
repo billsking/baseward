@@ -126,7 +126,6 @@ async def _issue(env, source_ip: str | None = None) -> tuple[str, str]:
         token_id=token_row.id,
         datasource_id=datasource.id,
         database=datasource.default_database,
-        ttl_hours=1,
         admin_username="admin",
         client_ip="127.0.0.1",
         source_ip=source_ip,
