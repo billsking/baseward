@@ -23,7 +23,13 @@ from app.config import Settings
 from app.db.models import ApiToken, DataSource, ExportCredential
 from app.errors import GatewayError, NotFound, ValidationError
 from app.i18n import t
-from app.netip import IP_MAX_LEN, normalize_ip
+from app.masking.rules import MASK_MODE_INHERIT, MASK_MODE_OFF
+from app.netip import (
+    IP_MAX_LEN,
+    SOURCE_IP_MAX_ENTRIES,
+    normalize_ip,
+    normalize_source_ips,
+)
 from app.security.crypto import (
     generate_export_account,
     generate_export_password,
@@ -89,6 +95,22 @@ def _validate_long_account(username: str | None) -> str:
     return value
 
 
+def _resolve_mask_mode(
+    unmask: bool, settings: Settings, token: ApiToken | None = None
+) -> str:
+    """Plaintext export requires the global switch; agent-issued credentials also need the token flag.
+
+    ``token`` is None on the admin path: an administrator checking the box is the explicit grant.
+    """
+    if not unmask:
+        return MASK_MODE_INHERIT
+    if not settings.allow_unmasked_export:
+        raise ValidationError(t("error.credential.unmask_disabled"))
+    if token is not None and not token.allow_unmasked_export:
+        raise ValidationError(t("error.credential.unmask_token_denied"))
+    return MASK_MODE_OFF
+
+
 def _validate_ttl_days(value: int | str | None, max_days: int) -> int:
     text = str(value).strip() if value is not None else ""
     if not text:
@@ -115,9 +137,11 @@ class ExportCredentialView:
     id: int
     account_name: str
     kind: str
+    lifetime_days: int | None
     user_name: str
     datasource_name: str
     default_database: str
+    mask_mode: str
     issued_by: str
     source_ip: str | None
     created_at: datetime
@@ -156,12 +180,77 @@ def resolve_source_ip(client_ip: str, source_ip: str | None = None) -> str:
     return normalized
 
 
+def resolve_source_ips(client_ip: str, source_ip: str | None = None) -> str:
+    """Resolve the source-IP set an admin-issued credential is bound to.
+
+    The admin field accepts one address or several separated by commas/newlines (long-term
+    credentials are often consumed by more than one host); it defaults to the requesting IP.
+    Missing or invalid input refuses to issue, so a credential is never accidentally unbound.
+    """
+    candidate = (source_ip or "").strip() or (client_ip or "").strip()
+    if not candidate:
+        raise ValidationError("无法确定申请来源 IP，拒绝签发未绑定来源的凭证")
+    joined, invalid = normalize_source_ips(candidate)
+    if invalid:
+        raise ValidationError(
+            t(
+                "error.credential.source_ip_invalid",
+                value=t("common.list_separator").join(invalid),
+            )
+        )
+    entries = [item for item in joined.split(",") if item]
+    if not entries:
+        raise ValidationError("无法确定申请来源 IP，拒绝签发未绑定来源的凭证")
+    if len(entries) > SOURCE_IP_MAX_ENTRIES:
+        raise ValidationError(
+            t("error.credential.source_ip_too_many", max=SOURCE_IP_MAX_ENTRIES)
+        )
+    return joined
+
+
 def credential_status(row: ExportCredential, now: datetime) -> str:
     if row.revoked_at is not None:
         return STATUS_REVOKED
     if row.expires_at <= now:
         return STATUS_EXPIRED
     return STATUS_ACTIVE
+
+
+def _credential_lifetime_days(row: ExportCredential) -> int:
+    """Day-level lifetime stored at issue time; legacy rows derive it from created/expires."""
+    if row.lifetime_days is not None:
+        return row.lifetime_days
+    seconds = max(0.0, (row.expires_at - row.created_at).total_seconds())
+    return max(1, round(seconds / 86400))
+
+
+def _require_long_term(row: ExportCredential) -> None:
+    if row.kind != CREDENTIAL_KIND_LONG:
+        raise ValidationError(t("error.credential.long_only"))
+    if row.revoked_at is not None:
+        raise ValidationError(t("error.credential.revoked"))
+
+
+def _normalize_source_ips(source_ip: str | None) -> str:
+    candidate = (source_ip or "").strip()
+    if not candidate:
+        raise ValidationError(t("error.credential.source_ip_required"))
+    joined, invalid = normalize_source_ips(candidate)
+    if invalid:
+        raise ValidationError(
+            t(
+                "error.credential.source_ip_invalid",
+                value=t("common.list_separator").join(invalid),
+            )
+        )
+    entries = [item for item in joined.split(",") if item]
+    if not entries:
+        raise ValidationError(t("error.credential.source_ip_required"))
+    if len(entries) > SOURCE_IP_MAX_ENTRIES:
+        raise ValidationError(
+            t("error.credential.source_ip_too_many", max=SOURCE_IP_MAX_ENTRIES)
+        )
+    return joined
 
 
 class CredentialService:
@@ -191,6 +280,7 @@ class CredentialService:
         admin_username: str,
         client_ip: str,
         source_ip: str | None = None,
+        unmask: bool = False,
     ) -> tuple[str, str]:
         """Issue a credential and return (account name, plaintext password); the plaintext appears once.
 
@@ -198,16 +288,22 @@ class CredentialService:
         credentials take the admin's custom account name and a required day-level lifetime capped by
         GATEWAY_LONG_CREDENTIAL_MAX_DAYS. database is the caller-selected target database and is fixed
         at issue time; source_ip lets an admin pin the actual consumer IP (credentials are often
-        delivered to scripts elsewhere) and defaults to the requesting IP when empty.
+        delivered to scripts elsewhere) and defaults to the requesting IP when empty; a comma or
+        newline separated list binds several consumer IPs.
         """
         datasource: DataSource | None = None
+        lifetime_days: int | None = None
+        mask_mode = MASK_MODE_INHERIT
         try:
             kind = _validate_kind(kind)
+            mask_mode = _resolve_mask_mode(unmask, self._settings)
             custom_account: str | None = None
             if kind == CREDENTIAL_KIND_LONG:
                 custom_account = _validate_long_account(username)
-                days = _validate_ttl_days(ttl_days, self._settings.long_credential_max_days)
-                expires_at = utcnow() + timedelta(days=days)
+                lifetime_days = _validate_ttl_days(
+                    ttl_days, self._settings.long_credential_max_days
+                )
+                expires_at = utcnow() + timedelta(days=lifetime_days)
             else:
                 expires_at = utcnow() + timedelta(
                     minutes=self._settings.short_credential_ttl_minutes
@@ -218,7 +314,7 @@ class CredentialService:
             if not scope.allows_datasource(datasource.id):
                 raise ValidationError("数据源不在该 Token 授权范围内")
             await self._validate_database(datasource, scope, database)
-            bound_ip = resolve_source_ip(client_ip, source_ip)
+            bound_ip = resolve_source_ips(client_ip, source_ip)
         except ValidationError as exc:
             await self._record_issue_denied(str(exc), datasource, client_ip)
             raise
@@ -228,6 +324,8 @@ class CredentialService:
             datasource=datasource,
             database=database,
             kind=kind,
+            lifetime_days=lifetime_days,
+            mask_mode=mask_mode,
             custom_account=custom_account,
             issued_by=admin_username,
             expires_at=expires_at,
@@ -240,6 +338,7 @@ class CredentialService:
             action="issue",
             admin_username=admin_username,
             client_ip=client_ip,
+            mask_mode=mask_mode,
         )
         return account_name, password
 
@@ -253,6 +352,7 @@ class CredentialService:
         trigger_request_id: str,
         client_ip: str,
         reason: str | None = None,
+        unmask: bool = False,
     ) -> AutoIssuedCredential:
         """Issue for MCP handoff or the explicit tool; the plaintext appears once and failures raise ValidationError only.
 
@@ -263,8 +363,10 @@ class CredentialService:
         """
         action = "issue_explicit" if reason else "issue_auto"
         datasource: DataSource | None = None
+        mask_mode = MASK_MODE_INHERIT
         try:
             token = await self._token_for_issue(token_id)
+            mask_mode = _resolve_mask_mode(unmask, self._settings, token)
             datasource = await self._datasource_for_issue(datasource_id)
             scope = await self._tokens.scope_for(token.id)
             if not scope.allows_datasource(datasource.id):
@@ -289,6 +391,7 @@ class CredentialService:
             datasource=datasource,
             database=database,
             kind=CREDENTIAL_KIND_SHORT,
+            mask_mode=mask_mode,
             issued_by=issued_by,
             expires_at=expires_at,
             source_ip=bound_ip,
@@ -302,6 +405,7 @@ class CredentialService:
             admin_username=f"{issued_by} req={trigger_request_id}"
             + (f" reason={reason}" if reason else ""),
             client_ip=client_ip,
+            mask_mode=mask_mode,
         )
         return AutoIssuedCredential(
             account_name=account_name,
@@ -332,6 +436,65 @@ class CredentialService:
             admin_username=admin_username,
             client_ip=client_ip,
         )
+
+    async def update_source_ip(
+        self,
+        credential_id: int,
+        source_ip: str | None,
+        admin_username: str,
+        client_ip: str,
+    ) -> None:
+        """Re-bind a long-term credential to a new set of source IPs; the account and password stay unchanged."""
+        bound_ip = _normalize_source_ips(source_ip)
+        async with self._session_factory() as session:
+            row = await session.get(ExportCredential, credential_id)
+            if row is None:
+                raise NotFound("凭证不存在")
+            _require_long_term(row)
+            row.source_ip = bound_ip
+            await session.commit()
+            account_name = row.account_name
+            token_id = row.token_id
+            datasource_id = row.datasource_id
+        await self._audit.record_credential_event(
+            account_name=account_name,
+            user_name=await self._token_user_name(token_id),
+            datasource=await self._datasource_or_none(datasource_id),
+            action="update_source_ip",
+            admin_username=admin_username,
+            client_ip=client_ip,
+        )
+
+    async def renew(
+        self,
+        credential_id: int,
+        admin_username: str,
+        client_ip: str,
+    ) -> datetime:
+        """Extend a long-term credential from now by the lifetime configured at issue (or last renewal)."""
+        now = utcnow()
+        async with self._session_factory() as session:
+            row = await session.get(ExportCredential, credential_id)
+            if row is None:
+                raise NotFound("凭证不存在")
+            _require_long_term(row)
+            days = _credential_lifetime_days(row)
+            row.lifetime_days = days
+            row.expires_at = now + timedelta(days=days)
+            await session.commit()
+            account_name = row.account_name
+            token_id = row.token_id
+            datasource_id = row.datasource_id
+            expires_at = row.expires_at
+        await self._audit.record_credential_event(
+            account_name=account_name,
+            user_name=await self._token_user_name(token_id),
+            datasource=await self._datasource_or_none(datasource_id),
+            action="renew",
+            admin_username=f"{admin_username} days={days}",
+            client_ip=client_ip,
+        )
+        return expires_at
 
     async def get_active(self, account_name: str) -> ExportCredential | None:
         row = await self._get_by_account(account_name)
@@ -367,6 +530,7 @@ class CredentialService:
             token_id=token.id,
             token_prefix=token.token_prefix,
             scope=scope,
+            allow_unmasked_export=bool(token.allow_unmasked_export),
         ), datasource
 
     async def datasource_for(self, credential: ExportCredential) -> DataSource:
@@ -399,23 +563,50 @@ class CredentialService:
             ).all()
         now = utcnow()
         return [
-            ExportCredentialView(
-                id=row.id,
-                account_name=row.account_name,
-                kind=row.kind,
-                user_name=user_name,
-                datasource_name=datasource_name,
-                default_database=row.default_database,
-                issued_by=row.issued_by,
-                source_ip=row.source_ip,
-                created_at=row.created_at,
-                expires_at=row.expires_at,
-                revoked_at=row.revoked_at,
-                last_used_at=row.last_used_at,
-                status=credential_status(row, now),
-            )
+            self._to_view(row, user_name, datasource_name, now)
             for row, user_name, datasource_name in rows
         ]
+
+    async def get_view(self, credential_id: int) -> ExportCredentialView:
+        async with self._session_factory() as session:
+            row = (
+                await session.execute(
+                    select(ExportCredential, ApiToken.user_name, DataSource.name)
+                    .join(ApiToken, ApiToken.id == ExportCredential.token_id)
+                    .join(DataSource, DataSource.id == ExportCredential.datasource_id)
+                    .where(ExportCredential.id == credential_id)
+                )
+            ).first()
+        if row is None:
+            raise NotFound("凭证不存在")
+        return self._to_view(*row, utcnow())
+
+    @staticmethod
+    def _to_view(
+        row: ExportCredential,
+        user_name: str,
+        datasource_name: str,
+        now: datetime,
+    ) -> ExportCredentialView:
+        return ExportCredentialView(
+            id=row.id,
+            account_name=row.account_name,
+            kind=row.kind,
+            lifetime_days=(
+                _credential_lifetime_days(row) if row.kind == CREDENTIAL_KIND_LONG else None
+            ),
+            user_name=user_name,
+            datasource_name=datasource_name,
+            default_database=row.default_database,
+            mask_mode=row.mask_mode or MASK_MODE_INHERIT,
+            issued_by=row.issued_by,
+            source_ip=row.source_ip,
+            created_at=row.created_at,
+            expires_at=row.expires_at,
+            revoked_at=row.revoked_at,
+            last_used_at=row.last_used_at,
+            status=credential_status(row, now),
+        )
 
     async def cleanup_expired(self, now_utc: datetime | None = None) -> int:
         cutoff = now_utc or utcnow()
@@ -466,6 +657,8 @@ class CredentialService:
         issued_by: str,
         expires_at: datetime,
         source_ip: str,
+        lifetime_days: int | None = None,
+        mask_mode: str = MASK_MODE_INHERIT,
         custom_account: str | None = None,
     ) -> tuple[str, str]:
         """Generate or accept the account name, generate the password, persist, and return both."""
@@ -477,9 +670,11 @@ class CredentialService:
                 account_name=account_name,
                 auth_string=native_auth_string(password),
                 kind=kind,
+                lifetime_days=lifetime_days,
                 token_id=token.id,
                 datasource_id=datasource.id,
                 default_database=database,
+                mask_mode=mask_mode,
                 issued_by=issued_by,
                 source_ip=source_ip,
                 expires_at=expires_at,

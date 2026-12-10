@@ -636,6 +636,74 @@ async def test_write_timeout_kills_query_and_discards_connection() -> None:
     assert "KILL QUERY 42" in conn.sql
 
 
+# ---------- Controlled plaintext export (mask_mode=off) ----------
+
+
+def plaintext_services(monkeypatch, *, global_switch: bool = True):
+    install_db_config(monkeypatch, ["demo"])
+    services, audit, _ = make_database_services()
+    services.settings = SimpleNamespace(allow_unmasked_export=global_switch)
+    return services, audit
+
+
+async def _prepare_plaintext(
+    services, *, channel: str = "mysql_export", unmask_allowed: bool = True
+):
+    return await prepare_read(
+        services=services,
+        principal=PRINCIPAL,
+        client_ip="127.0.0.1",
+        datasource_name="demo",
+        sql="SELECT id FROM users",
+        channel=channel,
+        engine_provider=_unused_engine,
+        mask_mode="off",
+        unmask_allowed=unmask_allowed,
+    )
+
+
+@pytest.mark.asyncio
+async def test_plaintext_export_denied_when_global_switch_is_off(monkeypatch) -> None:
+    services, audit = plaintext_services(monkeypatch, global_switch=False)
+    with pytest.raises(query_pipeline.GatewayError) as exc_info:
+        await _prepare_plaintext(services)
+    assert exc_info.value.code == "UNMASKED_EXPORT_DENIED"
+    assert audit.started == 0
+    assert audit.denied[-1][1]["mask_mode"] == "off"
+
+
+@pytest.mark.asyncio
+async def test_plaintext_export_denied_without_credential_capability(monkeypatch) -> None:
+    services, audit = plaintext_services(monkeypatch)
+    with pytest.raises(query_pipeline.GatewayError) as exc_info:
+        await _prepare_plaintext(services, unmask_allowed=False)
+    assert exc_info.value.code == "UNMASKED_EXPORT_DENIED"
+    assert audit.started == 0
+    assert audit.denied[-1][1]["mask_mode"] == "off"
+
+
+@pytest.mark.asyncio
+async def test_plaintext_export_is_rejected_on_mcp_channel(monkeypatch) -> None:
+    services, audit = plaintext_services(monkeypatch)
+    with pytest.raises(query_pipeline.GatewayError) as exc_info:
+        await _prepare_plaintext(services, channel="mcp")
+    assert exc_info.value.code == "UNMASKED_EXPORT_DENIED"
+    assert audit.started == 0
+
+
+@pytest.mark.asyncio
+async def test_plaintext_export_skips_masking_plan_and_records_mode(monkeypatch) -> None:
+    services, audit = plaintext_services(monkeypatch)
+    built = capture_plan(monkeypatch)
+
+    prepared = await _prepare_plaintext(services)
+
+    assert prepared.mask_mode == "off"
+    assert prepared.plan is query_pipeline.masking.EMPTY_PLAN
+    assert built == []
+    assert audit.start_calls[-1][1]["mask_mode"] == "off"
+
+
 @pytest.mark.asyncio
 async def test_read_timeout_kills_query_and_discards_connection(monkeypatch) -> None:
     concluded: list[str] = []

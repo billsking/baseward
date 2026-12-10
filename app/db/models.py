@@ -103,6 +103,10 @@ class ApiToken(Base):
     token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
     actor_policy: Mapped[str] = mapped_column(String(16), nullable=False, default="ignore")
     token_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="access")
+    # Lets agent-issued export credentials request plaintext export when the global switch is on.
+    allow_unmasked_export: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -134,6 +138,8 @@ class AuditLog(Base):
     id: Mapped[int] = mapped_column(AutoId, primary_key=True, autoincrement=True)
     request_id: Mapped[str] = mapped_column(String(36), unique=True, nullable=False)
     event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    # "inherit" (normal masking) or "off" (this export credential requested plaintext).
+    mask_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     user_name: Mapped[str] = mapped_column(String(64), nullable=False)
     token_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     token_prefix: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -214,6 +220,8 @@ class ExportCredential(Base):
     kind: Mapped[str] = mapped_column(
         String(8), nullable=False, default="short", server_default="short"
     )
+    # Long-term credentials remember the admin's day-level choice so renewal reuses it; NULL for short-term rows.
+    lifetime_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     token_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("api_token.id", ondelete="CASCADE"), nullable=False
     )
@@ -221,9 +229,13 @@ class ExportCredential(Base):
         BigInteger, ForeignKey("datasource.id", ondelete="CASCADE"), nullable=False
     )
     default_database: Mapped[str] = mapped_column(String(128), nullable=False)
+    # "inherit" keeps datasource masking rules; "off" exports plaintext through this credential only.
+    mask_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="inherit", server_default="inherit"
+    )
     issued_by: Mapped[str] = mapped_column(String(64), nullable=False)
-    # Bound source IP; NULL is a legacy credential from before the migration and is not source-checked.
-    source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Bound source IPs (comma separated, one or more); NULL is a legacy credential and is not source-checked.
+    source_ip: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

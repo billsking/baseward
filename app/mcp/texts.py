@@ -69,6 +69,10 @@ sql 必填，必须是本次要导出的那条只读语句：网关会在签发�
 用 sample_code 通过 MySQL 协议流式取数；凭证短时有效，不要写入代码仓库或配置文件。
 凭证绑定返回里的 source_ip（本次 MCP 请求被网关看到的来源 IP），取数脚本要与
 签发请求同一来源地址运行，否则握手会被拒。
+
+unmask 默认 false，保持脱敏；只有用户明确要求导出非脱敏原始数据、且管理员已为当前
+Token 授予该能力时才传 true。非脱敏导出需要网关全局开关开启，未授权或未启用会直接
+拒绝，不会静默降级。
 """,
         "error.unauthenticated": "未认证的 MCP 调用",
         "error.rate_limited": "请求过于频繁：当前 Token 每分钟最多 {limit} 次，请稍后重试。",
@@ -111,6 +115,8 @@ Call this only when execute_sql returns truncated=true (preview only), the user 
 
 sql is required and must be the same read-only statement to export: before issuing, the gateway pre-checks it against the token's datasource/table/column grants and read-only policy; write statements or out-of-scope statements are rejected without being executed. reason briefly states the purpose (up to 200 characters; written to the audit log). database is optional and selects the credential's target database; when omitted, the datasource default database is used, and the returned database is the effective target. The returned password is shown only once; use sample_code to stream data over the MySQL protocol. The credential is short-lived; never write it into a repository or configuration file.
 The credential is bound to source_ip in the response (the source IP the gateway saw for this MCP request); run the fetch script from the same source address, or the handshake is rejected.
+
+unmask defaults to false and keeps masking. Set it to true only when the user explicitly asks for unmasked raw data and an administrator has granted that capability to this token. Plaintext export also requires the gateway-wide switch; a missing grant or disabled switch is rejected, never silently downgraded.
 """,
         "error.unauthenticated": "Unauthenticated MCP call",
         "error.rate_limited": "Too many requests: this token is limited to {limit} per minute; retry later.",

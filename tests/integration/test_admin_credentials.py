@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
 
+from app.clock import utcnow
 from app.credentials.service import STATUS_REVOKED
 from app.tokens.scope import TokenScope
 from tests.integration.conftest import (
@@ -486,6 +488,160 @@ async def test_issue_invalid_source_ip_rejected(env, source_ip):
     assert response.status_code == 400
     assert "来源 IP 不合法" in response.text
     assert await _credential_count(env) == before
+
+
+async def _issue_long(env, csrf: str, username: str = "lifecycle_reader", days: str = "7"):
+    token_id, datasource_id = await _ids(env)
+    response = await env.client.post(
+        "/admin/credentials/new",
+        data={
+            "_csrf": csrf,
+            "token_id": token_id,
+            "datasource_id": datasource_id,
+            "default_database": env.biz_db,
+            "kind": "long",
+            "username": username,
+            "ttl_days": days,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return next(
+        item
+        for item in await env.services.credentials.list_all()
+        if item.account_name == username
+    )
+
+
+async def _issue_short(env, csrf: str):
+    token_id, datasource_id = await _ids(env)
+    before = {item.account_name for item in await env.services.credentials.list_all()}
+    response = await env.client.post(
+        "/admin/credentials/new",
+        data={
+            "_csrf": csrf,
+            "token_id": token_id,
+            "datasource_id": datasource_id,
+            "default_database": env.biz_db,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return next(
+        item
+        for item in await env.services.credentials.list_all()
+        if item.account_name not in before
+    )
+
+
+async def test_edit_source_ip_updates_long_credential(env):
+    csrf = await admin_login(env)
+    view = await _issue_long(env, csrf, username="ip_reader")
+
+    form = await env.client.get(f"/admin/credentials/{view.id}/edit")
+    assert form.status_code == 200
+    assert "ip_reader" in form.text
+    assert 'name="source_ip"' in form.text
+
+    response = await env.client.post(
+        f"/admin/credentials/{view.id}/source-ip",
+        data={
+            "_csrf": csrf,
+            "source_ip": "::ffff:172.16.0.9, 10.0.0.2\n10.0.0.2",
+        },
+    )
+    assert response.status_code == 302
+    assert (
+        response.headers["location"]
+        == "/admin/credentials?msg=credential_source_ip_updated"
+    )
+    refreshed = next(
+        item for item in await env.services.credentials.list_all() if item.id == view.id
+    )
+    assert refreshed.source_ip == "172.16.0.9,10.0.0.2"
+
+    listing = await env.client.get(response.headers["location"])
+    assert "来源 IP 已更新" in listing.text
+
+
+async def test_issue_binds_multiple_source_ips(env):
+    csrf = await admin_login(env)
+    token_id, datasource_id = await _ids(env)
+    response = await env.client.post(
+        "/admin/credentials/new",
+        data={
+            "_csrf": csrf,
+            "token_id": token_id,
+            "datasource_id": datasource_id,
+            "default_database": env.biz_db,
+            "kind": "long",
+            "username": "multi_ip_reader",
+            "ttl_days": "3",
+            "source_ip": "172.16.0.9\n::ffff:10.1.1.1",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert "172.16.0.9, 10.1.1.1" in response.text
+    row = next(
+        item
+        for item in await env.services.credentials.list_all()
+        if item.account_name == "multi_ip_reader"
+    )
+    assert row.source_ip == "172.16.0.9,10.1.1.1"
+
+
+async def test_edit_source_ip_rejects_invalid_value(env):
+    csrf = await admin_login(env)
+    view = await _issue_long(env, csrf, username="bad_ip_reader")
+    response = await env.client.post(
+        f"/admin/credentials/{view.id}/source-ip",
+        data={"_csrf": csrf, "source_ip": "not-an-ip"},
+    )
+    assert response.status_code == 400
+    assert "来源 IP 不合法" in response.text
+    refreshed = next(
+        item for item in await env.services.credentials.list_all() if item.id == view.id
+    )
+    assert refreshed.source_ip == view.source_ip
+
+
+async def test_short_credential_has_no_edit_page(env):
+    csrf = await admin_login(env)
+    view = await _issue_short(env, csrf)
+    response = await env.client.get(f"/admin/credentials/{view.id}/edit")
+    assert response.status_code == 404
+    denied = await env.client.post(
+        f"/admin/credentials/{view.id}/renew", data={"_csrf": csrf}
+    )
+    assert denied.status_code == 302
+    assert denied.headers["location"] == "/admin/credentials?msg=credential_renew_denied"
+
+
+async def test_renew_long_credential_uses_configured_days(env):
+    csrf = await admin_login(env)
+    view = await _issue_long(env, csrf, username="renew_reader", days="7")
+
+    before = utcnow()
+    response = await env.client.post(
+        f"/admin/credentials/{view.id}/renew", data={"_csrf": csrf}
+    )
+    assert response.status_code == 302
+    assert response.headers["location"] == "/admin/credentials?msg=credential_renewed"
+    refreshed = next(
+        item for item in await env.services.credentials.list_all() if item.id == view.id
+    )
+    assert refreshed.lifetime_days == 7
+    assert abs(
+        (refreshed.expires_at - (before + timedelta(days=7))).total_seconds()
+    ) < 300
+
+    listing = await env.client.get(response.headers["location"])
+    assert "凭证已续期" in listing.text
+
+    await env.client.post(f"/admin/credentials/{view.id}/renew", data={"_csrf": csrf})
+    again = next(
+        item for item in await env.services.credentials.list_all() if item.id == view.id
+    )
+    assert again.lifetime_days == 7
+    assert again.expires_at - again.created_at < timedelta(days=8)
 
 
 async def test_revoke_updates_status(env):

@@ -105,6 +105,7 @@
   "source_ip": "192.168.1.20",
   "expires_at": "2026-10-28T07:30:00Z",
   "sql": "SELECT id, phone FROM users WHERE ...",
+  "mask_mode": "inherit",
   "notice": "该凭证仅用于本次导出...",
   "sample_code": "import csv\nimport os\n..."
 }
@@ -113,6 +114,8 @@
 - `sql` 必填：签发前按该 Token 的授权范围与只读策略预检，但不执行；写语句、DDL、越权直接拒绝。
 - `reason` 必填（≤200 字符）：写入审计，用于区分主动申请和截断兜底。
 - `database` 可选：凭证的**目标库**，不传时取数据源默认库；返回的 `database` 是实际生效的目标库，凭证签发即固化。
+- `unmask` 可选，默认 `false` 保持脱敏：仅在用户明确要求原始数据、且当前 Token 已被管理员授予「非脱敏导出能力」时传 `true`；还需网关 `GATEWAY_ALLOW_UNMASKED_EXPORT=true`，否则直接拒绝。
+- 返回的 `mask_mode` 为 `inherit` 或 `off`；`off` 表示该凭证通过 MySQL 协议取到的是明文，`notice` 也会给出对应提示。
 - 有效期固定为 `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES`（分钟）；同一 Token + 数据源的活跃凭证受 `GATEWAY_MCP_EXPORT_MAX_ACTIVE` 限制。
 - `source_ip` 是本次 MCP 请求被网关看到的来源 IP，取数脚本必须从同一地址连接（6.7）；MCP 侧不允许调用方指定绑定值。
 - 不要把返回的密码写进代码或配置文件；脚本从 `GATEWAY_EXPORT_PASSWORD` 环境变量读取（见 `sample_code`）。

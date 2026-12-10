@@ -12,6 +12,11 @@ STRATEGY_HASH = "hash"
 STRATEGY_NULL = "null"
 STRATEGY_OFF = "off"
 
+# Credential-level masking mode: inherit keeps the datasource rules, off bypasses them for one export.
+MASK_MODE_INHERIT = "inherit"
+MASK_MODE_OFF = "off"
+MASK_MODES = (MASK_MODE_INHERIT, MASK_MODE_OFF)
+
 PATTERNS = ("phone", "email", "id_card", "name", "bank_card", "generic")
 
 STRICTNESS = {

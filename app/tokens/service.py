@@ -69,6 +69,7 @@ class TokenService:
         actor_policy: str = "ignore",
         token_kind: str = "access",
         expires_at: datetime | None = None,
+        allow_unmasked_export: bool = False,
     ) -> tuple[str, ApiToken]:
         user_name = (user_name or "").strip()
         if not 1 <= len(user_name) <= USERNAME_LIMIT:
@@ -107,6 +108,7 @@ class TokenService:
                 token_prefix=token_prefix(plaintext),
                 actor_policy=actor_policy,
                 token_kind=token_kind,
+                allow_unmasked_export=1 if allow_unmasked_export else 0,
                 enabled=1,
                 created_at=now,
                 expires_at=expires_at,
@@ -161,6 +163,7 @@ class TokenService:
                 scope=scope,
                 actor_policy=row.actor_policy,
                 token_kind=row.token_kind,
+                allow_unmasked_export=bool(row.allow_unmasked_export),
             )
             await self._touch_last_used(session, row, now)
             return principal
@@ -194,6 +197,15 @@ class TokenService:
             if row.token_kind == "exchange" and actor_policy != "require":
                 raise ValidationError(t("error.token.exchange_policy_locked"))
             row.actor_policy = actor_policy
+            await session.commit()
+
+    async def update_unmasked_export(self, token_id: int, allowed: bool) -> None:
+        """Grant or revoke the plaintext-export capability; later statements re-read it immediately."""
+        async with self._session_factory() as session:
+            row = await session.get(ApiToken, token_id)
+            if row is None:
+                raise NotFound("Token 不存在")
+            row.allow_unmasked_export = 1 if allowed else 0
             await session.commit()
 
     async def update_scope(self, token_id: int, scope: TokenScope) -> None:

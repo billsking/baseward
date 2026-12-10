@@ -28,7 +28,8 @@ In the admin console, "Export credentials > Issue credential": select the token,
 Either way the password is a 32-character URL-safe random string (192 bits of entropy), the plaintext is shown only once on the issue page, and only `auth_string` (a digest) is stored in the database.
 
 - **Target database candidates = the databases usable by that token on that datasource** (accessible databases ∩ authorized databases). The datasource's default database is selected by default (if it is a usable database), otherwise the first usable database is selected automatically. With no candidates the dropdown is empty, submission is disabled and the page asks you to adjust the token's grants first; the server refuses to issue as well.
-- **The target database is fixed at issue time**: the connection lands in that database, and changing the datasource's default database later does not affect credentials already issued. To switch databases, revoke and re-issue (editing and renewal are not offered).
+- **The target database is fixed at issue time**: the connection lands in that database, and changing the datasource's default database later does not affect credentials already issued. To switch databases, revoke and re-issue (the target database cannot be edited).
+- **Long-term credentials can be renewed and re-bound**: a non-revoked long-term credential has a one-click "Renew" action that restarts the expiry from now using the lifetime configured at issue (or the last renewal), and an "Edit source IP" page that changes the bound address without rotating the password (multiple IPs separated by commas or newlines). Short-term credentials support neither.
 - **Other usable databases** on the same datasource can be reached with `USE` after connecting (decisions and limits in 6.8); other datasources require separate credentials.
 - When the target database is removed from the accessible set the credential is not revoked automatically, but the first statement after connecting returns `DATABASE_NOT_EXPOSED` (1235) and writes a denied audit record.
 
@@ -168,16 +169,17 @@ The audit holds two records: one `mcp_tool` for the main query (`success`, `row_
 
 ## 6.7 Credential source IP binding (v1.6)
 
-Every credential carries a `source_ip`, which is compared at handshake with the source address of the TCP connection; **a mismatch returns 1045 immediately** (the same code as the other credential rejections, with the specific reason going only into the audit as `CREDENTIAL_IP_MISMATCH`). All three issue paths bind it:
+Every credential carries a `source_ip` (one address, or several separated by commas/newlines), which is compared at handshake with the source address of the TCP connection; **an address outside the list returns 1045 immediately** (the same code as the other credential rejections, with the specific reason going only into the audit as `CREDENTIAL_IP_MISMATCH`). All three issue paths bind it:
 
 | Issue path | Bound value |
 | --- | --- |
 | Automatic handoff on MCP truncation | The source IP of this MCP request |
 | MCP `issue_export_credential` | The source IP of this MCP request (the caller cannot specify it) |
-| Admin console issuance | The form's "Allowed source IP"; when left empty, the request IP of the issue page |
+| Admin console issuance/edit | The form's "Allowed source IPs", with multiple addresses separated by commas or newlines (at most 20); when left empty, the request IP of the issue page |
 
-- The contract is **exact match**, with no CIDR tolerance; `::ffff:192.0.2.1` and `192.0.2.1` are normalized before comparison, so a dual-stack listener does not reject by mistake.
-- This is a second layer alongside the allowlist in 6.1: the allowlist governs which network segments may reach the export port (intercepted at the network layer, before authentication), while `source_ip` governs which single address may use this credential (revocation/tightening granularity down to one credential).
+- The contract is **per-entry exact match**, with no CIDR tolerance; `::ffff:192.0.2.1` and `192.0.2.1` are normalized before comparison, so a dual-stack listener does not reject by mistake.
+- Multiple-IP binding applies to admin issuance and "Edit source IP"; short credentials auto-issued by MCP still bind a single source IP. The list and the issue result page render every bound address comma separated.
+- This is a second layer alongside the allowlist in 6.1: the allowlist governs which network segments may reach the export port (intercepted at the network layer, before authentication), while `source_ip` governs which addresses may use this credential (revocation/tightening granularity down to one credential).
 - When the requesting IP cannot be obtained, issuance is **refused** (fail-closed); it never degrades to an unbound credential.
 - Credentials that predate the migration have `source_ip` NULL: they are treated as unbound and their source is not checked, and they converge naturally as they expire or are revoked. No permanent toggle is kept.
 - **Deployment note**: the MCP side records the source IP as the gateway sees it. If a reverse proxy sits in front of MCP and does not pass `X-Forwarded-For`, the recorded address is the proxy's, and a script connecting from elsewhere is rejected. Troubleshooting order: the `source_ip` in the issue response / admin console list, then whether the reverse proxy forwards `X-Forwarded-For`, then the actual egress IP of the machine running the script. Admin console issuance lets you set `source_ip` manually to the script's egress IP.
@@ -193,3 +195,14 @@ Every credential carries a `source_ip`, which is compared at handshake with the 
 - After a successful `USE`, SQL with unqualified table names, policy and authorization decisions, masking rules, upstream execution and audit are all computed against this current database; metadata (`SHOW TABLES` / `DESCRIBE` / `COM_FIELD_LIST`) follows the current database, and the schema cache is rebuilt per "datasource + database".
 - If the target database was already removed from the accessible list at connect time: login succeeds, but the next statement returns 1235 `DATABASE_NOT_EXPOSED` (the denied audit records that database); the session is never silently switched to another database.
 - Agent auto-issued credentials are always read-only; credentials issued manually by an admin follow the per-database read/write policy (writable databases accept DML, DDL is still denied). The affected-row count is recorded in the audit log.
+
+## 6.9 Plaintext export
+
+All channels apply the datasource masking rules by default. When raw data is genuinely required, plaintext can be enabled **per export credential**:
+
+- Global switch: `GATEWAY_ALLOW_UNMASKED_EXPORT=true`. When off, both issuance and queries are rejected (fail-closed); there is no silent downgrade.
+- **Admin-issued**: check "Allow this credential to export unmasked raw data" on the issue form. It only affects MySQL connections made with that credential; MCP `execute_sql` stays masked.
+- **Agent path**: an administrator grants "Plaintext export capability" on the token edit page; only then may the agent call `issue_export_credential(..., unmask=true)`. Credentials auto-issued by the truncation fallback always inherit masking and never turn plaintext just because the token has the capability.
+- The exemption **only skips masking**: datasource/database/table/column authorization, SQL policy, row/duration/concurrency quotas, and source-IP binding all still apply.
+- The masking mode is fixed at issue time; revoke and reissue to change it. The credential list shows a "Plaintext" badge, and query audits record `mask_mode=off`, so every plaintext export is traceable.
+- Prefer short-term credentials and revoke them as soon as the export finishes; for long-term credentials keep the scope minimal and bind fixed source IPs.

@@ -105,6 +105,7 @@ When you already know the result set will exceed the return limit, or that `exec
   "source_ip": "192.168.1.20",
   "expires_at": "2026-10-28T07:30:00Z",
   "sql": "SELECT id, phone FROM users WHERE ...",
+  "mask_mode": "inherit",
   "notice": "该凭证仅用于本次导出...",
   "sample_code": "import csv\nimport os\n..."
 }
@@ -113,6 +114,8 @@ When you already know the result set will exceed the return limit, or that `exec
 - `sql` is required: before issuance it is pre-checked against the token's authorization scope and read-only policy, but not executed; write statements, DDL and out-of-scope access are rejected outright.
 - `reason` is required (≤200 characters): written to the audit, and used to distinguish a deliberate request from the truncation fallback.
 - `database` is optional: the credential's **target database**, taken from the datasource default database when omitted; the returned `database` is the target database actually in effect, fixed once the credential is issued.
+- `unmask` is optional and defaults to `false` (masked). Set it to `true` only when the user explicitly asks for raw data and an administrator has granted the token the "plaintext export" capability; `GATEWAY_ALLOW_UNMASKED_EXPORT=true` is also required, otherwise the call is rejected.
+- The returned `mask_mode` is `inherit` or `off`; `off` means rows fetched through the MySQL protocol are plaintext, and `notice` carries the corresponding warning.
 - The lifetime is fixed at `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` (minutes); active credentials for the same token + datasource are limited by `GATEWAY_MCP_EXPORT_MAX_ACTIVE`.
 - `source_ip` is the source IP the gateway sees for this MCP request, and the fetching script must connect from that same address (6.7); the MCP side does not allow the caller to specify the bound value.
 - Do not write the returned password into code or configuration files; the script reads it from the `GATEWAY_EXPORT_PASSWORD` environment variable (see `sample_code`).

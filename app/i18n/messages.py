@@ -76,6 +76,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "page.short_credentials": {"zh-CN": "短期凭证", "en": "Short-lived credentials"},
     "page.credential_new": {"zh-CN": "签发导出凭证", "en": "Issue export credential"},
     "page.credential_issued": {"zh-CN": "凭证已签发", "en": "Credential issued"},
+    "page.credential_edit": {"zh-CN": "修改来源 IP", "en": "Edit source IP"},
     "page.audit": {"zh-CN": "审计日志", "en": "Audit log"},
     "page.audit_detail": {"zh-CN": "审计详情", "en": "Audit detail"},
     "page.reports": {"zh-CN": "AI 审计报告", "en": "AI audit reports"},
@@ -129,6 +130,15 @@ MESSAGES: dict[str, dict[str, str]] = {
     "flash.token_disabled": {"zh-CN": "Token 已停用", "en": "Token disabled"},
     "flash.token_deleted": {"zh-CN": "Token 已删除", "en": "Token deleted"},
     "flash.credential_revoked": {"zh-CN": "凭证已撤销", "en": "Credential revoked"},
+    "flash.credential_renewed": {"zh-CN": "凭证已续期", "en": "Credential renewed"},
+    "flash.credential_renew_denied": {
+        "zh-CN": "仅未撤销的长期凭证可以续期",
+        "en": "Only non-revoked long-term credentials can be renewed",
+    },
+    "flash.credential_source_ip_updated": {
+        "zh-CN": "来源 IP 已更新",
+        "en": "Source IP updated",
+    },
     "flash.short_credential_revoked": {"zh-CN": "短期凭证已吊销", "en": "Short credential revoked"},
     "flash.password_changed": {
         "zh-CN": "密码已修改，请使用新密码重新登录",
@@ -379,6 +389,16 @@ MESSAGES: dict[str, dict[str, str]] = {
     "token.table.expires": {"zh-CN": "过期时间", "en": "Expires"},
     "token.table.last_used": {"zh-CN": "最近使用", "en": "Last used"},
     "token.table.disabled": {"zh-CN": "停用时间", "en": "Disabled"},
+    "token.unmasked_label": {"zh-CN": "非脱敏导出能力", "en": "Plaintext export capability"},
+    "token.unmasked_hint": {
+        "zh-CN": "（Agent 申请导出凭证时可显式要求明文，需同时开启网关开关）",
+        "en": "(agent-issued credentials may request plaintext; the gateway switch must also be on)",
+    },
+    "token.unmasked_confirm": {
+        "zh-CN": "允许该 Token 的 Agent 导出凭证请求非脱敏数据",
+        "en": "Allow agent-issued credentials for this token to request unmasked data",
+    },
+    "token.unmasked_badge": {"zh-CN": "非脱敏", "en": "Plaintext"},
     "token.scope_tooltip": {
         "zh-CN": "已限制数据源 / 表 / 字段",
         "en": "Restricted by datasource / table / column",
@@ -448,6 +468,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "credential.list_title": {"zh-CN": "凭证列表", "en": "Credentials"},
     "credential.table.account": {"zh-CN": "账号", "en": "Account"},
     "credential.table.kind": {"zh-CN": "类型", "en": "Kind"},
+    "credential.table.mask": {"zh-CN": "脱敏", "en": "Masking"},
     "credential.table.database": {"zh-CN": "目标库", "en": "Target database"},
     "credential.table.issuer": {"zh-CN": "签发人", "en": "Issued by"},
     "credential.table.source_ip": {"zh-CN": "来源 IP", "en": "Source IP"},
@@ -461,6 +482,16 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "After revocation this credential can no longer open new connections. Continue?",
     },
     "credential.revoke": {"zh-CN": "撤销", "en": "Revoke"},
+    "credential.edit_source_ip": {"zh-CN": "修改来源 IP", "en": "Edit source IP"},
+    "credential.renew": {"zh-CN": "续期", "en": "Renew"},
+    "credential.confirm_renew": {
+        "zh-CN": "将按最近一次配置的 {days} 天续期，并从当前时间重新计算到期时间，确认？",
+        "en": "Renew for the last configured {days} days, restarting the expiry from now?",
+    },
+    "credential.edit_meta": {
+        "zh-CN": "数据源 {datasource} · 目标库 {database} · 有效期 {days} 天 · 当前到期 {expires}",
+        "en": "Datasource {datasource} · target database {database} · lifetime {days} days · currently expires {expires}",
+    },
     "credential.empty": {
         "zh-CN": "还没有导出凭证。",
         "en": "No export credentials yet.",
@@ -508,8 +539,30 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "（由 GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES 统一配置）",
         "en": "(fixed by GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES)",
     },
+    "credential.mask.off": {"zh-CN": "非脱敏", "en": "Plaintext"},
+    "credential.mask.inherit": {"zh-CN": "继承规则", "en": "Inherit rules"},
+    "credential.unmask_label": {"zh-CN": "非脱敏导出", "en": "Plaintext export"},
+    "credential.unmask_hint": {
+        "zh-CN": "（仅对该凭证生效，MCP 调用仍脱敏）",
+        "en": "(this credential only; MCP calls stay masked)",
+    },
+    "credential.unmask_confirm": {
+        "zh-CN": "允许该凭证导出未脱敏的原始数据",
+        "en": "Allow this credential to export unmasked raw data",
+    },
+    "credential.mask.off_warning": {
+        "zh-CN": "该凭证已开启非脱敏导出：通过 MySQL 协议取到的是原始数据，请仅在明确授权的场景使用，并妥善保管导出文件。",
+        "en": "This credential exports plaintext: rows fetched over the MySQL protocol are unmasked. Use it only in explicitly authorized cases and protect the exported files.",
+    },
+    "credential.mask_edit_note": {
+        "zh-CN": "脱敏模式在签发时固化，如需切换请撤销后重新签发：",
+        "en": "The masking mode is fixed at issue time; revoke and reissue to change it:",
+    },
     "credential.source_ip_label": {"zh-CN": "允许来源 IP", "en": "Allowed source IP"},
-    "credential.source_ip_hint": {"zh-CN": "（仅该地址可连）", "en": "(only this address may connect)"},
+    "credential.source_ip_hint": {
+        "zh-CN": "（多个 IP 用逗号或换行分隔）",
+        "en": "(separate multiple IPs with commas or newlines)",
+    },
     "credential.help": {
         "zh-CN": (
             "凭证继承所选 Token 的授权范围，目标库签发即固化（要换库就撤销重签）；"
@@ -528,13 +581,15 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "credential.ip_bind_help": {
         "zh-CN": (
-            "凭证按「允许来源 IP」绑定：只有从该地址发起的 MySQL 连接才能使用。"
-            "签发给别的机器上的脚本时，改成那台机器访问网关的出口 IP（不是网关地址）。"
+            "凭证按「允许来源 IP」绑定：只有从这些地址发起的 MySQL 连接才能使用，"
+            "多个 IP 用逗号或换行分隔。签发给别的机器上的脚本时，"
+            "改成那台机器访问网关的出口 IP（不是网关地址）。"
         ),
         "en": (
-            "Credentials are bound to the allowed source IP: only MySQL connections from that address "
-            "can use them. When issuing for a script on another machine, use that machine's egress IP "
-            "towards the gateway (not the gateway address)."
+            "Credentials are bound to the allowed source IPs: only MySQL connections from these "
+            "addresses can use them, with multiple IPs separated by commas or newlines. When issuing "
+            "for a script on another machine, use that machine's egress IP towards the gateway (not "
+            "the gateway address)."
         ),
     },
     "credential.issue": {"zh-CN": "签发", "en": "Issue"},
@@ -575,8 +630,8 @@ MESSAGES: dict[str, dict[str, str]] = {
     "audit.to": {"zh-CN": "结束时间（本地）", "en": "To (local)"},
     "audit.keyword": {"zh-CN": "关键词", "en": "Keyword"},
     "audit.keyword_placeholder": {
-        "zh-CN": "SQL / 用户 / 数据源 / 凭证账号 / 客户端 IP",
-        "en": "SQL / user / datasource / credential account / client IP",
+        "zh-CN": "SQL / 用户 / 数据源 / 凭证账号 / 客户端 IP / 拒绝原因",
+        "en": "SQL / user / datasource / credential account / client IP / deny reason",
     },
     "audit.filter": {"zh-CN": "筛选", "en": "Filter"},
     "audit.reset": {"zh-CN": "重置", "en": "Reset"},
@@ -596,6 +651,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "audit.detail.finished": {"zh-CN": "结束时间", "en": "Finished"},
     "audit.detail.rows": {"zh-CN": "影响/返回行数", "en": "Affected/returned rows"},
     "audit.detail.datasource_id": {"zh-CN": "（ID {id}）", "en": "(ID {id})"},
+    "audit.detail.mask_mode": {"zh-CN": "脱敏模式", "en": "Masking mode"},
     "audit.detail.no_sql": {"zh-CN": "本次调用没有 SQL。", "en": "This call had no SQL."},
     "audit.detail.error": {"zh-CN": "错误详情", "en": "Error details"},
     "audit.status.pending": {"zh-CN": "执行中", "en": "Running"},
@@ -937,6 +993,22 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "来源 IP 不合法：{value}",
         "en": "Invalid source IP: {value}",
     },
+    "error.credential.source_ip_required": {
+        "zh-CN": "请填写来源 IP",
+        "en": "A source IP is required",
+    },
+    "error.credential.source_ip_too_many": {
+        "zh-CN": "来源 IP 最多 {max} 个",
+        "en": "At most {max} source IPs are allowed",
+    },
+    "error.credential.long_only": {
+        "zh-CN": "仅长期凭证支持该操作",
+        "en": "This operation is only available for long-term credentials",
+    },
+    "error.credential.revoked": {
+        "zh-CN": "凭证已撤销，无法操作",
+        "en": "The credential is revoked and can no longer be changed",
+    },
     "error.credential.kind_invalid": {
         "zh-CN": "凭证类型不合法",
         "en": "Invalid credential kind",
@@ -968,6 +1040,14 @@ MESSAGES: dict[str, dict[str, str]] = {
     "error.credential.agent_token_no_export": {
         "zh-CN": "代理型 Token（actor_policy=require）不支持签发导出凭证",
         "en": "Agent tokens (actor_policy=require) cannot issue export credentials",
+    },
+    "error.credential.unmask_disabled": {
+        "zh-CN": "非脱敏导出未启用，请先由管理员开启网关开关",
+        "en": "Plaintext export is disabled; an administrator must enable the gateway switch first",
+    },
+    "error.credential.unmask_token_denied": {
+        "zh-CN": "当前 Token 未获得非脱敏导出能力",
+        "en": "This token has not been granted the plaintext export capability",
     },
     "error.allowlist.invalid": {
         "zh-CN": (

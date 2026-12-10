@@ -28,6 +28,7 @@
     <dt>{{ t("audit.table.credential") }}</dt><dd class="mono">{{ row.credential_account or '—' }}</dd>
     <dt>{{ t("common.datasource") }}</dt><dd>{{ row.datasource_name or '—' }}{% if row.datasource_id %}{{ t("audit.detail.datasource_id", id=row.datasource_id) }}{% endif %}</dd>
     <dt>{{ t("common.database") }}</dt><dd class="mono">{{ row.database_name or '—' }}</dd>
+    <dt>{{ t("audit.detail.mask_mode") }}</dt><dd>{% if row.mask_mode == 'off' %}<span class="badge badge-error">{{ t("credential.mask.off") }}</span>{% elif row.mask_mode %}{{ t("credential.mask.inherit") }}{% else %}—{% endif %}</dd>
     <dt>{{ t("common.tool") }}</dt><dd>{{ row.tool or '—' }}</dd>
     <dt>{{ t("audit.detail.client_ip") }}</dt><dd class="mono">{{ row.client_ip or '—' }}</dd>
     <dt>{{ t("audit.detail.started") }}</dt><dd class="mono">{{ row.created_at|dt }}</dd>

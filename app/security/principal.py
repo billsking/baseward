@@ -17,6 +17,8 @@ class Principal:
     scope: TokenScope = UNRESTRICTED
     actor_policy: str = "ignore"
     token_kind: str = "access"
+    # Current token capability; agent-issued export credentials need it to keep plaintext mode.
+    allow_unmasked_export: bool = False
     # Set only for short-lived credentials: the actor is bound at exchange time, not per request.
     bound_actor: Actor | None = None
     short_prefix: str | None = None

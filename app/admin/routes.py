@@ -16,7 +16,7 @@ from app.admin.rendering import message_context, render, render_error, render_lo
 from app.aireport.analyzer import default_system_prompt
 from app.aireport.service import validate_manual_period
 from app.clock import SHANGHAI, utcnow
-from app.credentials.service import CREDENTIAL_KIND_SHORT
+from app.credentials.service import CREDENTIAL_KIND_LONG, CREDENTIAL_KIND_SHORT
 from app.datasources import databases as databases_module
 from app.datasources.health import HEALTH_INTERVAL_SETTING_KEY
 from app.errors import (
@@ -909,6 +909,7 @@ async def token_create(request: Request) -> Response:
     actor_policy = str(form.get("actor_policy") or "ignore")
     token_kind = str(form.get("token_kind") or "access")
     raw_expires_at = str(form.get("expires_at") or "").strip()
+    allow_unmasked_export = form.get("allow_unmasked_export") in {"1", "on", "true"}
     raw_scope = _scope_payload(form)
     error = None
     plaintext = None
@@ -917,7 +918,12 @@ async def token_create(request: Request) -> Response:
         if raw_expires_at and expires_at is None:
             raise ValidationError(t("error.token.expiry_invalid"))
         plaintext, _ = await services.tokens.create(
-            user_name, _parse_scope(form), actor_policy, token_kind, expires_at
+            user_name,
+            _parse_scope(form),
+            actor_policy,
+            token_kind,
+            expires_at,
+            allow_unmasked_export=allow_unmasked_export,
         )
     except ValidationError as exc:
         error = str(exc)
@@ -934,6 +940,7 @@ async def token_create(request: Request) -> Response:
                 "actor_policy": actor_policy,
                 "token_kind": token_kind,
                 "expires_at": raw_expires_at,
+                "allow_unmasked_export": allow_unmasked_export,
             },
             "scope_json": raw_scope,
             "error": error,
@@ -1407,12 +1414,15 @@ async def token_policy_update(request: Request, token_id: int) -> Response:
     session = await _current(request)
     form = await _secured_form(request, session)
     actor_policy = str(form.get("actor_policy") or "")
+    allow_unmasked_export = form.get("allow_unmasked_export") in {"1", "on", "true"}
     try:
         token = await services.tokens.get(token_id)
     except NotFound as exc:
         return _not_found(request, exc)
+    previous_unmasked = bool(token.allow_unmasked_export)
     try:
         await services.tokens.update_actor_policy(token_id, actor_policy)
+        await services.tokens.update_unmasked_export(token_id, allow_unmasked_export)
     except ValidationError as exc:
         scope = await services.tokens.scope_for(token_id)
         return _page(
@@ -1433,6 +1443,14 @@ async def token_policy_update(request: Request, token_id: int) -> Response:
             "token_actor_policy",
             f"{token.id} {token.user_name}: {token.actor_policy}",
             f"{token.id} {token.user_name}: {actor_policy}",
+            session.username,
+            _client_ip(request),
+        )
+    if previous_unmasked != allow_unmasked_export:
+        await services.audit.record_setting_change(
+            "token_allow_unmasked_export",
+            f"{token.id} {token.user_name}: {previous_unmasked}",
+            f"{token.id} {token.user_name}: {allow_unmasked_export}",
             session.username,
             _client_ip(request),
         )
@@ -1521,6 +1539,7 @@ async def _credential_form_context(
         "database_options": database_options,
         "short_ttl_minutes": services.settings.short_credential_ttl_minutes,
         "long_max_days": ttl_max,
+        "allow_unmasked_export": services.settings.allow_unmasked_export,
         "selected_token_id": token.id if token else 0,
         "selected_datasource_id": selected.id if selected else 0,
         "selected_database": selected_database,
@@ -1604,6 +1623,7 @@ async def credential_issue(request: Request) -> Response:
     username_input = str(form.get("username") or "").strip()
     ttl_days_input = str(form.get("ttl_days") or "").strip()
     source_input = str(form.get("source_ip") or "").strip()
+    unmask = form.get("unmask") in {"1", "on", "true"}
     client_ip = _client_ip(request)
     error = None
     account = password = None
@@ -1619,6 +1639,7 @@ async def credential_issue(request: Request) -> Response:
                 admin_username=session.username,
                 client_ip=client_ip,
                 source_ip=source_input or None,
+                unmask=unmask,
             )
         except (ValidationError, NotFound) as exc:
             error = str(exc)
@@ -1640,6 +1661,7 @@ async def credential_issue(request: Request) -> Response:
                     "datasource_id": datasource_id,
                     "default_database": database_input,
                     "source_ip": source_input,
+                    "unmask": unmask,
                 },
                 **context,
             },
@@ -1664,6 +1686,7 @@ async def credential_issue(request: Request) -> Response:
             "kind": credential.kind if credential is not None else kind,
             "datasource_name": datasource.name,
             "source_ip": credential.source_ip if credential else "",
+            "mask_mode": credential.mask_mode if credential else "inherit",
             "database": target_database,
             "database_notice": t("credential.database_notice", db=target_database),
             "expires_at": credential.expires_at if credential is not None else utcnow(),
@@ -1685,6 +1708,82 @@ async def credential_issue(request: Request) -> Response:
             ),
         },
     )
+
+
+@router.get("/credentials/{credential_id}/edit")
+async def credential_edit_page(request: Request, credential_id: int) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    try:
+        credential = await services.credentials.get_view(credential_id)
+    except NotFound as exc:
+        return _not_found(request, exc)
+    if credential.kind != CREDENTIAL_KIND_LONG:
+        return _not_found(request, NotFound(t("error.credential.long_only")))
+    return _page(
+        request,
+        "credentials_edit.html",
+        {
+            "session": session,
+            "page_title": t("page.credential_edit"),
+            "credential": credential,
+            **message_context(request),
+        },
+    )
+
+
+@router.post("/credentials/{credential_id}/source-ip")
+async def credential_source_ip_update(request: Request, credential_id: int) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    form = await _secured_form(request, session)
+    source_ip = str(form.get("source_ip") or "").strip()
+    try:
+        await services.credentials.update_source_ip(
+            credential_id, source_ip, session.username, _client_ip(request)
+        )
+    except NotFound as exc:
+        return _not_found(request, exc)
+    except ValidationError as exc:
+        try:
+            credential = await services.credentials.get_view(credential_id)
+        except NotFound as not_found:
+            return _not_found(request, not_found)
+        if credential.kind != CREDENTIAL_KIND_LONG:
+            return _not_found(request, NotFound(t("error.credential.long_only")))
+        return _page(
+            request,
+            "credentials_edit.html",
+            {
+                "session": session,
+                "page_title": t("page.credential_edit"),
+                "credential": credential,
+                "error": str(exc),
+                "values": {"source_ip": source_ip},
+            },
+            status_code=400,
+        )
+    return RedirectResponse(
+        "/admin/credentials?msg=credential_source_ip_updated", status_code=302
+    )
+
+
+@router.post("/credentials/{credential_id}/renew")
+async def credential_renew(request: Request, credential_id: int) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    await _secured_form(request, session)
+    try:
+        await services.credentials.renew(
+            credential_id, session.username, _client_ip(request)
+        )
+    except NotFound as exc:
+        return _not_found(request, exc)
+    except ValidationError:
+        return RedirectResponse(
+            "/admin/credentials?msg=credential_renew_denied", status_code=302
+        )
+    return RedirectResponse("/admin/credentials?msg=credential_renewed", status_code=302)
 
 
 @router.post("/credentials/{credential_id}/revoke")

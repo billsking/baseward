@@ -149,6 +149,7 @@ def build_mcp(services, metrics: Any = None) -> FastMCP:
         sql: str,
         reason: str,
         database: str | None = None,
+        unmask: bool = False,
     ) -> dict:
         principal = _principal_or_error(texts)
         async with _admission(
@@ -162,6 +163,7 @@ def build_mcp(services, metrics: Any = None) -> FastMCP:
                 sql,
                 reason,
                 database,
+                unmask,
             )
 
     return mcp

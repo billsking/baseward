@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Controlled plaintext export: `GATEWAY_ALLOW_UNMASKED_EXPORT` (default off) plus a per-credential
+  `mask_mode`. An admin can check "plaintext export" when issuing a credential, or grant the
+  capability to a token so an agent may call `issue_export_credential(..., unmask=true)`; the
+  exemption only skips masking for that credential's MySQL connections. MCP calls stay masked,
+  authorization/policy/quotas still apply, and every query audit records `mask_mode`
+  (migration `014_unmasked_export.sql`).
 - AI audit reports: once enabled on the settings page, the gateway calls an OpenAI-compatible
   endpoint on a 5-field cron schedule (Asia/Shanghai) or on demand from the AI reports page, over
   a configurable lookback window (1-720 hours, default 24). The API key is encrypted with a
@@ -43,6 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   random password, and require a day-level lifetime capped by the new
   `GATEWAY_LONG_CREDENTIAL_MAX_DAYS` (default 30 days). The admin issue page offers both kinds,
   and the credentials list carries a kind badge.
+- Long-term export credentials can be renewed with one click: the expiry restarts from the current
+  time using the lifetime configured at issue (or the last renewal), which is now persisted in the
+  new `lifetime_days` column (migration `012_credential_lifetime.sql`). Their bound source IP can
+  also be edited without rotating the account or password. Short-term credentials keep their fixed
+  lifetime and immutable binding.
+- Credentials issued or edited in the admin console can bind multiple source IPs (comma or newline
+  separated, up to 20), matched entry by entry at handshake; the `source_ip` column is widened to
+  1,024 characters (migration `013_credential_source_ips.sql`). MCP auto-issued credentials still
+  bind the single requesting IP.
 - API tokens accept an optional expiry at creation and expose expiry and last use in the admin
   console. Expired tokens are rejected for MCP authentication, their outstanding short/export
   credentials are rejected, and they cannot issue new derived credentials; `last_used_at` writes
@@ -125,6 +140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer accepts hours/weeks/months.
 
 ### Fixed
+
+- The audit keyword filter now also matches the denial reason, so a denial code such as
+  `MULTI_STATEMENT` can be searched from the audit page.
 
 - Loading the database list on the datasource edit page now probes with the connection values
   currently entered in the form (a blank password keeps the stored one), so a datasource saved

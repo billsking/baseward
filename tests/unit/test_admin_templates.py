@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -261,6 +261,67 @@ def test_render_token_edit():
     assert "data-scope-template" in body
     assert "data-scope-preview" in body
     assert "重置为全部" in body
+
+
+def make_credential_view(**overrides) -> SimpleNamespace:
+    now = datetime(2026, 12, 9, 10, 0, 0)
+    values = {
+        "id": 3,
+        "account_name": "report_reader",
+        "kind": "long",
+        "lifetime_days": 7,
+        "user_name": "alice",
+        "datasource_name": "demo",
+        "default_database": "demo",
+        "issued_by": "admin",
+        "source_ip": "10.0.0.8",
+        "created_at": now,
+        "expires_at": now + timedelta(days=7),
+        "revoked_at": None,
+        "last_used_at": None,
+        "status": "active",
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_render_credentials_list_offers_renew_and_source_ip_edit():
+    response = render(
+        make_request("/admin/credentials"),
+        "credentials.html",
+        {
+            "session": SESSION,
+            "rows": [make_credential_view(source_ip="10.0.0.8,172.16.0.9")],
+            "total": 1,
+            "page": 1,
+            "pages": 1,
+            "page_size": 20,
+            "export_enabled": True,
+            "prev_url": None,
+            "next_url": None,
+        },
+    )
+    body = response.body.decode()
+    assert response.status_code == 200
+    assert "/admin/credentials/3/edit" in body
+    assert "/admin/credentials/3/renew" in body
+    assert "7 天" in body
+    assert "10.0.0.8, 172.16.0.9" in body
+
+
+def test_render_credential_source_ip_edit_page():
+    response = render(
+        make_request("/admin/credentials/3/edit"),
+        "credentials_edit.html",
+        {"session": SESSION, "credential": make_credential_view()},
+    )
+    body = response.body.decode()
+    assert response.status_code == 200
+    assert 'action="/admin/credentials/3/source-ip"' in body
+    assert 'name="source_ip"' in body
+    assert "<textarea" in body
+    assert "10.0.0.8" in body
+    assert "report_reader" in body
 
 
 def test_render_audit_list_and_detail():

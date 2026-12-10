@@ -148,3 +148,22 @@ async def test_q_covers_client_ip(audit) -> None:
     assert total == 1
     _, total = await audit.query({"q": "192.0.2.1"})
     assert total == 0
+
+
+async def test_q_covers_deny_reason(audit) -> None:
+    await audit.record_denied(
+        str(uuid4()),
+        "mcp_tool",
+        PRINCIPAL,
+        None,
+        "execute_sql",
+        "SELECT 1; SELECT 2",
+        "127.0.0.1",
+        "MULTI_STATEMENT",
+        "仅允许单条 SQL 语句",
+    )
+    rows, total = await audit.query({"q": "MULTI_STATEMENT"})
+    assert total == 1
+    assert rows[0].deny_reason == "MULTI_STATEMENT"
+    _, total = await audit.query({"q": "NO_SUCH_CODE"})
+    assert total == 0

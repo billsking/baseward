@@ -215,6 +215,13 @@ class ExportSession(Session):
                 request_id=request_id,
                 started_at=started,
                 credential_account=ctx.credential.account_name,
+                mask_mode=ctx.credential.mask_mode,
+                # Admin-issued credentials are an explicit grant; agent-issued ones also need the
+                # token capability, re-checked on every statement so revocation takes effect at once.
+                unmask_allowed=(
+                    not is_agent_issued(ctx.credential.issued_by)
+                    or ctx.principal.allow_unmasked_export
+                ),
             )
         except GatewayError as exc:
             await self._raise_gateway(exc, request_id, sql, started)

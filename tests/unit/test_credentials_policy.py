@@ -1,14 +1,44 @@
 """Credential origin policy plus short/long kind, account-name and lifetime validation."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.credentials.service import (
+    _resolve_mask_mode,
     _validate_kind,
     _validate_long_account,
     _validate_ttl_days,
     is_agent_issued,
 )
 from app.errors import ValidationError
+from app.masking.rules import MASK_MODE_INHERIT, MASK_MODE_OFF
+
+
+def test_mask_mode_defaults_to_inherit() -> None:
+    settings = SimpleNamespace(allow_unmasked_export=False)
+    assert _resolve_mask_mode(False, settings) == MASK_MODE_INHERIT
+
+
+def test_admin_can_request_plaintext_when_global_switch_is_on() -> None:
+    settings = SimpleNamespace(allow_unmasked_export=True)
+    assert _resolve_mask_mode(True, settings) == MASK_MODE_OFF
+
+
+def test_plaintext_requires_the_global_switch() -> None:
+    settings = SimpleNamespace(allow_unmasked_export=False)
+    with pytest.raises(ValidationError):
+        _resolve_mask_mode(True, settings)
+
+
+def test_agent_plaintext_requires_the_token_capability() -> None:
+    settings = SimpleNamespace(allow_unmasked_export=True)
+    with pytest.raises(ValidationError):
+        _resolve_mask_mode(True, settings, SimpleNamespace(allow_unmasked_export=0))
+    assert (
+        _resolve_mask_mode(True, settings, SimpleNamespace(allow_unmasked_export=1))
+        == MASK_MODE_OFF
+    )
 
 
 def test_agent_issued_marker_matches_auto_credentials_only() -> None:

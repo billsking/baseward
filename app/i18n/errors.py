@@ -74,6 +74,23 @@ ERROR_MESSAGES: dict[str, str] = {
     "该库已授权全部表，不能再指定字段": "This database already grants all tables; do not grant columns",
     "授权范围过大，请减少选择": "Scope is too large; select fewer objects",
     "授权范围格式不正确，请重新选择": "Invalid scope format; please select again",
+    # Controlled plaintext export
+    "非脱敏导出仅适用于 MySQL 导出通道": (
+        "Plaintext export is only available on the MySQL export channel"
+    ),
+    "非脱敏导出未启用，查询已阻断": "Plaintext export is disabled; the query was blocked",
+    "该导出凭证未获得非脱敏导出能力，查询已阻断": (
+        "This export credential has not been granted plaintext export; the query was blocked"
+    ),
+    "非脱敏导出未启用，无法签发该凭证": (
+        "Plaintext export is disabled; the credential cannot be issued"
+    ),
+    "当前 Token 未授予非脱敏导出能力": (
+        "This token has not been granted the plaintext export capability"
+    ),
+    "当前 Token 未授予非脱敏导出能力，请联系管理员授权": (
+        "This token has not been granted the plaintext export capability; contact an administrator"
+    ),
     # Credentials
     "无法确定申请来源 IP，拒绝签发未绑定来源的凭证": (
         "Cannot determine the requesting source IP; refusing to issue an unbound credential"

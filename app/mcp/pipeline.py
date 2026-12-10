@@ -47,6 +47,10 @@ HANDOFF_NOTICE = (
     "凭证绑定 source_ip（本次 MCP 请求被网关看到的来源 IP），取数脚本要从同一来源地址连接，"
     "否则握手会被拒绝；取数完成后可忽略，到期自动失效。"
 )
+UNMASKED_NOTICE = (
+    "本次凭证获准导出非脱敏数据，返回值为明文，请仅在明确授权下使用；"
+    "凭证同样绑定 source_ip 且到期自动失效，请勿写入代码仓库或配置文件。"
+)
 EXPORT_UNAVAILABLE = "EXPORT_UNAVAILABLE"
 REASON_LIMIT = 200
 
@@ -359,6 +363,7 @@ async def issue_export_credential(
     sql: str,
     reason: str,
     database: str | None = None,
+    unmask: bool = False,
 ) -> dict:
     """Explicitly issue an export credential after prechecking authorization against the SQL; the Agent then fetches over the MySQL protocol."""
     request_id = new_request_id()
@@ -378,6 +383,20 @@ async def issue_export_credential(
             message,
             query_pipeline.elapsed_ms(started),
         )
+
+    if unmask:
+        if not getattr(settings, "allow_unmasked_export", False):
+            await deny("UNMASKED_EXPORT_DENIED", "非脱敏导出未启用")
+            raise _tool_error(
+                "UNMASKED_EXPORT_DENIED", "非脱敏导出未启用，无法签发该凭证", request_id
+            )
+        if not principal.allow_unmasked_export:
+            await deny("UNMASKED_EXPORT_DENIED", "当前 Token 未授予非脱敏导出能力")
+            raise _tool_error(
+                "UNMASKED_EXPORT_DENIED",
+                "当前 Token 未授予非脱敏导出能力，请联系管理员授权",
+                request_id,
+            )
 
     if not settings.mysql_export_enabled:
         await deny(EXPORT_UNAVAILABLE, "导出通道未启用")
@@ -424,6 +443,7 @@ async def issue_export_credential(
             trigger_request_id=request_id,
             client_ip=client_ip,
             reason=normalized_reason,
+            unmask=unmask,
         )
     except ValidationError as exc:
         message = "导出凭证签发被拒：数据源或授权范围不满足"
@@ -459,7 +479,8 @@ async def issue_export_credential(
         "source_ip": issued.source_ip,
         "expires_at": _utc_iso(issued.expires_at),
         "sql": sql,
-        "notice": HANDOFF_NOTICE,
+        "mask_mode": "off" if unmask else "inherit",
+        "notice": UNMASKED_NOTICE if unmask else HANDOFF_NOTICE,
         "sample_code": _sample_code(host, port, issued.account_name, database, sql),
     }
 

@@ -43,6 +43,18 @@ async def test_expiry_and_last_used_are_persisted(tokens) -> None:
         assert stored.last_used_at == first_used_at
 
 
+async def test_unmasked_export_capability_is_persisted_and_authenticated(tokens) -> None:
+    plaintext, row = await tokens.create("alice", allow_unmasked_export=True)
+    principal = await tokens.authenticate(plaintext)
+    assert principal is not None
+    assert principal.allow_unmasked_export is True
+
+    await tokens.update_unmasked_export(row.id, False)
+    principal = await tokens.authenticate(plaintext)
+    assert principal is not None
+    assert principal.allow_unmasked_export is False
+
+
 async def test_expired_token_is_rejected_and_can_be_replaced(tokens) -> None:
     plaintext, row = await tokens.create("alice", expires_at=utcnow() + timedelta(hours=1))
     async with tokens._session_factory() as session:

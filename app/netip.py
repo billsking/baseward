@@ -18,6 +18,9 @@ IP_MAX_LEN = 64
 ALLOW_MAX_ENTRIES = 50
 ALLOW_VALUE_MAX_LEN = 1024
 ALLOW_ERROR_ITEMS = 5
+# A credential may bind several consumer hosts; 20 IPv6 literals stay under the 1024-character column.
+SOURCE_IP_MAX_ENTRIES = 20
+SOURCE_IP_VALUE_MAX_LEN = 1024
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -37,18 +40,37 @@ def normalize_ip(raw: str | None) -> str:
     return address.compressed[:IP_MAX_LEN]
 
 
-def ip_matches(source_ip: str | None, peer_ip: str) -> bool:
-    """Whether this connection's source matches the source IP the credential is bound to.
+def normalize_source_ips(raw: str | None) -> tuple[str, list[str]]:
+    """Normalize a comma/newline separated source-IP list, dedupe by normalized value, preserve order.
 
-    An empty binding means unbound (legacy credentials from before the migration); an invalid
-    binding or a missing connection source is treated as a deny, matching the fail-closed policy
-    of the export allowlist.
+    Returns the storage value and the entries that are not valid IP literals (fail-closed callers
+    reject the whole list when anything is invalid).
+    """
+    normalized: dict[str, None] = {}
+    invalid: list[str] = []
+    for item in split_allow_entries(raw):
+        value = normalize_ip(item)
+        if value:
+            normalized[value] = None
+        else:
+            invalid.append(item[:IP_MAX_LEN])
+    return ",".join(normalized), invalid
+
+
+def ip_matches(source_ip: str | None, peer_ip: str) -> bool:
+    """Whether this connection's source matches the IP list the credential is bound to.
+
+    The binding holds one address or a comma/newline separated list (long-term credentials can
+    accept several consumer hosts). An empty binding means unbound (legacy credentials from before
+    the migration); an invalid binding or a missing connection source is a deny, matching the
+    fail-closed policy of the export allowlist.
     """
     if source_ip is None or not source_ip.strip():
         return True
-    bound = normalize_ip(source_ip)
     peer = normalize_ip(peer_ip)
-    return bool(bound) and bool(peer) and bound == peer
+    if not peer:
+        return False
+    return any(normalize_ip(item) == peer for item in split_allow_entries(source_ip))
 
 
 def client_ip_from_scope(scope, trusted_proxies: tuple[Network, ...] = ()) -> str:

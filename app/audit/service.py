@@ -70,6 +70,7 @@ class AuditService:
         client_ip: str,
         credential_account: str | None = None,
         database_name: str | None = None,
+        mask_mode: str | None = None,
     ) -> None:
         """Write the pre-execution intent; callers must block execution when this fails."""
         user_name, token_id, token_prefix = self._principal_fields(principal)
@@ -77,6 +78,7 @@ class AuditService:
         row = AuditLog(
             request_id=request_id,
             event_type=event_type,
+            mask_mode=mask_mode,
             user_name=user_name,
             token_id=token_id,
             token_prefix=token_prefix,
@@ -260,6 +262,7 @@ class AuditService:
         duration_ms: int = 0,
         credential_account: str | None = None,
         database_name: str | None = None,
+        mask_mode: str | None = None,
     ) -> None:
         """Denials are recorded as denied; on failure only log and still return the denial to the AI."""
         user_name, token_id, token_prefix = self._principal_fields(principal)
@@ -268,6 +271,7 @@ class AuditService:
         row = AuditLog(
             request_id=request_id,
             event_type=event_type,
+            mask_mode=mask_mode,
             user_name=user_name,
             token_id=token_id,
             token_prefix=token_prefix,
@@ -508,6 +512,7 @@ class AuditService:
         action: str,
         admin_username: str,
         client_ip: str,
+        mask_mode: str | None = None,
     ) -> None:
         """Credential lifecycle events (issue/revoke/expire cleanup); best effort."""
         actor_provider, actor_id, actor_name, actor_trust = self._actor_fields()
@@ -515,6 +520,7 @@ class AuditService:
         row = AuditLog(
             request_id=str(uuid4()),
             event_type="credential_lifecycle",
+            mask_mode=mask_mode,
             user_name=user_name,
             credential_account=account_name,
             actor_provider=actor_provider,
@@ -573,6 +579,7 @@ class AuditService:
                     AuditLog.actor_id.like(pattern, escape="\\"),
                     AuditLog.actor_name.like(pattern, escape="\\"),
                     AuditLog.client_ip.like(pattern, escape="\\"),
+                    AuditLog.deny_reason.like(pattern, escape="\\"),
                 )
             )
 

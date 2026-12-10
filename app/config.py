@@ -120,6 +120,8 @@ class Settings(BaseSettings):
     datasource_health_interval_seconds: int = Field(default=60, ge=0, le=HEALTH_INTERVAL_MAX)
 
     mysql_export_enabled: bool = False
+    # Global kill switch for plaintext export: when false, no credential may bypass masking.
+    allow_unmasked_export: bool = False
     mysql_export_host: str = "0.0.0.0"
     mysql_export_port: int = Field(default=3307, ge=1, le=65535)
     mysql_export_allow_cidrs: str = ""

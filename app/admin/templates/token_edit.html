@@ -39,6 +39,13 @@
           <option value="require" {% if token.actor_policy == 'require' %}selected{% endif %}>{{ t("form.actor_policy.require") }}</option>
         </select>
       </label>
+      <div class="field grow">
+        <span>{{ t("token.unmasked_label") }}<em class="hint">{{ t("token.unmasked_hint") }}</em></span>
+        <label class="check">
+          <input type="checkbox" name="allow_unmasked_export" value="1" {% if token.allow_unmasked_export %}checked{% endif %}>
+          {{ t("token.unmasked_confirm") }}
+        </label>
+      </div>
       <div class="form-actions align-end">
         <button type="submit" class="btn btn-primary">{{ t("common.save") }}</button>
       </div>

@@ -21,6 +21,7 @@ from app.errors import AuditUnavailableError
 from app.errors import DataSourceConnectionError
 from app.errors import GatewayError as BaseGatewayError
 from app.masking import engine as masking
+from app.masking.rules import MASK_MODE_INHERIT, MASK_MODE_OFF, MASK_MODES
 from app.mcp import introspect
 from app.policy import engine as policy
 from app.policy import scope as scope_policy
@@ -80,6 +81,7 @@ class PreparedRead:
     channel: str
     credential_account: str | None = None
     row_cap: int | None = None
+    mask_mode: str = MASK_MODE_INHERIT
 
 
 def elapsed_ms(started: float) -> int:
@@ -239,6 +241,8 @@ async def prepare_read(
     started_at: float | None = None,
     row_cap: int | None = None,
     database: str | None = None,
+    mask_mode: str = MASK_MODE_INHERIT,
+    unmask_allowed: bool = False,
 ) -> PreparedRead:
     """Run the pre-execution orchestration of the read path; on failure the audit is already persisted and the GatewayError maps directly."""
     meta = CHANNEL_META.get(channel)
@@ -247,6 +251,9 @@ async def prepare_read(
     event_type, tool = meta
     request_id = request_id or str(uuid4())
     started = started_at if started_at is not None else time.perf_counter()
+    mask_mode = (mask_mode or MASK_MODE_INHERIT).strip().lower()
+    if mask_mode not in MASK_MODES:
+        mask_mode = MASK_MODE_INHERIT
 
     async def deny(
         code: str,
@@ -266,7 +273,26 @@ async def prepare_read(
             message,
             elapsed_ms(started),
             database_name=database_name,
+            mask_mode=mask_mode,
         )
+
+    if mask_mode == MASK_MODE_OFF:
+        if channel != "mysql_export":
+            message = "非脱敏导出仅适用于 MySQL 导出通道"
+        elif not getattr(services.settings, "allow_unmasked_export", False):
+            message = "非脱敏导出未启用，查询已阻断"
+        elif not unmask_allowed:
+            message = "该导出凭证未获得非脱敏导出能力，查询已阻断"
+        else:
+            message = ""
+        if message:
+            await deny("UNMASKED_EXPORT_DENIED", message)
+            raise GatewayError(
+                "UNMASKED_EXPORT_DENIED",
+                message,
+                request_id=request_id,
+                audited=True,
+            )
 
     if not sql or not sql.strip():
         message = "SQL 不能为空"
@@ -386,6 +412,7 @@ async def prepare_read(
             client_ip,
             credential_account=credential_account,
             database_name=effective_database,
+            mask_mode=mask_mode,
         )
     except AuditUnavailableError as exc:
         raise GatewayError(
@@ -407,6 +434,7 @@ async def prepare_read(
         started_at=started,
         channel=channel,
         credential_account=credential_account,
+        mask_mode=mask_mode,
     )
 
     provider = engine_provider or services.pool.get
@@ -463,11 +491,16 @@ async def prepare_read(
             exec_sql = plan_ast.sql(dialect="mysql")
 
     try:
-        plan = masking.build_plan(
-            plan_ast,
-            datasource.id,
-            effective_database,
-            await services.masking.list_rules(datasource.id),
+        # Plaintext mode bypasses plan construction entirely; authorization and policy above still ran.
+        plan = (
+            masking.EMPTY_PLAN
+            if mask_mode == MASK_MODE_OFF
+            else masking.build_plan(
+                plan_ast,
+                datasource.id,
+                effective_database,
+                await services.masking.list_rules(datasource.id),
+            )
         )
     except Exception as exc:  # noqa: BLE001 - a masking-plan failure must block execution
         code, message = map_exception(exc, request_id)

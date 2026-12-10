@@ -48,6 +48,13 @@
         <span>{{ t("token.expires_at") }}</span>
         <input type="datetime-local" name="expires_at" value="{{ values.expires_at if values else '' }}">
       </label>
+      <div class="field">
+        <span>{{ t("token.unmasked_label") }}<em class="hint">{{ t("token.unmasked_hint") }}</em></span>
+        <label class="check">
+          <input type="checkbox" name="allow_unmasked_export" value="1" {% if values and values.allow_unmasked_export %}checked{% endif %}>
+          {{ t("token.unmasked_confirm") }}
+        </label>
+      </div>
       <div class="form-actions align-end">
         <button type="submit" class="btn btn-primary">{{ t("common.create") }}</button>
       </div>
@@ -78,6 +85,7 @@
           <td class="mono">{{ row.token_prefix }}…</td>
           <td>
             {% if row.token_kind == 'exchange' %}<span class="badge badge-readonly" title="{{ t('form.token_kind.exchange') }}">{{ t("form.token_kind.exchange_short") }}</span>{% else %}<span class="badge badge-disabled" title="{{ t('form.token_kind.access') }}">{{ t("form.token_kind.access_short") }}</span>{% endif %}
+            {% if row.allow_unmasked_export %}<span class="badge badge-error" title="{{ t('token.unmasked_hint') }}">{{ t("token.unmasked_badge") }}</span>{% endif %}
           </td>
           <td>
             {% if info and info.broken %}
