@@ -56,7 +56,9 @@ MAX_MANUAL_RANGE = timedelta(days=31)
 # A run older than this is treated as dead (process restart) so it cannot block the scheduler forever.
 ACTIVE_RUN_SECONDS = 30 * 60
 LLM_TIMEOUT_SECONDS = 120.0
-LLM_MAX_TOKENS = 3_000
+# Thinking models draw reasoning tokens from the same budget, so a small cap can be spent
+# before the report body starts and the completion comes back empty.
+LLM_MAX_TOKENS = 8_192
 
 
 class AiReportError(Exception):

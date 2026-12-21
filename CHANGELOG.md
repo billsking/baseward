@@ -155,6 +155,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Mixing a named projection with `*` (`SELECT phone AS p, * FROM users`) is covered
   as well.
 
+- AI audit reports no longer fail because of a transient model response: the completion budget
+  is raised to 8,192 tokens (thinking models draw reasoning tokens from the same budget and a
+  3,000-token cap left the report body empty), responses whose `content` arrives as text parts
+  are parsed, and transport errors, `408`/`409`/`425`/`429`/`5xx` replies and empty bodies are
+  retried up to three times with backoff (honouring `Retry-After`). A budget that is still
+  exhausted now reports `finish_reason=length` instead of "empty content".
+
 ## [0.0.1] - 2026-11-14
 
 Initial open-source release.

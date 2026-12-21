@@ -2,16 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 CONNECT_TIMEOUT_SECONDS = 10.0
 MAX_RESPONSE_CHARS = 200_000
+# A cron slot is single-shot, so one provider hiccup would lose the whole report; retry
+# transport errors, overload/rate-limit statuses and empty bodies before giving up.
+MAX_ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = 2.0
+MAX_RETRY_DELAY_SECONDS = 30.0
+RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 
 class LLMError(Exception):
     """LLM call failed; the message is safe to persist and display."""
+
+
+class _TransientLLMError(LLMError):
+    """Failure worth another attempt: network blip, provider overload, or an empty body."""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -43,7 +61,10 @@ async def complete_chat(
     timeout_seconds: float,
     max_tokens: int,
 ) -> LLMResult:
-    """POST one chat completion; raise LLMError with a bounded, key-free message on failure."""
+    """POST one chat completion, retrying transient failures.
+
+    Raises LLMError with a bounded, key-free message once every attempt failed.
+    """
     payload = {
         "model": credentials.model,
         "messages": [
@@ -54,34 +75,112 @@ async def complete_chat(
         "max_tokens": max_tokens,
     }
     headers = {"Authorization": f"Bearer {credentials.api_key}"}
+    url = chat_completions_url(credentials.base_url)
     timeout = httpx.Timeout(timeout_seconds, connect=CONNECT_TIMEOUT_SECONDS)
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
-                chat_completions_url(credentials.base_url), json=payload, headers=headers
-            )
-    except httpx.HTTPError as exc:
-        raise LLMError(f"无法连接大模型接口：{exc.__class__.__name__}") from exc
-    if response.status_code < 200 or response.status_code >= 300:
-        detail = response.text[:300].replace("\n", " ")
+
+    failure: _TransientLLMError | None = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(url, json=payload, headers=headers)
+            return _parse_completion(response)
+        except httpx.TimeoutException:
+            failure = _TransientLLMError("大模型接口请求超时")
+        except httpx.HTTPError as exc:
+            failure = _TransientLLMError(f"无法连接大模型接口：{exc.__class__.__name__}")
+        except _TransientLLMError as exc:
+            failure = exc
+        if attempt >= MAX_ATTEMPTS:
+            break
+        delay = (
+            failure.retry_after
+            if failure.retry_after is not None
+            else RETRY_BACKOFF_SECONDS * attempt
+        )
+        logger.warning(
+            "AI 报告调用大模型接口失败（第 %s/%s 次），%.1f 秒后重试：%s",
+            attempt,
+            MAX_ATTEMPTS,
+            delay,
+            failure,
+        )
+        await asyncio.sleep(delay)
+    raise LLMError(f"{failure}（已重试 {MAX_ATTEMPTS} 次）")
+
+
+def _parse_completion(response: httpx.Response) -> LLMResult:
+    detail = response.text[:300].replace("\n", " ")
+    if response.status_code in RETRYABLE_STATUS:
+        raise _TransientLLMError(
+            f"大模型接口返回 HTTP {response.status_code}：{detail}",
+            retry_after=_retry_after_seconds(response),
+        )
+    if not 200 <= response.status_code < 300:
         raise LLMError(f"大模型接口返回 HTTP {response.status_code}：{detail}")
     try:
         data = response.json()
     except ValueError as exc:
         raise LLMError("大模型接口响应不是合法 JSON") from exc
-    choices = data.get("choices") if isinstance(data, dict) else None
-    if not choices:
-        raise LLMError("大模型接口响应缺少 choices")
-    message = choices[0].get("message") if isinstance(choices[0], dict) else None
-    content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, str) or not content.strip():
-        raise LLMError("大模型返回了空内容")
+    if not isinstance(data, dict):
+        raise LLMError("大模型接口响应格式异常")
+    error = data.get("error")
+    if error:
+        raise LLMError(f"大模型接口返回错误：{_error_text(error)}")
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise _TransientLLMError("大模型接口响应缺少 choices")
+    choice = choices[0]
+    message = choice.get("message")
+    message = message if isinstance(message, dict) else {}
+    content = _message_text(message.get("content"))
+    if not content:
+        # Reasoning tokens share max_tokens on thinking models: a small budget is spent
+        # before the body starts, so the run must fail with a hint instead of "empty".
+        if choice.get("finish_reason") == "length":
+            raise LLMError(
+                "大模型输出预算耗尽（finish_reason=length）且未返回正文，"
+                "请缩短回看窗口或自定义提示词后重试"
+            )
+        if _message_text(message.get("reasoning_content")):
+            raise LLMError("大模型只返回了推理过程，未返回报告正文")
+        raise _TransientLLMError("大模型返回了空内容")
     usage = data.get("usage") or {}
     return LLMResult(
-        content=content.strip()[:MAX_RESPONSE_CHARS],
+        content=content[:MAX_RESPONSE_CHARS],
         prompt_tokens=_int_or_none(usage.get("prompt_tokens")),
         completion_tokens=_int_or_none(usage.get("completion_tokens")),
     )
+
+
+def _message_text(value: object) -> str:
+    """Accept a plain string or the content-parts list some gateways return."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        parts = [
+            part.get("text")
+            for part in value
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        ]
+        return "".join(parts).strip()
+    return ""
+
+
+def _error_text(error: object) -> str:
+    if isinstance(error, dict):
+        error = error.get("message") or error.get("type") or error
+    return str(error)[:300].replace("\n", " ")
+
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    raw = response.headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return None
+    return min(max(seconds, 0.0), MAX_RETRY_DELAY_SECONDS)
 
 
 def _int_or_none(value: object) -> int | None:
