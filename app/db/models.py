@@ -38,6 +38,9 @@ class AdminUser(Base):
     totp_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Highest accepted TOTP time step, so a captured code cannot be replayed.
     totp_last_counter: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    mfa_display_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    mfa_display_cipher: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mfa_display_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # JSON array of SHA-256 recovery-code digests; used codes are removed on success.
     mfa_recovery_hashes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
@@ -48,7 +51,14 @@ class AdminLoginEvent(Base):
     """One admin sign-in attempt; the browser fingerprint and IP drive change detection."""
 
     __tablename__ = "admin_login_event"
-    __table_args__ = (Index("idx_admin_login_admin", "admin_id", "created_at"),)
+    __table_args__ = (
+        Index("idx_admin_login_admin", "admin_id", "created_at"),
+        Index("idx_admin_login_trust", "admin_id", "trust_hash"),
+        Index("idx_admin_login_created", "created_at"),
+    )
+
+    trust_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trust_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     id: Mapped[int] = mapped_column(AutoId, primary_key=True, autoincrement=True)
     admin_id: Mapped[int] = mapped_column(

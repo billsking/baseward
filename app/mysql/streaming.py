@@ -24,6 +24,7 @@ from app.masking.rules import STRATEGY_HASH, STRATEGY_MASK
 from app.mysql.errors import format_message
 from app.query.pipeline import (
     PreparedRead,
+    conclude_error,
     conclude_interrupted,
     conclude_success,
 )
@@ -107,12 +108,26 @@ async def stream_rows(
     sent = 0
     reason: str | None = None
     exhausted = False
+    failure: Exception | None = None
     deadline = time.monotonic() + settings.mysql_export_max_seconds
     # Must share the source with the MCP channel (AC16): Services.mask_key is a derived subkey, not the master key.
     mask_key = services.mask_key
     try:
         while reason is None:
-            batch = await cursor.cursor.fetchmany(settings.mysql_export_fetch_batch)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                reason = TIME_LIMIT
+                break
+            try:
+                batch = await asyncio.wait_for(
+                    cursor.cursor.fetchmany(settings.mysql_export_fetch_batch), timeout=remaining
+                )
+            except TimeoutError:
+                reason = TIME_LIMIT
+                break
+            if time.monotonic() >= deadline:
+                reason = TIME_LIMIT
+                break
             if not batch:
                 exhausted = True
                 break
@@ -132,7 +147,13 @@ async def stream_rows(
                         if connection.stream.writer.is_closing():
                             reason = CLIENT_DISCONNECTED
                             break
-                        await connection.stream.drain()
+                        try:
+                            await asyncio.wait_for(
+                                connection.stream.drain(), timeout=max(0, deadline - time.monotonic())
+                            )
+                        except TimeoutError:
+                            reason = TIME_LIMIT
+                            break
     except (ConnectionResetError, BrokenPipeError, OSError):
         reason = CLIENT_DISCONNECTED
     except asyncio.CancelledError:
@@ -141,24 +162,35 @@ async def stream_rows(
     except GeneratorExit:
         reason = reason or CLIENT_DISCONNECTED
         raise
+    except Exception as exc:
+        failure = exc
+        raise
     finally:
-        if reason is not None and not exhausted:
+        if (reason is not None or failure is not None) and not exhausted:
             # Order matters: SSCursor.close() drains remaining rows, so closing first makes the kill impossible.
             await services.export_pool.kill_query(prepared.datasource, cursor.thread_id)
         try:
-            if reason is None:
+            if failure is not None:
+                await conclude_error(services, prepared, failure)
+            elif reason is None:
                 await conclude_success(services, prepared, sent)
             else:
                 await conclude_interrupted(services, prepared, sent, reason)
         finally:
             session.release_quota()
-            await close_cursor(cursor_cm)
+            await close_cursor(
+                cursor_cm,
+                failure or (ExportAborted(reason, sent, prepared.request_id) if reason else None),
+            )
     if reason is not None:
         raise ExportAborted(reason, sent, prepared.request_id)
 
 
-async def close_cursor(cursor_cm: Any) -> None:
+async def close_cursor(cursor_cm: Any, failure: BaseException | None = None) -> None:
     try:
-        await cursor_cm.__aexit__(None, None, None)
+        if failure is None:
+            await cursor_cm.__aexit__(None, None, None)
+        else:
+            await cursor_cm.__aexit__(type(failure), failure, failure.__traceback__)
     except Exception:  # noqa: BLE001 - close failures must not mask the abort reason
         logger.warning("channel=export 关闭导出游标失败", exc_info=True)

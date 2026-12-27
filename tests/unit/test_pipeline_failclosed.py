@@ -533,6 +533,10 @@ class _ExecConnection:
             await asyncio.sleep(self.delay)
         return _ExecResult(rowcount=self.rowcount)
 
+    async def run_sync(self, fn, services, prepared):
+        await self.exec_driver_sql(prepared.exec_sql)
+        raise AssertionError("read should have timed out")
+
     async def invalidate(self) -> None:
         self.invalidated = True
 
@@ -732,3 +736,17 @@ async def test_read_timeout_kills_query_and_discards_connection(monkeypatch) -> 
     assert concluded == ["QUERY_TIMEOUT"]
     assert conn.invalidated is True
     assert "KILL QUERY 42" in conn.sql
+
+
+async def test_unresolved_union_masking_is_a_policy_denial(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    install_db_config(monkeypatch, ["demo"])
+    services, audit, _ = make_database_services()
+    audit.mark_denied_best_effort = AsyncMock()
+    with pytest.raises(query_pipeline.GatewayError) as caught:
+        await _prepare(services, sql="SELECT * FROM users UNION ALL SELECT phone FROM users")
+    assert caught.value.code == "FIELD_SCOPE_CHECK_FAILED"
+    assert caught.value.audited
+    assert "explicit projection columns" in caught.value.message
+    audit.mark_denied_best_effort.assert_awaited_once()

@@ -186,8 +186,14 @@ class ExportPool:
                     thread_id=thread_id,
                     description=cursor.description,
                 )
+            except BaseException:
+                # Interrupted server-side cursors can still have unread packets. Closing
+                # SSCursor would drain them and defeat the deadline; discard the connection.
+                aborted = True
+                raise
             finally:
-                await self._close_cursor(cursor)
+                if not aborted:
+                    await self._close_cursor(cursor)
         finally:
             if aborted:
                 # A cancelled statement leaves unread packets; never return that connection to the pool.

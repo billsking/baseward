@@ -1,11 +1,12 @@
 """Build the AI report digest: audit aggregates plus locally derived risk signals.
 
 SQL text never leaves the gateway: statement types and touched table names are derived
-locally (sqlglot), and only counts, metadata and short denial/error excerpts are sent.
+locally (sqlglot), and only counts, metadata and known reason codes are sent.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import Counter
@@ -22,16 +23,39 @@ from app.i18n import normalize_locale
 
 LARGE_EXPORT_ROWS = 10_000
 BULK_WRITE_ROWS = 1_000
-PARSE_LIMIT = 1_000
+SCAN_BATCH_SIZE = 256
 SAMPLE_LIMIT = 20
 TOP_LIMIT = 10
-TEXT_LIMIT = 200
 SQL_PARSE_LIMIT = 2_000
 
 HIGH_RISK_STATEMENTS = frozenset({"DROP", "TRUNCATE", "ALTER", "CREATE", "RENAME", "GRANT", "REVOKE"})
 WRITE_STATEMENTS = frozenset({"INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE"})
+_REPORT_STATEMENTS = HIGH_RISK_STATEMENTS | WRITE_STATEMENTS | {
+    "SELECT", "UNION", "SHOW", "DESCRIBE", "EXPLAIN", "USE", "SET", "CALL",
+}
 
+# Audit reasons can also contain free-form text. Only publish known gateway codes.
+_REPORT_REASONS = frozenset("""
+    ACTOR_INVALID ACTOR_MISMATCH ACTOR_REQUIRED AUDIT_UNAVAILABLE AUTH_INVALID
+    CLIENT_DISCONNECTED CREDENTIAL_EXPIRED CREDENTIAL_IP_MISMATCH CREDENTIAL_ISSUE_DENIED
+    CREDENTIAL_NOT_FOUND CREDENTIAL_PASSWORD_INVALID CREDENTIAL_REVOKED
+    DATABASE_DENIED DATABASE_NOT_EXPOSED DATASOURCE_AMBIGUOUS DATASOURCE_DENIED
+    DATASOURCE_DISABLED DATASOURCE_MISSING DATASOURCE_NOT_FOUND DB_ERROR DB_UNAVAILABLE
+    DDL_BLOCKED DDL_DENIED EMPTY_SQL EXCHANGE_INVALID EXCHANGE_ONLY EXCHANGE_TOKEN_REQUIRED
+    EXPORT_BUSY EXPORT_CONCURRENCY_LIMIT EXPORT_ROW_LIMIT EXPORT_TIME_LIMIT EXPORT_UNAVAILABLE
+    FIELD_AMBIGUOUS FIELD_DENIED FIELD_SCOPE_CHECK_FAILED FIELDS_REQUIRED INTERNAL_ERROR
+    INTO_OUTFILE INVALID_ARGUMENT INVALID_CREDENTIALS IP_NOT_ALLOWED KILL_DENIED LOCKED_OUT
+    LOCKING_READ MFA_INVALID MULTI_STATEMENT NO_DATABASE_SELECTED NO_WHERE PARENT_TOKEN_DISABLED
+    QUERY_TIMEOUT RATE_LIMITED ROW_LIMIT_EXCEEDED SHORT_CREDENTIAL_EXPIRED
+    SHORT_CREDENTIAL_IP_MISMATCH SHORT_CREDENTIAL_REVOKED SQL_PARSE_ERROR TABLE_DENIED
+    TIME_LIMIT_EXCEEDED TOKEN_DISABLED TOO_MANY_CONCURRENT UNMASKED_EXPORT_DENIED
+    UNSUPPORTED_STATEMENT WRITE_LIMIT_EXCEEDED WRITE_ON_READONLY
+""".split())
 _FIRST_WORD = re.compile(r"^[\s(/*#-]*([A-Za-z]+)")
+
+
+def _report_reason(value: str | None) -> str:
+    return value if value in _REPORT_REASONS else "UNKNOWN"
 
 
 def classify_statement(sql: str) -> tuple[str | None, list[tuple[str | None, str]]]:
@@ -45,6 +69,13 @@ def classify_statement(sql: str) -> tuple[str | None, list[tuple[str | None, str
         statement = None
     if statement is not None:
         kind = statement.key.upper() if statement.key else None
+        if isinstance(statement, exp.TruncateTable):
+            kind = "TRUNCATE"
+        elif isinstance(statement, exp.Command):
+            # MySQL RENAME TABLE and REPLACE are generic commands in SQLGlot.
+            command = str(statement.this).upper()
+            if command in _REPORT_STATEMENTS:
+                kind = command
         tables: list[tuple[str | None, str]] = []
         for table in statement.find_all(exp.Table):
             name = (table.name or "").strip()
@@ -79,7 +110,7 @@ def _sample(
     if row.credential_account:
         item["credential_account"] = row.credential_account
     if statement:
-        item["statement"] = statement
+        item["statement"] = statement if statement in _REPORT_STATEMENTS else "OTHER"
     if row.row_count is not None:
         item["rows"] = row.row_count
     if row.duration_ms is not None:
@@ -89,9 +120,7 @@ def _sample(
     if sensitive_tables:
         item["sensitive_tables"] = sensitive_tables
     if row.deny_reason:
-        item["deny_reason"] = row.deny_reason[:TEXT_LIMIT]
-    if row.error_message:
-        item["error"] = row.error_message[:TEXT_LIMIT].replace("\n", " ")
+        item["deny_reason"] = _report_reason(row.deny_reason)
     return item
 
 
@@ -153,12 +182,103 @@ def _candidate_columns():
         AuditLog.status,
         func.substr(AuditLog.sql_text, 1, SQL_PARSE_LIMIT).label("sql_text"),
         AuditLog.deny_reason,
-        AuditLog.error_message,
         AuditLog.duration_ms,
         AuditLog.row_count,
         AuditLog.client_ip,
         AuditLog.created_at,
     )
+
+
+async def _scan_risks(session, window, masked) -> dict[str, Any]:
+    """Count the full window, keeping only a bounded batch and the newest examples."""
+    dangerous_counts: Counter[str] = Counter()
+    sensitive_table_hits: Counter[str] = Counter()
+    bulk_write_count = 0
+    sensitive_event_count = 0
+    dangerous_samples: list[dict[str, Any]] = []
+    bulk_write_samples: list[dict[str, Any]] = []
+    sensitive_samples: list[dict[str, Any]] = []
+    denied_samples: list[dict[str, Any]] = []
+    denial_counts: Counter[str] = Counter()
+
+    def scan_batch(rows):
+        nonlocal sensitive_event_count, bulk_write_count
+        # Identical queries in a batch only need parsing once. Never cache SQL across batches.
+        parsed = {}
+        for row in rows:
+            if row.sql_text not in parsed:
+                parsed[row.sql_text] = classify_statement(row.sql_text) if row.sql_text else (None, [])
+            statement, tables = parsed[row.sql_text]
+            sensitive = _sensitive_hits(row, tables, masked)
+            if sensitive:
+                sensitive_event_count += 1
+                label_prefix = row.datasource_name or "-"
+                for table in sensitive:
+                    sensitive_table_hits[f"{label_prefix}: {table}"] += 1
+                if len(sensitive_samples) < SAMPLE_LIMIT and (
+                    row.event_type == "mysql_export"
+                    or statement in HIGH_RISK_STATEMENTS
+                    or statement in WRITE_STATEMENTS
+                ):
+                    sensitive_samples.append(_sample(row, statement, sensitive))
+            if row.status == "denied":
+                denial_counts[_report_reason(row.deny_reason)] += 1
+                if len(denied_samples) < SAMPLE_LIMIT:
+                    denied_samples.append(_sample(row, statement))
+            if statement in HIGH_RISK_STATEMENTS:
+                dangerous_counts[statement] += 1
+                if len(dangerous_samples) < SAMPLE_LIMIT:
+                    dangerous_samples.append(_sample(row, statement, sensitive or None))
+            elif statement in WRITE_STATEMENTS and (row.row_count or 0) >= BULK_WRITE_ROWS:
+                bulk_write_count += 1
+                if len(bulk_write_samples) < SAMPLE_LIMIT:
+                    bulk_write_samples.append(_sample(row, statement, sensitive or None))
+
+    query = (
+        select(*_candidate_columns())
+        .where(
+            *window,
+            AuditLog.event_type.in_(("mcp_tool", "mysql_export")) | (AuditLog.status == "denied"),
+        )
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .execution_options(yield_per=SCAN_BATCH_SIZE)
+    )
+    result = await session.stream(query)
+    try:
+        async for batch in result.partitions(SCAN_BATCH_SIZE):
+            # SQLGlot is synchronous. Keep parsing off the gateway event loop.
+            await asyncio.to_thread(scan_batch, batch)
+    finally:
+        await result.close()
+
+    return {
+        "dangerous_statements": {
+            "count": sum(dangerous_counts.values()),
+            "by_type": dict(dangerous_counts),
+            "samples": dangerous_samples,
+        },
+        "bulk_writes": {
+            "threshold": BULK_WRITE_ROWS,
+            "count": bulk_write_count,
+            "samples": bulk_write_samples,
+        },
+        "sensitive_tables": {
+            "masked_table_count": sum(len(tables) for tables in masked.values()),
+            "hit_events": sensitive_event_count,
+            "top_tables": [
+                {"table": table, "hits": hits}
+                for table, hits in sensitive_table_hits.most_common(TOP_LIMIT)
+            ],
+            "samples": sensitive_samples,
+        },
+        "denials": {
+            "by_reason": [
+                {"reason": reason, "count": value}
+                for reason, value in denial_counts.most_common(TOP_LIMIT)
+            ],
+            "samples": denied_samples,
+        },
+    }
 
 
 async def collect_report_data(
@@ -200,13 +320,6 @@ async def collect_report_data(
         hourly_rows = (await session.execute(
             select(hour_expr, count).where(*window).group_by(hour_expr)
         )).all()
-        deny_reason_rows = (await session.execute(
-            select(AuditLog.deny_reason, count)
-            .where(*window, AuditLog.status == "denied")
-            .group_by(AuditLog.deny_reason)
-            .order_by(count.desc())
-            .limit(TOP_LIMIT)
-        )).all()
         export_row = (await session.execute(
             select(
                 count,
@@ -235,16 +348,6 @@ async def collect_report_data(
             .order_by(AuditLog.row_count.desc(), AuditLog.id.desc())
             .limit(SAMPLE_LIMIT)
         )).all()
-        candidates = (await session.execute(
-            select(*_candidate_columns())
-            .where(
-                *window,
-                (AuditLog.event_type.in_(("mcp_tool", "mysql_export")))
-                | (AuditLog.status == "denied"),
-            )
-            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-            .limit(PARSE_LIMIT)
-        )).all()
         auth_failure_count = int(await session.scalar(
             select(count).select_from(AuditLog).where(
                 *window, AuditLog.event_type == "auth_failure"
@@ -268,6 +371,7 @@ async def collect_report_data(
             )
         ) or 0)
         masked = await _masked_tables(session)
+        risks = await _scan_risks(session, window, masked)
 
     hourly = {hour: 0 for hour in range(24)}
     for utc_hour, value in hourly_rows:
@@ -280,43 +384,6 @@ async def collect_report_data(
     top_users = _top_list(user_rows, "user")
     for item in top_users:
         item["denied"] = denied_by_user.get(item["user"], 0)
-
-    dangerous_counts: Counter[str] = Counter()
-    sensitive_table_hits: Counter[str] = Counter()
-    bulk_write_count = 0
-    sensitive_event_count = 0
-    dangerous_samples: list[dict[str, Any]] = []
-    bulk_write_samples: list[dict[str, Any]] = []
-    sensitive_samples: list[dict[str, Any]] = []
-    denied_samples: list[dict[str, Any]] = []
-
-    for row in candidates:
-        statement: str | None = None
-        tables: list[tuple[str | None, str]] = []
-        if row.sql_text:
-            statement, tables = classify_statement(row.sql_text)
-        sensitive = _sensitive_hits(row, tables, masked)
-        if sensitive:
-            sensitive_event_count += 1
-            label_prefix = row.datasource_name or "-"
-            for table in sensitive:
-                sensitive_table_hits[f"{label_prefix}: {table}"] += 1
-            if len(sensitive_samples) < SAMPLE_LIMIT and (
-                row.event_type == "mysql_export"
-                or statement in HIGH_RISK_STATEMENTS
-                or statement in WRITE_STATEMENTS
-            ):
-                sensitive_samples.append(_sample(row, statement, sensitive))
-        if row.status == "denied" and len(denied_samples) < SAMPLE_LIMIT:
-            denied_samples.append(_sample(row, statement))
-        if statement in HIGH_RISK_STATEMENTS:
-            dangerous_counts[statement] += 1
-            if len(dangerous_samples) < SAMPLE_LIMIT:
-                dangerous_samples.append(_sample(row, statement, sensitive or None))
-        elif statement in WRITE_STATEMENTS and (row.row_count or 0) >= BULK_WRITE_ROWS:
-            bulk_write_count += 1
-            if len(bulk_write_samples) < SAMPLE_LIMIT:
-                bulk_write_samples.append(_sample(row, statement, sensitive or None))
 
     large_export_samples: list[dict[str, Any]] = []
     for row in large_export_rows:
@@ -352,32 +419,7 @@ async def collect_report_data(
                 "large_export_count": large_export_count,
                 "samples": large_export_samples,
             },
-            "dangerous_statements": {
-                "count": sum(dangerous_counts.values()),
-                "by_type": dict(dangerous_counts),
-                "samples": dangerous_samples,
-            },
-            "bulk_writes": {
-                "threshold": BULK_WRITE_ROWS,
-                "count": bulk_write_count,
-                "samples": bulk_write_samples,
-            },
-            "sensitive_tables": {
-                "masked_table_count": sum(len(tables) for tables in masked.values()),
-                "hit_events": sensitive_event_count,
-                "top_tables": [
-                    {"table": table, "hits": hits}
-                    for table, hits in sensitive_table_hits.most_common(TOP_LIMIT)
-                ],
-                "samples": sensitive_samples,
-            },
-            "denials": {
-                "by_reason": [
-                    {"reason": (reason or "未知")[:TEXT_LIMIT], "count": int(value)}
-                    for reason, value in deny_reason_rows
-                ],
-                "samples": denied_samples,
-            },
+            **risks,
             "auth_failures": {
                 "count": auth_failure_count,
                 "by_ip": _top_list(auth_ip_rows, "client_ip"),

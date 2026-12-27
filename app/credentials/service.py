@@ -14,11 +14,12 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import case, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import utcnow
+from app.db.pagination import page_rows
 from app.config import Settings
 from app.db.models import ApiToken, DataSource, ExportCredential
 from app.errors import GatewayError, NotFound, ValidationError
@@ -36,7 +37,7 @@ from app.security.crypto import (
     native_auth_string,
 )
 from app.security.principal import Principal
-from app.tokens.service import TokenService
+from app.tokens.service import TokenService, lock_token
 from app.datasources import databases
 from app.datasources.service import DataSourceService
 
@@ -208,12 +209,17 @@ def resolve_source_ips(client_ip: str, source_ip: str | None = None) -> str:
     return joined
 
 
-def credential_status(row: ExportCredential, now: datetime) -> str:
-    if row.revoked_at is not None:
-        return STATUS_REVOKED
-    if row.expires_at <= now:
-        return STATUS_EXPIRED
-    return STATUS_ACTIVE
+def credential_status_expr(model, now: datetime):
+    """Use the same precedence for displayed status, filtering and page counts."""
+    conditions = [
+        (model.revoked_at.is_not(None), STATUS_REVOKED),
+        (model.expires_at <= now, STATUS_EXPIRED),
+        (ApiToken.enabled == 0, "token_disabled"),
+        (ApiToken.expires_at <= now, "token_expired"),
+    ]
+    if model is ExportCredential:
+        conditions.append((DataSource.enabled == 0, "datasource_disabled"))
+    return case(*conditions, else_=STATUS_ACTIVE)
 
 
 def _credential_lifetime_days(row: ExportCredential) -> int:
@@ -380,25 +386,44 @@ class CredentialService:
             raise
 
         issued_by = f"{AUTO_ISSUER_PREFIX}{principal.token_prefix}"
-        await self._supersede_auto_credentials(
-            token.id, datasource.id, trigger_request_id, client_ip
-        )
-        expires_at = utcnow() + timedelta(
-            minutes=self._settings.short_credential_ttl_minutes
-        )
-        account_name, password = await self._create_credential(
-            token=token,
-            datasource=datasource,
-            database=database,
-            kind=CREDENTIAL_KIND_SHORT,
-            mask_mode=mask_mode,
-            issued_by=issued_by,
-            expires_at=expires_at,
-            source_ip=bound_ip,
-        )
+        # Serialize across processes, not just tasks, and commit quota revocations and
+        # creation atomically. An insertion failure must not revoke existing credentials.
+        try:
+            async with self._session_factory() as session:
+                token = self._validate_token_for_issue(await lock_token(session, token_id))
+                mask_mode = _resolve_mask_mode(unmask, self._settings, token)
+                superseded = await self._supersede_auto_credentials(session, token.id, datasource.id)
+                expires_at = utcnow() + timedelta(
+                    minutes=self._settings.short_credential_ttl_minutes
+                )
+                account_name, password = await self._create_credential(
+                    token=token,
+                    datasource=datasource,
+                    database=database,
+                    kind=CREDENTIAL_KIND_SHORT,
+                    mask_mode=mask_mode,
+                    issued_by=issued_by,
+                    expires_at=expires_at,
+                    source_ip=bound_ip,
+                    transaction=session,
+                )
+                user_name = token.user_name
+                await session.commit()
+        except ValidationError as exc:
+            await self._record_issue_denied(str(exc), datasource, client_ip, tool=action)
+            raise
+        for superseded_name in superseded:
+            await self._audit.record_credential_event(
+                account_name=superseded_name,
+                user_name=user_name,
+                datasource=datasource,
+                action="revoke",
+                admin_username=f"auto_superseded req={trigger_request_id}",
+                client_ip=client_ip,
+            )
         await self._audit.record_credential_event(
             account_name=account_name,
-            user_name=token.user_name,
+            user_name=user_name,
             datasource=datasource,
             action=action,
             # audit_log.request_id is unique, so it cannot be shared with the triggering MCP request; record the link here instead.
@@ -551,42 +576,50 @@ class CredentialService:
         except Exception:  # noqa: BLE001 - the usage timestamp does not affect authentication
             logger.warning("更新凭证最后使用时间失败 credential_id=%s", credential_id)
 
+    @staticmethod
+    def _views(search="", status=""):
+        effective = credential_status_expr(ExportCredential, utcnow())
+        query = (
+            select(ExportCredential, ApiToken.user_name, DataSource.name, effective)
+            .join(ApiToken, ApiToken.id == ExportCredential.token_id)
+            .join(DataSource, DataSource.id == ExportCredential.datasource_id)
+            .order_by(ExportCredential.created_at.desc(), ExportCredential.id.desc())
+        )
+
+        if search:
+            fields = (ExportCredential.account_name, ApiToken.user_name, DataSource.name,
+                      ExportCredential.default_database)
+            query = query.where(or_(*(col.icontains(search, autoescape=True) for col in fields)))
+        return query.where(effective == status) if status else query
+
     async def list_all(self) -> list[ExportCredentialView]:
+        return (await self.list_page(1, None))[0]
+
+    async def list_page(self, page, page_size, *, search='', status=''):
+        query = self._views(search, status)
         async with self._session_factory() as session:
-            rows = (
-                await session.execute(
-                    select(ExportCredential, ApiToken.user_name, DataSource.name)
-                    .join(ApiToken, ApiToken.id == ExportCredential.token_id)
-                    .join(DataSource, DataSource.id == ExportCredential.datasource_id)
-                    .order_by(ExportCredential.created_at.desc(), ExportCredential.id.desc())
-                )
-            ).all()
-        now = utcnow()
-        return [
-            self._to_view(row, user_name, datasource_name, now)
-            for row, user_name, datasource_name in rows
-        ]
+            if page_size is None:
+                rows = (await session.execute(query)).all()
+                total = len(rows)
+            else:
+                rows, total, page = await page_rows(session, query, page, page_size)
+        return [self._to_view(*row) for row in rows], total, page
 
     async def get_view(self, credential_id: int) -> ExportCredentialView:
         async with self._session_factory() as session:
-            row = (
-                await session.execute(
-                    select(ExportCredential, ApiToken.user_name, DataSource.name)
-                    .join(ApiToken, ApiToken.id == ExportCredential.token_id)
-                    .join(DataSource, DataSource.id == ExportCredential.datasource_id)
-                    .where(ExportCredential.id == credential_id)
-                )
-            ).first()
+            row = (await session.execute(
+                self._views().where(ExportCredential.id == credential_id)
+            )).first()
         if row is None:
             raise NotFound("凭证不存在")
-        return self._to_view(*row, utcnow())
+        return self._to_view(*row)
 
     @staticmethod
     def _to_view(
         row: ExportCredential,
         user_name: str,
         datasource_name: str,
-        now: datetime,
+        status: str,
     ) -> ExportCredentialView:
         return ExportCredentialView(
             id=row.id,
@@ -605,7 +638,7 @@ class CredentialService:
             expires_at=row.expires_at,
             revoked_at=row.revoked_at,
             last_used_at=row.last_used_at,
-            status=credential_status(row, now),
+            status=status,
         )
 
     async def cleanup_expired(self, now_utc: datetime | None = None) -> int:
@@ -660,6 +693,7 @@ class CredentialService:
         lifetime_days: int | None = None,
         mask_mode: str = MASK_MODE_INHERIT,
         custom_account: str | None = None,
+        transaction: AsyncSession | None = None,
     ) -> tuple[str, str]:
         """Generate or accept the account name, generate the password, persist, and return both."""
         attempts = ACCOUNT_RETRY_LIMIT if custom_account is None else 1
@@ -680,68 +714,48 @@ class CredentialService:
                 expires_at=expires_at,
                 created_at=utcnow(),
             )
-            async with self._session_factory() as session:
-                session.add(row)
-                try:
-                    await session.commit()
-                except IntegrityError:
-                    await session.rollback()
-                    if custom_account is not None:
-                        raise ValidationError(
-                            t("error.credential.username_taken", name=custom_account)
-                        ) from None
-                    continue
+            try:
+                if transaction is not None:
+                    async with transaction.begin_nested():
+                        transaction.add(row)
+                        await transaction.flush()
+                else:
+                    async with self._session_factory() as session:
+                        session.add(row)
+                        await session.commit()
+            except IntegrityError:
+                if custom_account is not None:
+                    raise ValidationError(
+                        t("error.credential.username_taken", name=custom_account)
+                    ) from None
+                continue
             return account_name, password
         raise ValidationError("凭证账号生成冲突，请重试")
 
     async def _supersede_auto_credentials(
-        self,
-        token_id: int,
-        datasource_id: int,
-        trigger_request_id: str,
-        client_ip: str,
-    ) -> None:
-        """Revoke the oldest auto credentials when the active cap is hit; manual credentials are never touched."""
+        self, session: AsyncSession, token_id: int, datasource_id: int,
+    ) -> list[str]:
+        """Revoke oldest auto credentials inside the caller's locked issuance transaction."""
         now = utcnow()
-        async with self._session_factory() as session:
-            rows = (
-                (
-                    await session.execute(
-                        select(ExportCredential)
-                        .where(
-                            ExportCredential.token_id == token_id,
-                            ExportCredential.datasource_id == datasource_id,
-                            ExportCredential.revoked_at.is_(None),
-                            ExportCredential.expires_at > now,
-                            ExportCredential.issued_by.like(
-                                AUTO_ISSUER_LIKE, escape="\\"
-                            ),
-                        )
-                        .order_by(ExportCredential.created_at, ExportCredential.id)
-                    )
+        rows = (
+            await session.scalars(
+                select(ExportCredential)
+                .where(
+                    ExportCredential.token_id == token_id,
+                    ExportCredential.datasource_id == datasource_id,
+                    ExportCredential.revoked_at.is_(None),
+                    ExportCredential.expires_at > now,
+                    ExportCredential.issued_by.like(AUTO_ISSUER_LIKE, escape="\\"),
                 )
-                .scalars()
-                .all()
+                .order_by(ExportCredential.created_at, ExportCredential.id)
+                .with_for_update()
             )
-            excess = len(rows) - self._settings.mcp_export_max_active + 1
-            if excess <= 0:
-                return
-            superseded = rows[:excess]
-            for row in superseded:
-                row.revoked_at = now
-            await session.commit()
-            account_names = [row.account_name for row in superseded]
-        user_name = await self._token_user_name(token_id)
-        datasource = await self._datasource_or_none(datasource_id)
-        for account_name in account_names:
-            await self._audit.record_credential_event(
-                account_name=account_name,
-                user_name=user_name,
-                datasource=datasource,
-                action="revoke",
-                admin_username=f"auto_superseded req={trigger_request_id}",
-                client_ip=client_ip,
-            )
+        ).all()
+        excess = max(0, len(rows) - self._settings.mcp_export_max_active + 1)
+        superseded = rows[:excess]
+        for row in superseded:
+            row.revoked_at = now
+        return [row.account_name for row in superseded]
 
     async def _record_issue_denied(
         self,
@@ -783,7 +797,10 @@ class CredentialService:
             raise ValidationError("目标库不存在或未授权")
 
     async def _token_for_issue(self, token_id: int) -> ApiToken:
-        token = await self._token_or_none(token_id)
+        return self._validate_token_for_issue(await self._token_or_none(token_id))
+
+    @staticmethod
+    def _validate_token_for_issue(token: ApiToken | None) -> ApiToken:
         if (
             token is None
             or not token.enabled

@@ -6,11 +6,10 @@ Requires .env.test to point at a dedicated test MySQL; the export channel is sta
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 
 import pymysql
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from app.tokens.scope import TokenScope
 from tests.integration.conftest import (
@@ -69,37 +68,22 @@ def install_handoff_settings(env, settings) -> None:
     env.services.credentials._settings = settings
 
 
-class RecordingConnection:
-    def __init__(self, conn, sqls: list[str]) -> None:
-        self._conn = conn
-        self._sqls = sqls
+@pytest.fixture
+async def streamed_sql(env):
+    """Observe streaming statements without replacing the real driver connection."""
+    datasource = await env.services.datasources.get_by_name(env.ds_name)
+    engine = await env.services.pool.get(datasource)
+    statements = []
 
-    async def exec_driver_sql(self, sql, *args, **kwargs):
-        self._sqls.append(sql)
-        return await self._conn.exec_driver_sql(sql, *args, **kwargs)
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if context.execution_options.get("stream_results"):
+            statements.append(statement)
 
-
-class RecordingEngine:
-    def __init__(self, engine, sqls: list[str]) -> None:
-        self._engine = engine
-        self._sqls = sqls
-
-    @asynccontextmanager
-    async def connect(self):
-        async with self._engine.connect() as conn:
-            yield RecordingConnection(conn, self._sqls)
-
-
-def record_sql(monkeypatch, env) -> list[str]:
-    """Record the SQL actually executed by the business database to prove the row cap is pushed upstream."""
-    sqls: list[str] = []
-    real_get = env.services.pool.get
-
-    async def fake_get(datasource):
-        return RecordingEngine(await real_get(datasource), sqls)
-
-    monkeypatch.setattr(env.services.pool, "get", fake_get)
-    return sqls
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        yield statements
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", record)
 
 
 def fetch_all(connection, sql: str):
@@ -126,9 +110,8 @@ async def count_audit(env, sql: str, params: dict) -> int:
     return int(await management_scalar(env, sql, params))
 
 
-async def test_row_cap_hands_off_usable_credential(env, monkeypatch) -> None:
+async def test_row_cap_hands_off_usable_credential(env, streamed_sql) -> None:
     total = await seed_users(env)
-    sqls = record_sql(monkeypatch, env)
     async with export_server(env) as (port, _):
         install_handoff_settings(
             env,
@@ -158,7 +141,7 @@ async def test_row_cap_hands_off_usable_credential(env, monkeypatch) -> None:
         assert export["password"] not in export["sample_code"]
 
         # The row cap happens at the SQL layer: upstream fetches only cap+1 rows, never fetchall
-        assert any("LIMIT 101" in sql for sql in sqls)
+        assert any("LIMIT 101" in sql for sql in streamed_sql)
 
         # Fetch everything with the handoff credential and compare masked values cell by cell
         connection = await asyncio.to_thread(

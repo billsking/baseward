@@ -54,11 +54,12 @@
           <td class="right">
             <form method="post" action="/admin/datasources/{{ datasource.id }}/databases/{{ row.name|urlencode }}/policy" class="inline-form">
               <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <input type="hidden" name="read_only" value="{{ '0' if row.stored_read_only else '1' }}">
               {% if row.stored_read_only %}
               <label class="checkbox"><input type="checkbox" name="confirm" value="1"> {{ t("policy.confirm_writable") }}</label>
-              <button type="submit" name="read_only" value="0" class="btn btn-small">{{ t("policy.make_writable") }}</button>
+              <button type="submit" class="btn btn-small">{{ t("policy.make_writable") }}</button>
               {% else %}
-              <button type="submit" name="read_only" value="1" class="btn btn-small btn-secondary">{{ t("policy.make_readonly") }}</button>
+              <button type="submit" class="btn btn-small btn-secondary">{{ t("policy.make_readonly") }}</button>
               {% endif %}
             </form>
           </td>

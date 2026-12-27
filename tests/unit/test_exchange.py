@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import timedelta
 
@@ -64,7 +65,13 @@ def settings(monkeypatch, tmp_path) -> Settings:
 
 
 @pytest.fixture
-async def env(settings):
+async def env(settings, monkeypatch):
+    # Lifecycle tests deliberately expire rows and invoke cleanup themselves.
+    # Startup catch-up must not delete a synthetic expired row mid-assertion.
+    async def idle_cleanup(_services, stop_event):
+        await stop_event.wait()
+
+    monkeypatch.setattr("app.main.cleanup_loop", idle_cleanup)
     app = create_app(settings)
     async with LifespanManager(app):
         transport = httpx.ASGITransport(app=app)
@@ -421,3 +428,18 @@ async def test_sqlite_upgrade_adds_kind_and_short_credential(tmp_path) -> None:
     assert "expires_at" in columns
     assert "last_used_at" in columns
     assert "short_credential" in tables
+
+async def test_parallel_exchange_serializes_first_issue_and_replacement(env):
+    services, client = env
+    token, parent = await _exchange_token(services)
+    for _ in range(2):
+        responses = await asyncio.gather(*(_do_exchange(client, token) for _ in range(4)))
+        assert all(item.status_code == 200 for item in responses)
+        views = await services.short_credentials.list_all()
+        assert sum(item.status == "active" for item in views) == 1
+    rows, total, page = await services.short_credentials.list_page(99, 3)
+    assert (len(rows), total, page) == (2, 8, 3)
+    await services.tokens.disable(parent.id)
+    views = await services.short_credentials.list_all()
+    assert sum(item.status == "token_disabled" for item in views) == 1
+    assert sum(item.status == "revoked" for item in views) == 7

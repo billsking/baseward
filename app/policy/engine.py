@@ -90,10 +90,9 @@ def _reparse_replace(stmt: exp.Expression) -> tuple[exp.Expression | None, str |
 def _write_target_databases(stmt: exp.Expression, default_database: str) -> list[str]:
     """Collect write-target databases in AST order, deduplicated, preserving order.
 
-    Insert counts only the written table; for Update/Delete the targets live under the `this`
-    subtree (multi-table update/delete ASTs cannot reliably separate "written" from "joined",
-    so collect the whole `this` subtree: prefer false rejects over false allows). USING and
-    subquery sources are not inside `this`, are treated as reads, and do not enter the set.
+    Insert counts only the written table; UPDATE and ordinary DELETE conservatively
+    include every joined target. DELETE USING resolves named targets against the
+    actual table sources, leaving read-only sources that are only joined out of the set.
     """
     ordered: list[str] = []
     seen: set[str] = set()
@@ -111,6 +110,25 @@ def _write_target_databases(stmt: exp.Expression, default_database: str) -> list
                 target = target.this
             if isinstance(target, exp.Table):
                 add(target)
+        elif isinstance(node, exp.Delete) and node.args.get("using"):
+            using = node.args["using"]
+            sources = [
+                table
+                for root in (using if isinstance(using, list) else [using])
+                for table in root.find_all(exp.Table)
+                if isinstance(table.this, exp.Identifier)
+                and table.find_ancestor(exp.Select) is None
+            ]
+            targets = list(node.this.find_all(exp.Table))
+            for target in targets:
+                matches = [
+                    table for table in sources
+                    if table.alias_or_name.lower() == target.name.lower()
+                    and (not target.db or target.db == (table.db or default_database))
+                ]
+                if len(matches) != 1:
+                    raise ValueError("DELETE target cannot be resolved uniquely")
+                add(matches[0])
         elif isinstance(node, (exp.Update, exp.Delete)):
             if isinstance(node.this, exp.Table):
                 for table in node.this.find_all(exp.Table):
@@ -193,7 +211,11 @@ def evaluate(
             ast=stmt,
         )
 
-    for database in _write_target_databases(stmt, default_database):
+    try:
+        write_databases = _write_target_databases(stmt, default_database)
+    except ValueError:
+        return _deny(UNSUPPORTED_STATEMENT, "DELETE target cannot be resolved uniquely", statement_type)
+    for database in write_databases:
         if read_only_for(database):
             return _deny(
                 WRITE_ON_READONLY,

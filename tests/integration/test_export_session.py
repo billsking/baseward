@@ -328,3 +328,26 @@ async def test_target_database_removed_blocks_next_statement(env):
         event_type="mysql_export",
         database_name=env.biz_db,
     )
+
+
+async def test_review_rebinding_ip_blocks_existing_export_connection(env):
+    ds = await env.services.datasources.get_by_name(env.ds_name)
+    token = (await env.services.tokens.list_all())[0]
+    account, password = await env.services.credentials.issue(
+        token_id=token.id, datasource_id=ds.id, database=env.biz_db,
+        kind="long", username="review_export", ttl_days=1,
+        admin_username="admin", client_ip="127.0.0.1",
+    )
+    async with export_server(env) as (port, _):
+        connection = await asyncio.to_thread(connect_export, port, account, password)
+        try:
+            await asyncio.to_thread(_execute, connection, "SELECT 1")
+            credential = next(row for row in await env.services.credentials.list_all()
+                              if row.account_name == account)
+            await env.services.credentials.update_source_ip(
+                credential.id, "192.0.2.1", "admin", "127.0.0.1",
+            )
+            with pytest.raises(pymysql.err.OperationalError, match="CREDENTIAL_IP_MISMATCH"):
+                await asyncio.to_thread(_execute, connection, "SELECT 1")
+        finally:
+            await asyncio.to_thread(connection.close)

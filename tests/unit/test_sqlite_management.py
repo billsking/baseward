@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -80,6 +81,48 @@ async def test_app_boots_without_external_database(sqlite_settings) -> None:
     # The default path lives under a directory that does not exist before the first start.
     assert (settings.management_url.database or "").endswith("/nested/gateway.db")
     assert Path(db_path).exists()
+
+
+async def test_database_policy_form_survives_disabled_submit_button(sqlite_settings) -> None:
+    app = create_app(sqlite_settings[0])
+    async with LifespanManager(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        services = app.state.services
+        now = utcnow()
+        async with services.session_factory() as db:
+            ds = DataSource(name="test", host="localhost", username="u", password_cipher="x",
+                            default_database="demo", is_read_only=0, enabled=0,
+                            created_at=now, updated_at=now)
+            db.add(ds)
+            await db.flush()
+            db.add(DataSourceDatabase(datasource_id=ds.id, name="demo", is_read_only=1,
+                                      created_at=now, updated_at=now))
+            await db.commit()
+
+        await client.post("/admin/login", data={"username": "admin", "password": "admin-test-123"})
+        master = f"/admin/datasources/{ds.id}/policy"
+        target = f"/admin/datasources/{ds.id}/databases/demo/policy"
+        for mode in ("0", "1"):
+            page = await client.get(master)
+            form = page.text.split(f'action="{target}"', 1)[1].split("</form>", 1)[0]
+            # app.js disables the submitter before serialization. Submit only hidden controls.
+            data = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+            assert data["read_only"] == mode
+            if mode == "0":
+                assert (await client.post(target, data=data)).status_code == 400
+                data["confirm"] = "1"
+                for url, field in ((target, "read_only"), (master, "is_read_only")):
+                    for value in (None, "bad", ["0", "1"]):
+                        invalid = {"_csrf": data["_csrf"], "confirm": "1"}
+                        if value is not None:
+                            invalid[field] = value
+                        assert (await client.post(url, data=invalid)).status_code == 400
+                assert (await services.datasources.get(ds.id)).is_read_only == 0
+                assert (await services.datasources.stored_database_read_only(ds.id))["demo"]
+            assert (await client.post(target, data=data)).status_code == 302
+            stored = await services.datasources.stored_database_read_only(ds.id)
+            assert stored["demo"] == (mode == "1")
 
 
 async def test_schema_pragmas_and_foreign_key_cascades(sqlite_settings) -> None:
@@ -254,5 +297,24 @@ async def test_audit_cleanup_catchup_state_roundtrip(sqlite_settings) -> None:
 
         await audit.mark_cleanup_done(utcnow() - timedelta(hours=21))
         assert await audit.cleanup_due() is True
+    finally:
+        await engine.dispose()
+
+
+async def test_mfa_upgrade_adds_nullable_fields_and_trust_index(sqlite_settings):
+    engine = create_management_engine(sqlite_settings[0])
+    try:
+        await ensure_schema(engine)
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("DROP INDEX idx_admin_login_trust")
+            await conn.exec_driver_sql("ALTER TABLE admin_login_event DROP COLUMN trust_hash")
+            await conn.exec_driver_sql("ALTER TABLE admin_user DROP COLUMN mfa_display_hash")
+        await ensure_schema(engine)
+        await ensure_schema(engine)
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql("SELECT mfa_display_hash FROM admin_user")
+            await conn.exec_driver_sql("SELECT trust_hash FROM admin_login_event")
+            rows = await conn.exec_driver_sql("PRAGMA index_list(admin_login_event)")
+            assert "idx_admin_login_trust" in {row[1] for row in rows}
     finally:
         await engine.dispose()

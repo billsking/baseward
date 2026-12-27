@@ -4,23 +4,41 @@
   var token = document.getElementById("credential-token");
   var datasource = document.getElementById("credential-datasource");
 
-  function reload() {
-    var params = new URLSearchParams();
-    if (token && token.value) {
-      params.set("token_id", token.value);
+  var database = document.getElementById("credential-database");
+  var status = document.getElementById("credential-options-status");
+  var empty = status.textContent;
+  var submit = token.form.querySelector('button[type="submit"]');
+  var revision = 0;
+
+  async function reload() {
+    var current = ++revision;
+    var params = new URLSearchParams({token_id: token.value, datasource_id: datasource.value});
+    submit.disabled = database.disabled = true;
+    status.hidden = false;
+    status.textContent = window.tr("db_loading");
+    try {
+      var response = await fetch("/admin/credentials/options?" + params.toString());
+      if (!response.ok) throw new Error();
+      var options = await response.json();
+      if (current !== revision) return;
+      datasource.replaceChildren(...options.datasources.map(function (ds) {
+        return new Option(ds.name, ds.id, false, ds.id === options.datasource_id);
+      }));
+      database.replaceChildren(...options.databases.map(function (name) {
+        return new Option(name, name, false, name === options.database);
+      }));
+      status.textContent = empty;
+      status.hidden = Boolean(database.value);
+      submit.disabled = database.disabled = !database.value;
+    } catch (error) {
+      if (current !== revision) return;
+      database.replaceChildren();
+      status.textContent = window.tr("db_load_failed_short");
     }
-    if (datasource && datasource.value) {
-      params.set("datasource_id", datasource.value);
-    }
-    window.location.assign("/admin/credentials/new?" + params.toString());
   }
 
-  if (token) {
-    token.addEventListener("change", reload);
-  }
-  if (datasource) {
-    datasource.addEventListener("change", reload);
-  }
+  token.addEventListener("change", reload);
+  datasource.addEventListener("change", reload);
 
   var kind = document.getElementById("credential-kind");
 

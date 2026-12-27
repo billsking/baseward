@@ -10,12 +10,14 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import utcnow
+from app.db.pagination import page_rows
+from app.tokens.service import lock_token
 from app.config import Settings
-from app.credentials.service import STATUS_ACTIVE, STATUS_EXPIRED, STATUS_REVOKED
+from app.credentials.service import credential_status_expr
 from app.db.models import ApiToken, ShortCredential
 from app.errors import NotFound, ValidationError
 from app.i18n import t
@@ -62,14 +64,6 @@ class ShortCredentialView:
     status: str
 
 
-def short_credential_status(row: ShortCredential, now: datetime) -> str:
-    if row.revoked_at is not None:
-        return STATUS_REVOKED
-    if row.expires_at <= now:
-        return STATUS_EXPIRED
-    return STATUS_ACTIVE
-
-
 class ShortCredentialService:
     def __init__(
         self,
@@ -93,11 +87,15 @@ class ShortCredentialService:
         minutes = self._resolve_ttl(ttl_minutes)
         if not (client_ip or "").strip():
             raise ValidationError(t("error.exchange.source_ip_required"))
-        now = utcnow()
-        expires_at = now + timedelta(minutes=minutes)
         plaintext = generate_short_credential()
         scope_json = parent.scope.to_json() if parent.scope.restricted else None
         async with self._session_factory() as session:
+            token = await lock_token(session, parent.token_id)
+            now = utcnow()
+            if (token is None or token.token_kind != "exchange" or not token.enabled
+                    or (token.expires_at is not None and token.expires_at <= now)):
+                raise ValidationError(t("error.exchange.invalid_parent"))
+            expires_at = now + timedelta(minutes=minutes)
             superseded = (
                 await session.scalars(
                     select(ShortCredential).where(
@@ -229,15 +227,27 @@ class ShortCredentialService:
         )
 
     async def list_all(self) -> list[ShortCredentialView]:
-        now = utcnow()
+        return (await self.list_page(1, None))[0]
+
+    async def list_page(self, page, page_size, *, search='', status=''):
+        effective = credential_status_expr(ShortCredential, utcnow())
+        query = (
+            select(ShortCredential, ApiToken.user_name, effective)
+            .join(ApiToken, ApiToken.id == ShortCredential.parent_token_id)
+            .order_by(ShortCredential.created_at.desc(), ShortCredential.id.desc())
+        )
+        if search:
+            fields = (ShortCredential.credential_prefix, ApiToken.user_name,
+                      ShortCredential.actor_id, ShortCredential.actor_name)
+            query = query.where(or_(*(col.icontains(search, autoescape=True) for col in fields)))
+        if status:
+            query = query.where(effective == status)
         async with self._session_factory() as session:
-            rows = (
-                await session.execute(
-                    select(ShortCredential, ApiToken.user_name)
-                    .join(ApiToken, ApiToken.id == ShortCredential.parent_token_id)
-                    .order_by(ShortCredential.created_at.desc(), ShortCredential.id.desc())
-                )
-            ).all()
+            if page_size is None:
+                rows = (await session.execute(query)).all()
+                total = len(rows)
+            else:
+                rows, total, page = await page_rows(session, query, page, page_size)
         return [
             ShortCredentialView(
                 id=row.id,
@@ -251,10 +261,10 @@ class ShortCredentialService:
                 expires_at=row.expires_at,
                 revoked_at=row.revoked_at,
                 last_used_at=row.last_used_at,
-                status=short_credential_status(row, now),
+                status=row_status,
             )
-            for row, user_name in rows
-        ]
+            for row, user_name, row_status in rows
+        ], total, page
 
     async def cleanup_expired(self, now_utc: datetime | None = None) -> int:
         cutoff = now_utc or utcnow()

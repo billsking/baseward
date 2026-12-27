@@ -2,20 +2,35 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
+from datetime import timedelta
 
 import httpx
 import pytest
 from asgi_lifespan import LifespanManager
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import Response
 
 from app.clock import utcnow
 from app.config import Settings
 from app.db.models import AdminLoginEvent, AdminUser, AuditLog
 from app.main import create_app
-from app.security.admin_mfa import verify_second_factor
+from app.errors import ValidationError
+from app.security.admin_auth import COOKIE_NAME, change_password, create_session, serialize_session
+from app.security.admin_mfa import (
+    MFA_CODES_COOKIE,
+    trusted_devices,
+    confirm_binding,
+    disable_mfa,
+    mfa_state,
+    regenerate_recovery_codes,
+    start_binding,
+    verify_second_factor,
+)
 from app.security.crypto import encrypt_secret
 from app.security.fingerprint import browser_fingerprint
 from app.security.totp import (
@@ -221,6 +236,79 @@ async def test_recovery_code_works_once(tmp_path) -> None:
         assert await verify_second_factor(services, admin.id, recovery[0]) is False
 
 
+async def _race_admin_updates(monkeypatch, *operations):
+    """Both transactions must read the same snapshot before either can write."""
+    barrier = asyncio.Barrier(len(operations))
+    original = AsyncSession.get
+
+    async def synchronized_get(db, entity, *args, **kwargs):
+        row = await original(db, entity, *args, **kwargs)
+        if entity is AdminUser:
+            await barrier.wait()
+        return row
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "get", synchronized_get)
+        async with asyncio.timeout(10):
+            return await asyncio.gather(*operations, return_exceptions=True)
+
+
+@pytest.mark.parametrize("use_recovery", [False, True])
+async def test_concurrent_verification_consumes_code_once(tmp_path, monkeypatch, use_recovery):
+    app = create_app(base_settings(tmp_path))
+    async with LifespanManager(app):
+        services = app.state.services
+        secret = generate_secret()
+        recovery = generate_recovery_codes()
+        await _bind_mfa(app, secret, recovery_codes=recovery)
+        async with services.session_factory() as db:
+            uid = await db.scalar(select(AdminUser.id))
+        code = recovery[0] if use_recovery else totp_at(secret)
+        results = await _race_admin_updates(
+            monkeypatch,
+            verify_second_factor(services, uid, code),
+            verify_second_factor(services, uid, code),
+        )
+        assert results in ([True, False], [False, True])
+        assert not await verify_second_factor(services, uid, code)
+        assert (await mfa_state(services, uid)).recovery_left == len(recovery) - int(use_recovery)
+        assert await verify_second_factor(services, uid, recovery[1])
+
+
+async def test_disable_cannot_reuse_consumed_code(tmp_path):
+    app = create_app(base_settings(tmp_path))
+    async with LifespanManager(app):
+        services = app.state.services
+        codes = generate_recovery_codes()
+        await _bind_mfa(app, generate_secret(), recovery_codes=codes)
+        async with services.session_factory() as db:
+            uid = await db.scalar(select(AdminUser.id))
+        assert await verify_second_factor(services, uid, codes[0])
+        with pytest.raises(ValidationError):
+            await disable_mfa(services, uid, "admin-test-123", codes[0])
+        assert (await mfa_state(services, uid)).enabled
+        await disable_mfa(services, uid, "admin-test-123", codes[1])
+        assert not (await mfa_state(services, uid)).enabled
+        assert not await verify_second_factor(services, uid, codes[2])
+
+
+async def test_concurrent_binding_issues_one_set_of_codes(tmp_path, monkeypatch):
+    app = create_app(base_settings(tmp_path))
+    async with LifespanManager(app):
+        services = app.state.services
+        async with services.session_factory() as db:
+            uid = await db.scalar(select(AdminUser.id))
+        secret, _ = await start_binding(services, uid)
+        code = totp_at(secret)
+        results = await _race_admin_updates(
+            monkeypatch, confirm_binding(services, uid, code), confirm_binding(services, uid, code)
+        )
+        assert sum(isinstance(result, ValidationError) for result in results) == 1
+        codes, = [result for result in results if isinstance(result, list)]
+        assert not await verify_second_factor(services, uid, code)
+        assert await verify_second_factor(services, uid, codes[0])
+
+
 async def test_always_mode_challenges_every_sign_in(tmp_path) -> None:
     secret = generate_secret()
     app = create_app(base_settings(tmp_path, admin_mfa_mode="always"))
@@ -303,6 +391,7 @@ async def test_binding_flow_issues_recovery_codes(tmp_path) -> None:
             assert "<svg" in page.text
             assert "otpauth://totp/" in page.text
 
+            old_cookie = client.cookies[COOKIE_NAME]
             confirmed = await client.post(
                 "/admin/settings/mfa/confirm",
                 data={"_csrf": csrf, "code": totp_at(secret)},
@@ -312,11 +401,33 @@ async def test_binding_flow_issues_recovery_codes(tmp_path) -> None:
                 "/admin/settings/mfa/codes"
             )
 
+            async with await _client(app) as stale:
+                stale.cookies.set(COOKIE_NAME, old_cookie, path="/admin")
+                assert (await stale.get("/admin/settings")).status_code == 401
+                assert (await stale.get("/admin/login")).status_code == 200
+                login = await stale.post(
+                    "/admin/login", data={"username": "admin", "password": "admin-test-123"}
+                )
+                assert login.status_code == 303
+                assert (await stale.get("/admin/login/mfa")).status_code == 200
+            assert (await client.get("/admin/settings")).status_code == 200
+
+            handle = client.cookies[MFA_CODES_COOKIE]
+            assert len(handle) == 43
+            # A different valid session of the same administrator cannot redeem the handle.
+            async with await _client(app) as other:
+                async with app.state.services.session_factory() as db:
+                    bound = await db.scalar(select(AdminUser))
+                other_session = create_session(Response(), bound, app.state.services)
+                other.cookies.set(COOKIE_NAME, serialize_session(other_session, app.state.services))
+                other.cookies.set(MFA_CODES_COOKIE, handle)
+                assert (await other.get("/admin/settings/mfa/codes")).status_code == 302
             codes_page = await client.get("/admin/settings/mfa/codes")
             assert codes_page.status_code == 200
             assert len(CODE_PATTERN.findall(codes_page.text)) == 8
 
             # The codes page is one-time; reloading sends the admin back to settings.
+            client.cookies.set(MFA_CODES_COOKIE, handle)
             again = await client.get("/admin/settings/mfa/codes")
             assert again.status_code == 302
 
@@ -324,3 +435,81 @@ async def test_binding_flow_issues_recovery_codes(tmp_path) -> None:
         admin = await session.scalar(select(AdminUser))
     assert admin.totp_confirmed_at is not None
     assert admin.mfa_recovery_hashes
+
+    assert admin.mfa_display_hash is None and admin.mfa_display_cipher is None
+
+
+async def test_device_cookie_revocation_expiry_and_history_retention(tmp_path):
+    app = create_app(base_settings(tmp_path))
+    async with LifespanManager(app), await _client(app) as client:
+        services = app.state.services
+        codes = generate_recovery_codes()
+        await _bind_mfa(app, generate_secret(), recovery_codes=codes)
+        login = {"username": "admin", "password": "admin-test-123"}
+        assert (await client.post("/admin/login", data=login)).status_code == 303
+        assert 'inputmode="text"' in (await client.get("/admin/login/mfa?recovery=1")).text
+        assert (await client.post("/admin/login/mfa", data={"code": codes[0]})).status_code == 302
+        async with await _client(app) as fresh:
+            assert (await fresh.post("/admin/login", data=login)).status_code == 303
+        async with services.session_factory() as db:
+            uid = await db.scalar(select(AdminUser.id))
+        device, = await trusted_devices(services, uid)
+        url = f"/admin/settings/mfa/devices/{device.id}/revoke"
+        settings = await client.get("/admin/settings")
+        assert url in settings.text
+        assert (await client.post(url, data={"_csrf": CSRF_PATTERN.search(settings.text)[1]})).status_code == 303
+        assert not await trusted_devices(services, uid)
+        assert (await client.post("/admin/login", data=login)).status_code == 303
+        assert (await client.post("/admin/login/mfa", data={"code": codes[1]})).status_code == 302
+        latest, = await trusted_devices(services, uid)
+        async with services.session_factory() as db:
+            row = await db.get(AdminLoginEvent, latest.id)
+            row.trust_until = utcnow() - timedelta(seconds=1)
+            await db.commit()
+        assert (await client.post("/admin/login", data=login)).status_code == 303
+        await services.audit.cleanup_once(utcnow() + timedelta(days=181))
+        async with services.session_factory() as db:
+            assert await db.scalar(select(AdminLoginEvent)) is None
+
+
+async def test_password_change_invalidates_trust_and_pending_mfa(tmp_path):
+    app = create_app(base_settings(tmp_path))
+    async with LifespanManager(app), await _client(app) as browser, await _client(app) as other:
+        services = app.state.services
+        codes = generate_recovery_codes()
+        await _bind_mfa(app, generate_secret(), recovery_codes=codes)
+        login = {"username": "admin", "password": "admin-test-123"}
+        assert (await browser.post("/admin/login", data=login)).status_code == 303
+        assert (await browser.post("/admin/login/mfa", data={"code": codes[0]})).status_code == 302
+        assert (await other.post("/admin/login", data=login)).status_code == 303
+        async with services.session_factory() as db:
+            uid = await db.scalar(select(AdminUser.id))
+        await change_password(services, uid, login["password"], "new-password")
+        assert not await trusted_devices(services, uid)
+        assert (await other.post("/admin/login/mfa", data={"code": codes[1]})).status_code == 401
+        assert await verify_second_factor(services, uid, codes[1])
+        login["password"] = "new-password"
+        assert (await browser.post("/admin/login", data=login)).status_code == 303
+
+
+async def test_concurrent_recovery_rotation_and_disable_never_restore_codes(tmp_path, monkeypatch):
+    app = create_app(base_settings(tmp_path))
+    async with LifespanManager(app):
+        services = app.state.services
+        secret = generate_secret()
+        await _bind_mfa(app, secret, recovery_codes=generate_recovery_codes())
+        async with services.session_factory() as db:
+            uid = await db.scalar(select(AdminUser.id))
+        password = "admin-test-123"
+        rotated, disabled = await _race_admin_updates(
+            monkeypatch,
+            regenerate_recovery_codes(services, uid, password, display_key="session-handle"),
+            disable_mfa(services, uid, password, totp_at(secret)),
+        )
+        assert disabled is None
+        assert isinstance(rotated, (list, ValidationError))
+        async with services.session_factory() as db:
+            admin = await db.get(AdminUser, uid)
+            assert admin.totp_confirmed_at is None
+            assert admin.mfa_recovery_hashes is None
+            assert admin.mfa_display_hash is None and admin.mfa_display_cipher is None

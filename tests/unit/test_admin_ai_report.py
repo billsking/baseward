@@ -6,17 +6,19 @@ import asyncio
 import base64
 import re
 import time
+from datetime import timedelta
 
 import httpx
 import pytest
 from asgi_lifespan import LifespanManager
 from sqlalchemy import select
 
+from app.aireport import scheduler
 from app.aireport.client import LLMError, LLMResult
 from app.aireport.service import API_KEY_ENC_KEY, CRON_KEY, DEFAULT_CRON
 from app.clock import utcnow
 from app.config import Settings
-from app.db.models import AuditLog, SystemSetting
+from app.db.models import AiReport, AuditLog, SystemSetting
 from app.main import create_app
 
 MASTER_KEY = base64.b64encode(b"k" * 32).decode("ascii")
@@ -350,3 +352,61 @@ async def test_scheduled_slot_dedupes_runs(env, monkeypatch) -> None:
     )
     assert second is None
     await _wait_status(services, first.id, "success")
+
+
+async def test_manual_orphan_expires_without_scheduled_reports(env, monkeypatch):
+    client, _, services = env
+    reporter = services.ai_reports
+    assert not (await reporter.get_config()).enabled
+    now = utcnow()
+    row = await reporter._create_report("manual", None, "admin", now - timedelta(days=1), now)
+    url = f"/admin/reports/{row.id}"
+    assert "location.reload()" in (await client.get(url)).text
+    stop = asyncio.Event()
+    checks = 0
+    original = reporter.fail_stale_runs
+
+    async def check():
+        nonlocal checks
+        checks += 1
+        result = await original()
+        if checks == 1:
+            assert result == 0
+            async with services.session_factory() as db:
+                stored = await db.get(AiReport, row.id)
+                stored.started_at = now - timedelta(hours=1)
+                await db.commit()
+            assert "location.reload()" not in (await client.get(url)).text
+        else:
+            stop.set()
+        return result
+
+    monkeypatch.setattr(scheduler, "TICK_SECONDS", 0.01)
+    monkeypatch.setattr(scheduler, "CLEANUP_SECONDS", 0)
+    monkeypatch.setattr(reporter, "fail_stale_runs", check)
+    await asyncio.wait_for(scheduler.report_loop(services, stop), timeout=3)
+    assert checks == 2
+    assert (await reporter.get_report(row.id)).status == "failed"
+
+
+async def test_late_result_cannot_overwrite_timed_out_report(env, monkeypatch):
+    client, csrf, services = env
+    await _configure(client, csrf)
+    reporter = services.ai_reports
+    now = utcnow()
+    row = await reporter._create_report("manual", None, "admin", now - timedelta(days=1), now)
+
+    async def late_response(*args):
+        async with services.session_factory() as db:
+            stored = await db.get(AiReport, row.id)
+            stored.started_at = now - timedelta(hours=1)
+            await db.commit()
+        assert await reporter.fail_stale_runs() == 1
+        return LLMResult("late", 1, 2)
+
+    monkeypatch.setattr(reporter, "_call_llm", late_response)
+    await reporter._run(row.id)
+    stored = await reporter.get_report(row.id)
+    assert stored.status == "failed"
+    assert "超时" in stored.error_message
+    assert stored.content is None

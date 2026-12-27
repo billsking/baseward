@@ -11,7 +11,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import SHANGHAI, utcnow
-from app.db.models import AuditLog, SystemSetting
+from app.db.models import AdminLoginEvent, AdminUser, AuditLog, SystemSetting
 from app.errors import AuditUnavailableError
 from app.sanitize import validate_retention_days
 from app.security.actor import current_actor
@@ -375,18 +375,18 @@ class AuditService:
 
         await self._insert_best_effort(build, request_id, "管理员登录审计")
 
-    async def record_setting_change(
-        self,
+    @staticmethod
+    def setting_change_row(
         setting_key: str,
         before: str,
         after: str,
         admin_username: str,
         client_ip: str,
-    ) -> None:
+    ) -> AuditLog:
         """Record setting changes; if the diff exceeds deny_reason's length, keep the full text in details instead of losing the audit."""
         diff = f"{before} ⇒ {after}"
         now = utcnow()
-        row = AuditLog(
+        return AuditLog(
             request_id=str(uuid4()),
             event_type="setting_change",
             user_name=(admin_username or "unknown")[:64],
@@ -398,6 +398,11 @@ class AuditService:
             created_at=now,
             finished_at=now,
         )
+
+    async def record_setting_change(
+        self, setting_key: str, before: str, after: str, admin_username: str, client_ip: str,
+    ) -> None:
+        row = self.setting_change_row(setting_key, before, after, admin_username, client_ip)
         try:
             async with self._session_factory() as session:
                 session.add(row)
@@ -668,6 +673,13 @@ class AuditService:
     async def cleanup_once(self, now_utc: datetime | None = None) -> int:
         days = await self.get_retention_days()
         cutoff = (now_utc or utcnow()) - timedelta(days=days)
+        async with self._session_factory() as session:
+            await session.execute(delete(AdminLoginEvent).where(AdminLoginEvent.created_at < cutoff))
+            await session.execute(
+                update(AdminUser).where(AdminUser.mfa_display_until <= (now_utc or utcnow()))
+                .values(mfa_display_hash=None, mfa_display_cipher=None, mfa_display_until=None)
+            )
+            await session.commit()
         deleted = 0
         while True:
             async with self._session_factory() as session:

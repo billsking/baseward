@@ -12,14 +12,19 @@ from types import SimpleNamespace
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
+from mysql_mimic import MysqlServer, Session
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.config import Settings
 from app.credentials.service import AutoIssuedCredential
 from app.errors import ValidationError
+from app.masking.engine import EMPTY_PLAN
 from app.mcp.pipeline import (
     EXPORT_UNAVAILABLE,
     HANDOFF_HINT_ISSUED,
     HANDOFF_NOTICE,
+    READ_BATCH_SIZE,
+    _read_batches,
     _truncate_by_bytes,
     execute_sql,
     issue_export_credential,
@@ -110,8 +115,12 @@ class FakeResult:
     def keys(self) -> list[str]:
         return self._columns
 
-    def fetchall(self) -> list[tuple]:
-        return self._rows
+    def fetchmany(self, size):
+        batch, self._rows = self._rows[:size], self._rows[size:]
+        return batch
+
+    def close(self):
+        pass
 
     def scalar(self):
         return self._rows[0][0] if self._rows else None
@@ -143,6 +152,14 @@ class _FakeConn:
 
     async def exec_driver_sql(self, sql: str) -> FakeResult:
         return await self._engine.exec(sql)
+
+    async def run_sync(self, fn, *args):
+        def execute(sql, *, execution_options):
+            assert execution_options["stream_results"]
+            self._engine.executed.append(sql)
+            return self._engine._result
+
+        return fn(SimpleNamespace(exec_driver_sql=execute, invalidate=lambda: None), *args)
 
     async def invalidate(self) -> None:
         return None
@@ -635,3 +652,53 @@ async def test_write_path_doubles_literal_percent_signs() -> None:
     await execute_sql(services, PRINCIPAL, "10.0.0.5", datasource.name, sql)
 
     assert "%%Y-%%m" in engine.executed[-1]
+
+
+async def test_stream_byte_budget_is_cumulative_and_stops_fetching():
+    rows = [(1, "a")] * (READ_BATCH_SIZE * 5)
+    cap = len(json.dumps(rows[0]).encode()) * (READ_BATCH_SIZE + 1)
+    result, _, engine = await run_query(
+        settings=make_settings(mcp_result_max_rows=0, mcp_result_max_bytes=cap, mcp_export_auto_issue=False),
+        rows=rows,
+    )
+    assert result["row_count"] == READ_BATCH_SIZE + 1
+    assert result["truncated_reason"] == "bytes"
+    assert len(engine._result._rows) == READ_BATCH_SIZE * 3
+
+
+async def test_stream_row_limit_across_batches():
+    result, _, _ = await run_query(
+        settings=make_settings(mcp_result_max_rows=READ_BATCH_SIZE, mcp_export_auto_issue=False),
+        rows=[(i, "ok") for i in range(READ_BATCH_SIZE + 1)],
+    )
+    assert result["row_count"] == READ_BATCH_SIZE
+    assert result["rows"][-1] == [READ_BATCH_SIZE - 1, "ok"]
+    assert result["truncated_reason"] == "rows"
+
+
+async def test_streaming_driver_reconnects_after_byte_cap():
+    """Exercise aiomysql's unbuffered cursor against a loopback protocol fixture."""
+    class RowsSession(Session):
+        async def query(self, expression, sql, attrs):
+            return [(n, "value") for n in range(100)], ["id", "name"]
+
+    server = MysqlServer(session_factory=RowsSession)
+    await server.start_server(host="127.0.0.1", port=0)
+    port = server.sockets()[0].getsockname()[1]
+    engine = create_async_engine(f"mysql+aiomysql://root@127.0.0.1:{port}/", pool_size=1)
+    prepared = SimpleNamespace(plan=EMPTY_PLAN, exec_sql="SELECT * FROM test", row_cap=101)
+    try:
+        for cap, reason in [(500, "bytes"), (10000, None)]:
+            services = SimpleNamespace(
+                settings=SimpleNamespace(mcp_result_max_bytes=cap), mask_key=b"x"
+            )
+            async with engine.connect() as conn:
+                columns, rows, _, truncated = await conn.run_sync(_read_batches, services, prepared)
+                assert columns == ["id", "name"]
+                assert truncated == reason
+                assert conn.invalidated == (reason == "bytes")
+                assert rows == [[i, "value"] for i in range(39 if reason else 100)]
+    finally:
+        await engine.dispose()
+        server.close()
+        await server.wait_closed()

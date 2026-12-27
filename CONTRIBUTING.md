@@ -20,6 +20,14 @@ ruff check .                     # lint
 pip-audit -r requirements.txt    # dependency vulnerability scan (CI gate)
 ```
 
+Optional browser tests use Chromium with local fixtures:
+
+```bash
+pip install playwright
+python -m playwright install chromium
+python -m pytest tests/browser -q
+```
+
 Integration tests run against a real MySQL server:
 
 1. Copy `.env.test.example` to `.env.test` and fill in the connection settings.

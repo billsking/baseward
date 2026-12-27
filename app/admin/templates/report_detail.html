@@ -29,7 +29,7 @@
     <dd class="mono">{{ row.finished_at|dt or '—' }}</dd>
   </dl>
   {% if row.status == 'running' %}
-  <p class="muted">{{ t("reports.running_hint") }}</p>
+  <p class="muted">{{ t("reports.running_hint" if auto_refresh else "reports.refresh_stopped") }}</p>
   {% endif %}
   {% if row.error_message %}
   <div class="alert alert-error">{{ row.error_message }}</div>
@@ -43,7 +43,7 @@
 </section>
 {% endblock %}
 {% block scripts %}
-{% if row.status == 'running' %}
+{% if row.status == 'running' and auto_refresh %}
 <script nonce="{{ request.state.csp_nonce|default('') }}">setTimeout(function () { location.reload(); }, 4000);</script>
 {% endif %}
 {% endblock %}

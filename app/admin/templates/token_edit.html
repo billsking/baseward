@@ -12,7 +12,7 @@
     <span class="strong">{{ token.user_name }}</span>
     <span class="mono muted">{{ token.token_prefix }}…</span>
     {% if token.token_kind == 'exchange' %}<span class="badge badge-readonly">{{ t("form.token_kind.exchange") }}</span>{% else %}<span class="badge badge-disabled">{{ t("form.token_kind.access") }}</span>{% endif %}
-    {% if token.enabled %}<span class="badge badge-success">{{ t("common.enabled") }}</span>{% else %}<span class="badge badge-disabled">{{ t("common.disabled") }}</span>{% endif %}
+    {% if token.enabled and token.expires_at and token.expires_at <= now %}<span class="badge badge-disabled">{{ t("token.status_expired") }}</span>{% elif token.enabled %}<span class="badge badge-success">{{ t("common.enabled") }}</span>{% else %}<span class="badge badge-disabled">{{ t("common.disabled") }}</span>{% endif %}
   </div>
   <p class="muted">{{ t("token.scope_no_rotate") }}</p>
   <form method="post" action="/admin/tokens/{{ token.id }}/scope" class="stack" data-scope-form>
@@ -54,5 +54,5 @@
 </section>
 {% endblock %}
 {% block scripts %}
-<script src="/admin/static/token_scope.js?v=20261207"></script>
+<script type="module" src="/admin/static/token_scope.js?v=20261228"></script>
 {% endblock %}

@@ -34,6 +34,9 @@ class FakeDb:
             return self.admin
         return None
 
+    async def execute(self, stmt):
+        return SimpleNamespace(rowcount=0)
+
     async def scalar(self, stmt):
         return self.admin
 

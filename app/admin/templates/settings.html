@@ -49,6 +49,23 @@
   {% endif %}
 </section>
 
+{% if devices %}
+<section class="card narrow">
+  <div id="devices">
+    <h2>{{ t("settings.devices") }}</h2>
+    {% for device in devices %}
+    <form method="post" action="/admin/settings/mfa/devices/{{ device.id }}/revoke" class="stack">
+      <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+      <strong>{{ device.client_ip }} · {{ device.created_at|dt }}</strong>
+      <span class="muted small">{{ device.user_agent }}</span>
+      <div>{{ t("settings.device_expiry", time=device.trust_until|dt) }}
+        <button class="btn btn-small btn-secondary" type="submit">{{ t("settings.forget_device") }}</button>
+      </div>
+    </form>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 <section class="card narrow">
   <div class="card-head"><h2>{{ t("settings.audit_retention") }}</h2></div>
   <p class="muted">{{ t("settings.retention_hint") }}</p>

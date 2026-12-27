@@ -83,7 +83,7 @@ The entries below list, one by one, the capabilities the **current version genui
 
 ### L4. Masking lineage is limited to parsed query structure
 
-- **Status**: Masking follows column lineage through nested derived tables, CTEs, `UNION` branches, aliases and mixed named/`*` projections (`app/masking/engine.py`). It does not parse the internal logic of stored procedures or functions; expressions outside the supported lineage rules still rely on conservative rule merging or automatic keywords.
+- **Status**: Masking follows column lineage through nested derived tables, CTEs, `UNION` branches, aliases and mixed named/`*` projections (`app/masking/engine.py`). It does not parse the internal logic of stored procedures or functions; expressions outside the supported lineage rules still rely on conservative rule merging or automatic keywords. UNION branches are matched by output position; when a branch has an unresolved wildcard, the gateway blocks that query rather than guessing the column layout. Use explicit projection columns.
 - **Impact**: Complex expression semantics can produce unexpected rule selection, and conservative fallback may over-mask. The gateway does not replace controls inside database routines.
 - **Mitigation**: For sensitive tables, prefer the double safety net of "automatic keywords + manual rules"; regression-test with real SQL before going live and keep database privileges least-privileged.
 

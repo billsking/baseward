@@ -502,6 +502,13 @@ async def prepare_read(
                 await services.masking.list_rules(datasource.id),
             )
         )
+    except masking.MaskingPlanUnresolved as exc:
+        code = scope_policy.FIELD_SCOPE_CHECK_FAILED
+        message = "Cannot safely resolve masking columns; use explicit projection columns"
+        await conclude_denied(services, prepared, code, message)
+        raise GatewayError(
+            code, message, request_id=request_id, datasource=datasource, audited=True,
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - a masking-plan failure must block execution
         code, message = map_exception(exc, request_id)
         await services.audit.mark_error_best_effort(

@@ -16,6 +16,7 @@ from starlette.responses import Response
 from app.clock import utcnow
 from app.db.models import AdminUser
 from app.errors import AdminUnauthorized, CSRFError, ValidationError
+from app.security.admin_mfa import revoke_trust
 from app.security.crypto import hash_password, verify_password
 
 logger = logging.getLogger(__name__)
@@ -186,5 +187,7 @@ async def change_password(services, admin_id: int, old_password: str, new_passwo
             raise ValidationError("新密码不能与旧密码相同")
         admin.password_hash = hash_password(new_password)
         admin.session_version += 1
+        admin.mfa_display_hash = admin.mfa_display_cipher = admin.mfa_display_until = None
+        await revoke_trust(db, admin.id)
         admin.updated_at = utcnow()
         await db.commit()

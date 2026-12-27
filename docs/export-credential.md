@@ -178,6 +178,7 @@ Every credential carries a `source_ip` (one address, or several separated by com
 | Admin console issuance/edit | The form's "Allowed source IPs", with multiple addresses separated by commas or newlines (at most 20); when left empty, the request IP of the issue page |
 
 - The contract is **per-entry exact match**, with no CIDR tolerance; `::ffff:192.0.2.1` and `192.0.2.1` are normalized before comparison, so a dual-stack listener does not reject by mistake.
+- Source-IP binding is re-checked on existing connections before every business statement, USE and metadata access. Re-binding an address blocks the old connection on its next request.
 - Multiple-IP binding applies to admin issuance and "Edit source IP"; short credentials auto-issued by MCP still bind a single source IP. The list and the issue result page render every bound address comma separated.
 - This is a second layer alongside the allowlist in 6.1: the allowlist governs which network segments may reach the export port (intercepted at the network layer, before authentication), while `source_ip` governs which addresses may use this credential (revocation/tightening granularity down to one credential).
 - When the requesting IP cannot be obtained, issuance is **refused** (fail-closed); it never degrades to an unbound credential.
@@ -192,7 +193,7 @@ Every credential carries a `source_ip` (one address, or several separated by com
 - `USE <other-db>`: must satisfy both **exposed** and **authorized for that token**, otherwise it is rejected:
   - The database has been removed from the accessible list: 1235 `DATABASE_NOT_EXPOSED`
   - Exposed, but the token has no grant at all on that database: 1235 `DATABASE_DENIED`
-- After a successful `USE`, SQL with unqualified table names, policy and authorization decisions, masking rules, upstream execution and audit are all computed against this current database; metadata (`SHOW TABLES` / `DESCRIBE` / `COM_FIELD_LIST`) follows the current database, and the schema cache is rebuilt per "datasource + database".
+- After a successful `USE`, SQL with unqualified table names, policy and authorization decisions, masking rules, upstream execution and audit are all computed against this current database; metadata (`SHOW TABLES` / `DESCRIBE` / `COM_FIELD_LIST`) follows the current database, and metadata is reloaded with the current credential, database and authorization.
 - If the target database was already removed from the accessible list at connect time: login succeeds, but the next statement returns 1235 `DATABASE_NOT_EXPOSED` (the denied audit records that database); the session is never silently switched to another database.
 - Agent auto-issued credentials are always read-only; credentials issued manually by an admin follow the per-database read/write policy (writable databases accept DML, DDL is still denied). The affected-row count is recorded in the audit log.
 

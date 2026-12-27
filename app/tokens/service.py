@@ -6,11 +6,13 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.audit.service import AuditService
 from app.clock import utcnow
+from app.db.pagination import page_rows
 from app.db.models import ApiToken, DataSource, TokenScopeRow
 from app.errors import NotFound, ValidationError
 from app.i18n import t
@@ -27,6 +29,16 @@ TOKEN_KINDS = frozenset({"access", "exchange"})
 LAST_USED_WRITE_INTERVAL = timedelta(seconds=60)
 
 
+async def lock_token(session: AsyncSession, token_id: int) -> ApiToken | None:
+    """Serialize changes and issuance per parent, including first-time issuance."""
+    if session.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. Acquire its write lock before reading any state.
+        await session.execute(
+            update(ApiToken).where(ApiToken.id == token_id).values(enabled=ApiToken.enabled)
+        )
+    return await session.scalar(select(ApiToken).where(ApiToken.id == token_id).with_for_update())
+
+
 class TokenService:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
@@ -41,6 +53,34 @@ class TokenService:
                 )
             ).all()
         return list(rows)
+
+    async def list_page(self, page, page_size, *, search="", status="", now=None):
+        now = now or utcnow()
+        query = select(ApiToken).order_by(ApiToken.created_at.desc(), ApiToken.id.desc())
+        if search:
+            query = query.where(or_(
+                ApiToken.user_name.icontains(search, autoescape=True),
+                ApiToken.token_prefix.icontains(search, autoescape=True),
+            ))
+        if status == "enabled":
+            query = query.where(ApiToken.enabled == 1, or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > now))
+        elif status == "expired":
+            query = query.where(ApiToken.enabled == 1, ApiToken.expires_at <= now)
+        elif status == "disabled":
+            query = query.where(ApiToken.enabled == 0)
+        async with self._session_factory() as session:
+            rows, total, page = await page_rows(session, query, page, page_size)
+            return list(rows.scalars()), total, page
+
+    async def export_options(self):
+        async with self._session_factory() as session:
+            return (await session.execute(
+                select(ApiToken.id, ApiToken.user_name).where(
+                    ApiToken.enabled == 1, ApiToken.actor_policy == "ignore",
+                    ApiToken.token_kind == "access",
+                    or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > utcnow()),
+                ).order_by(ApiToken.created_at.desc(), ApiToken.id.desc())
+            )).all()
 
     async def enabled_count(self) -> int:
         now = utcnow()
@@ -186,6 +226,30 @@ class TokenService:
             except Exception:  # noqa: BLE001
                 logger.exception("Token %s 最近使用时间写入失败后回滚失败", token_id)
             logger.warning("Token %s 最近使用时间写入失败，认证继续：%s", token_id, exc)
+
+    async def update_policy(
+        self, token_id: int, actor_policy: str, allow_unmasked_export: bool,
+        admin_username: str, client_ip: str,
+    ) -> None:
+        if actor_policy not in ACTOR_POLICIES:
+            raise ValidationError(t("error.token.actor_policy_invalid"))
+        async with self._session_factory.begin() as session:
+            row = await lock_token(session, token_id)
+            if row is None:
+                raise NotFound("Token 不存在")
+            if row.token_kind == "exchange" and actor_policy != "require":
+                raise ValidationError(t("error.token.exchange_policy_locked"))
+            label = f"{row.id} {row.user_name}"
+            for key, before, after in (
+                ("token_actor_policy", row.actor_policy, actor_policy),
+                ("token_allow_unmasked_export", bool(row.allow_unmasked_export), allow_unmasked_export),
+            ):
+                if before != after:
+                    session.add(AuditService.setting_change_row(
+                        key, f"{label}: {before}", f"{label}: {after}", admin_username, client_ip
+                    ))
+            row.actor_policy = actor_policy
+            row.allow_unmasked_export = int(allow_unmasked_export)
 
     async def update_actor_policy(self, token_id: int, actor_policy: str) -> None:
         if actor_policy not in ACTOR_POLICIES:

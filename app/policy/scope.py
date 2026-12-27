@@ -107,9 +107,17 @@ class _Processor:
         self.datasource_name = datasource_name
         self.tables: set[tuple[str, str]] = set()
         self.rewritten = False
+        self._seen_tables: set[int] = set()
+        self._seen_queries: set[int] = set()
 
     def process(self, stmt: exp.Expression) -> None:
         self._process_statement(stmt)
+        # New SQL grammar must never silently introduce an unchecked relation.
+        for node in stmt.walk():
+            if isinstance(node, exp.Table) and id(node) not in self._seen_tables:
+                raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, "Unchecked SQL table source")
+            if isinstance(node, (exp.Select, exp.Union)) and id(node) not in self._seen_queries:
+                raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, "Unchecked SQL query")
 
     # ---------- Statement dispatch ----------
 
@@ -130,9 +138,14 @@ class _Processor:
         elif isinstance(stmt, exp.Delete):
             ctes = self._apply_with(stmt, {})
             raw: list[tuple[exp.Expression | None, _Source]] = []
-            if stmt.this is not None:
-                self._add_source(stmt.this, ctes, raw)
             using = stmt.args.get("using")
+            if stmt.this is not None:
+                if using:
+                    # DELETE FROM alias USING physical sources: target names are not separate relations.
+                    self._seen_tables.update(id(table) for table in stmt.this.find_all(exp.Table))
+                else:
+                    self._add_source(stmt.this, ctes, raw)
+            self._seen_tables.update(id(table) for table in (stmt.args.get("tables") or []))
             if isinstance(using, list):
                 for item in using:
                     if isinstance(item, exp.Expression):
@@ -162,10 +175,15 @@ class _Processor:
     ) -> tuple[str, ...] | None:
         if isinstance(node, exp.Subquery):
             return self._process_query(node.this, ctes, outer)
+        if isinstance(node, (exp.Select, exp.Union)):
+            self._seen_queries.add(id(node))
         if isinstance(node, exp.Union):
             local = self._apply_with(node, ctes)
             outputs = self._process_query(node.this, local, outer)
             self._process_query(node.expression, local, outer)
+            for key, value in node.args.items():
+                if key not in {"this", "expression", "with_"} and value is not None:
+                    self._walk_for_queries(value, local, outer)
             return outputs
         if isinstance(node, exp.Select):
             return self._process_select(node, ctes, outer)
@@ -213,21 +231,23 @@ class _Processor:
                 frame.by_key[source.key] = source
         for node, source in raw:
             if node is not None:
-                source.columns = self._process_query(node, local_ctes, outer=frame)
+                source.columns = self._process_source(node, local_ctes, frame)
 
         if not self.collect_only:
             self._rewrite_select(select, frame)
             self._validate_select_columns(select, frame)
 
-        for key in ("expressions", "where", "group", "having", "order", "qualify", "limit", "offset"):
-            value = select.args.get(key)
-            if value is not None:
+        for key, value in select.args.items():
+            if key not in {"from_", "joins", "with_"} and value is not None:
                 self._walk_for_queries(value, local_ctes, frame)
+        if from_ is not None:
+            self._process_join_subqueries(from_.this, frame, local_ctes)
         for join in select.args.get("joins") or []:
-            for key in ("on", "using"):
-                value = join.args.get(key)
-                if value is not None:
+            self._validate_implicit_join(join, frame)
+            for key, value in join.args.items():
+                if key != "this" and value is not None:
                     self._walk_for_queries(value, local_ctes, frame)
+            self._process_join_subqueries(join.this, frame, local_ctes)
 
         return self._output_columns(select)
 
@@ -238,9 +258,10 @@ class _Processor:
         raw: list[tuple[exp.Expression | None, _Source]],
     ) -> None:
         if isinstance(node, exp.Table):
+            self._seen_tables.add(id(node))
             key = (node.alias_or_name or node.name).lower()
             if not isinstance(node.this, exp.Identifier):
-                raw.append((None, _Source(key=key, physical=False)))
+                raw.append((node.this, _Source(key=key, physical=False)))
                 for join in node.args.get("joins") or []:
                     self._add_source(join.this, ctes, raw)
                 return
@@ -279,7 +300,17 @@ class _Processor:
             raw.append((node.this, _Source(key=key, physical=False)))
             return
         key = (getattr(node, "alias", "") or "").lower()
-        raw.append((None, _Source(key=key, physical=False)))
+        raw.append((node, _Source(key=key, physical=False)))
+
+    def _process_source(self, node, ctes, frame):
+        if isinstance(node, (exp.Select, exp.Union, exp.Subquery)):
+            return self._process_query(node, ctes, outer=frame)
+        self._walk_for_queries(node, ctes, frame)
+        # Table-valued expressions can expose arbitrary transformed values. Until
+        # their output lineage is modeled, only allow data-independent sources.
+        if any(isinstance(item, (exp.Column, exp.Table, exp.Select, exp.Union)) for item in node.walk()):
+            raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, "Unmodeled data-bearing table function")
+        return None
 
     def _build_sources(
         self, root: exp.Expression | None, ctes: dict[str, tuple[str, ...] | None]
@@ -301,7 +332,7 @@ class _Processor:
                 frame.by_key[source.key] = source
         for node, source in raw:
             if node is not None:
-                source.columns = self._process_query(node, ctes, outer=frame)
+                source.columns = self._process_source(node, ctes, frame)
         return frame
 
     def _require_table(self, database: str, table: str) -> None:
@@ -389,6 +420,26 @@ class _Processor:
         ]
 
     # ---------- Column validation ----------
+
+    def _validate_implicit_join(self, join: exp.Join, frame: _Frame) -> None:
+        if self.collect_only or not self.scope.columns:
+            return
+        restricted = [source for source in frame.sources if source.physical and source.allowed is not None]
+        if not restricted:
+            return
+        names = {item.name.lower() for item in join.args.get("using") or []}
+        if str(join.args.get("method") or "").upper() == "NATURAL":
+            if any(source.columns is None for source in frame.sources):
+                raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, "Unknown NATURAL JOIN columns")
+            names.update(
+                name for source in restricted for name in source.column_names
+                if any(other is not source and name in other.column_names for other in frame.sources)
+            )
+        for source in restricted:
+            if source.columns is None and names:
+                raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, "Unknown JOIN columns")
+            for name in names & source.column_names:
+                self._check_source_field(source, name)
 
     def _validate_select_columns(self, select: exp.Select, frame: _Frame) -> None:
         if not self.scope.columns:
@@ -481,6 +532,7 @@ class _Processor:
         table = schema.this if schema is not None else target
         if not isinstance(table, exp.Table):
             raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, "无法解析 INSERT 目标表")
+        self._seen_tables.add(id(table))
         database = table.db or self.default_database
         self._require_table(database, table.name)
         self.tables.add((database, table.name))
@@ -519,8 +571,9 @@ class _Processor:
         frame.by_key[frame.sources[0].key] = frame.sources[0]
 
         conflict = stmt.args.get("conflict")
-        if not self.collect_only and conflict is not None:
-            self._validate_node_columns(conflict, frame)
+        if conflict is not None:
+            if not self.collect_only:
+                self._validate_node_columns(conflict, frame)
             self._walk_for_queries(conflict, ctes, frame)
 
         expression = stmt.args.get("expression")
@@ -531,6 +584,7 @@ class _Processor:
         table = stmt.this
         if not isinstance(table, exp.Table):
             return
+        self._seen_tables.add(id(table))
         database = table.db or self.default_database
         self._require_table(database, table.name)
         self.tables.add((database, table.name))
@@ -577,6 +631,7 @@ class _Processor:
         ):
             return
         for join in node.args.get("joins") or []:
+            self._validate_implicit_join(join, frame)
             for key in ("on", "using"):
                 value = join.args.get(key)
                 if value is not None:

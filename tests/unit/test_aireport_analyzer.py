@@ -7,9 +7,10 @@ import uuid
 from datetime import timedelta
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.aireport.analyzer import build_prompt, classify_statement, collect_report_data
+from app.aireport.analyzer import SAMPLE_LIMIT, build_prompt, classify_statement, collect_report_data
 from app.clock import utcnow
 from app.db.models import AuditLog, Base, DataSource, MaskingRule
 
@@ -125,6 +126,73 @@ async def test_digest_flags_large_sensitive_export_and_dangerous_statement(sessi
     assert "DROP TABLE orders" not in user_prompt
     assert "sales_db.customers" in user_prompt
     json.loads(user_prompt.split("```json\n", 1)[1].split("\n```", 1)[0])
+
+
+async def test_digest_never_exports_sql_or_free_form_diagnostics(session_factory) -> None:
+    now = utcnow()
+    sql = "UPDATE customers SET phone='private-value' WHERE id=7"
+    error = str(OperationalError(sql, (), Exception("private-driver-message")))
+    async with session_factory() as session:
+        session.add_all([
+            _audit_row(status="denied", sql_text=sql, deny_reason="WRITE_ON_READONLY",
+                       error_message=error),
+            _audit_row(status="denied", sql_text="privatekeyword !!!",
+                       deny_reason="private-reason " + sql, error_message=error),
+            _audit_row(status="error", sql_text="DROP TABLE customers",
+                       deny_reason="DB_ERROR", error_message=error),
+        ])
+        await session.commit()
+
+    digest = await collect_report_data(session_factory, now - timedelta(hours=1), now)
+    denied = digest["risk"]["denials"]
+    assert {item["reason"] for item in denied["by_reason"]} == {"WRITE_ON_READONLY", "UNKNOWN"}
+    assert digest["risk"]["dangerous_statements"]["samples"][0]["deny_reason"] == "DB_ERROR"
+    for content in (json.dumps(digest), build_prompt(digest)[1], build_prompt(digest, locale="en")[1]):
+        assert "private" not in content.lower()
+        assert "UPDATE customers" not in content
+        assert "DROP TABLE" not in content
+
+
+async def test_risk_counts_span_entire_window_with_bounded_examples(session_factory) -> None:
+    end = utcnow()
+    start = end - timedelta(hours=1)
+    statements = {
+        "DROP": "DROP TABLE t",
+        "TRUNCATE": "TRUNCATE TABLE t",
+        "RENAME": "/* migration */ RENAME TABLE t TO t2",
+        "ALTER": "ALTER TABLE t ADD COLUMN a INT",
+        "CREATE": "CREATE TABLE t (id INT)",
+        "GRANT": "GRANT SELECT ON t TO reader",
+        "REVOKE": "REVOKE SELECT ON t FROM reader",
+    }
+    async with session_factory() as session:
+        session.add_all([
+            _audit_row(created_at=start, status="denied", sql_text=sql, deny_reason="DDL_BLOCKED")
+            for sql in statements.values()
+        ])
+        session.add(_audit_row(created_at=start, sql_text="UPDATE t SET a=1", row_count=1000))
+        session.add_all([
+            _audit_row(created_at=start + timedelta(minutes=1), sql_text="SELECT 1")
+            for _ in range(1001)
+        ])
+        session.add_all([
+            _audit_row(created_at=start + timedelta(minutes=2), status="denied",
+                       sql_text="DROP TABLE t", deny_reason="DDL_BLOCKED", user_name="newer")
+            for _ in range(SAMPLE_LIMIT)
+        ])
+        session.add(_audit_row(created_at=end, sql_text="DROP TABLE outside_window"))
+        await session.commit()
+
+    risk = (await collect_report_data(session_factory, start, end))["risk"]
+    danger = risk["dangerous_statements"]
+    expected = dict.fromkeys(statements, 1)
+    expected["DROP"] += SAMPLE_LIMIT
+    assert danger["by_type"] == expected
+    assert danger["count"] == sum(expected.values())
+    assert len(danger["samples"]) == SAMPLE_LIMIT
+    assert all(item["user"] == "newer" for item in danger["samples"])
+    assert risk["bulk_writes"]["count"] == 1
+    assert risk["denials"]["by_reason"] == [{"reason": "DDL_BLOCKED", "count": danger["count"]}]
 
 
 def test_classify_statement_variants() -> None:

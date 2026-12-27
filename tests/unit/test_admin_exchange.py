@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import base64
 import re
+from datetime import timedelta
 
 import httpx
 import pytest
 from asgi_lifespan import LifespanManager
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 
+from app.clock import utcnow
 from app.config import Settings
-from app.db.models import ApiToken, ShortCredential
+from app.db.models import ApiToken, AuditLog, DataSource, ShortCredential
 from app.main import create_app
 
 MASTER_KEY = base64.b64encode(b"k" * 32).decode("ascii")
@@ -140,9 +143,72 @@ async def test_short_credentials_page_and_revoke(env) -> None:
     assert again.revoked_at is not None
     follow = await client.get("/admin/short-credentials?msg=short_credential_revoked")
     assert "短期凭证已吊销" in follow.text
+    url = "/admin/short-credentials?q=manager&status="
+    assert "manager1234" in (await client.get(url + "revoked")).text
+    assert "manager1234" not in (await client.get(url + "active")).text
+    assert "manager1234" not in (await client.get("/admin/short-credentials?q=%25")).text
 
 
 async def test_nav_links_short_credentials(env) -> None:
     _, client, _ = env
     page = await client.get("/admin")
     assert "/admin/short-credentials" in page.text
+
+async def test_both_token_flags_and_audits_roll_back_together(env):
+    services, client, csrf = env
+    _, token = await services.tokens.create("policy")
+    url = f"/admin/tokens/{token.id}/policy"
+    form = {"_csrf": csrf, "actor_policy": "require", "allow_unmasked_export": "1"}
+    async with services.engine.begin() as conn:
+        await conn.execute(text("""
+            CREATE TRIGGER fail_audit BEFORE INSERT ON audit_log
+            WHEN NEW.tool = 'token_allow_unmasked_export'
+            BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END
+        """))
+    with pytest.raises(IntegrityError):
+        await client.post(url, data=form)
+    saved = await services.tokens.get(token.id)
+    assert (saved.actor_policy, saved.allow_unmasked_export) == ("ignore", 0)
+    async with services.session_factory() as db:
+        assert not await db.scalar(select(AuditLog.id).where(AuditLog.tool == "token_actor_policy"))
+        await db.execute(text("DROP TRIGGER fail_audit"))
+        await db.commit()
+    assert (await client.post(url, data=form)).status_code == 302
+    saved = await services.tokens.get(token.id)
+    assert (saved.actor_policy, saved.allow_unmasked_export) == ("require", 1)
+    async with services.session_factory() as db:
+        tools = (await db.scalars(select(AuditLog.tool).where(AuditLog.event_type == "setting_change"))).all()
+        assert sorted(tools) == ["token_actor_policy", "token_allow_unmasked_export"]
+
+
+async def test_filtered_token_pages_presets_and_credential_options(env):
+    services, client, _ = env
+    _, agent = await services.tokens.create("agent-only", actor_policy="require")
+    _, exchange = await services.tokens.create("exchange-only", token_kind="exchange")
+    _, access = await services.tokens.create("export-user")
+    now = utcnow()
+    async with services.session_factory() as db:
+        db.add(DataSource(name="demo", host="localhost", username="test", password_cipher="x",
+                          default_database="sales", enabled=1, created_at=now, updated_at=now))
+        db.add_all([
+            ApiToken(user_name=f"old_{i:02d}", token_hash=str(i), token_prefix=f"prefix_{i}",
+                     enabled=1, created_at=now, expires_at=now - timedelta(days=1))
+            for i in range(51)
+        ])
+        await db.commit()
+        expired_id = await db.scalar(select(ApiToken.id).where(ApiToken.user_name == "old_00"))
+    edit_page = await client.get(f"/admin/tokens/{expired_id}/edit")
+    assert '<span class="badge badge-disabled">已过期</span>' in edit_page.text
+    listing = await client.get("/admin/tokens?q=old_&status=expired&page=2")
+    assert "old_00" in listing.text and "old_01" not in listing.text and "export-user" not in listing.text
+    assert "q=old_&amp;status=expired&amp;page=1" in listing.text
+    presets = (await client.get("/admin/tokens/scope/presets?page=2")).json()
+    assert presets["pages"] == 2 and len(presets["tokens"]) == 4
+    page = await client.get("/admin/credentials/new")
+    assert "export-user" in page.text
+    for token in (agent, exchange):
+        assert token.user_name not in page.text
+        assert (await client.get(f"/admin/credentials/options?token_id={token.id}")).status_code == 400
+    options = await client.get(f"/admin/credentials/options?token_id={access.id}")
+    assert options.json()["databases"] == ["sales"]
+    assert options.json()["database"] == "sales"

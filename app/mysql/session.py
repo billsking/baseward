@@ -17,7 +17,8 @@ from mysql_mimic.results import AllowedResult
 from mysql_mimic.schema import Column, InfoSchema
 from sqlglot.errors import ParseError
 
-from app.credentials.service import CredentialAuthError, is_agent_issued
+from app.credentials.service import CREDENTIAL_IP_MISMATCH, CredentialAuthError, is_agent_issued
+from app.netip import ip_matches
 from app.datasources.databases import exclude_system_schemas
 from app.mysql import streaming
 from app.mysql.errors import format_message
@@ -72,9 +73,9 @@ class ExportSession(Session):
         self._context = context
         self._limiter = limiter
         self._ctx: ExportConnectionContext | None = None
+        self._statement_ctx: ExportConnectionContext | None = None
         self._peer_ip = ""
         self._connection_id: int | None = None
-        self._schema_cache: dict[tuple[int, str | None], InfoSchema] = {}
 
     # ---------- Lifecycle ----------
 
@@ -124,11 +125,9 @@ class ExportSession(Session):
     # ---------- USE ----------
 
     async def use(self, database: str) -> None:
-        ctx = self._ctx
-        if ctx is None:
-            raise self._access_denied("CREDENTIAL_NOT_FOUND", str(uuid4()))
         request_id = str(uuid4())
         started = time.perf_counter()
+        ctx = await self._identity_for_call(request_id, "USE", started)
         exposed, _policies, available = await query_pipeline.database_options(
             self._services, ctx.datasource, ctx.principal.scope
         )
@@ -191,14 +190,20 @@ class ExportSession(Session):
                 format_message("MULTI_STATEMENT", "导出通道不支持多语句", request_id),
                 ErrorCode.PARSE_ERROR,
             )
-        return await super().handle_query(sql, attrs)
+        # The protocol library executes static SELECT, SET, SHOW and other commands
+        # in middleware before query(). They also need the current credential check.
+        self._statement_ctx = await self._refresh_identity(str(uuid4()), sql, time.perf_counter())
+        try:
+            return await super().handle_query(sql, attrs)
+        finally:
+            self._statement_ctx = None
 
     async def query(
         self, expression: Any, sql: str, attrs: dict[str, str]
     ) -> AllowedResult:
         request_id = str(uuid4())
         started = time.perf_counter()
-        ctx = await self._refresh_identity(request_id, sql, started)
+        ctx = await self._identity_for_call(request_id, sql, started)
         try:
             prepared = await query_pipeline.prepare_read(
                 services=self._services,
@@ -304,16 +309,22 @@ class ExportSession(Session):
     # ---------- Metadata (the only exit per AC23) ----------
 
     async def schema(self) -> InfoSchema:
-        ctx = self._ctx
-        if ctx is None:
+        if self._ctx is None:
             return InfoSchema.from_columns([])
-        # USE switches the database and must reload the schema; the cache key includes the database name (AC43).
-        key = (ctx.datasource.id, self.database)
-        cached = self._schema_cache.get(key)
-        if cached is None:
-            cached = await self._load_schema(ctx)
-            self._schema_cache[key] = cached
-        return cached
+        request_id = str(uuid4())
+        started = time.perf_counter()
+        ctx = await self._identity_for_call(request_id, "METADATA", started)
+        exposed, _policies, available = await query_pipeline.database_options(
+            self._services, ctx.datasource, ctx.principal.scope
+        )
+        if self.database not in exposed or self.database not in {item.name for item in available}:
+            await self._audit_denied(
+                request_id, DATABASE_DENIED, "Metadata database is no longer authorized",
+                None, started, database_name=self.database,
+            )
+            return InfoSchema.from_columns([])
+        # Never retain schema across credential/scope changes on a pooled client connection.
+        return await self._load_schema(ctx)
 
     async def _load_schema(self, ctx: ExportConnectionContext) -> InfoSchema:
         try:
@@ -384,6 +395,13 @@ class ExportSession(Session):
             return self._peer_ip
         return self._ctx.client_ip if self._ctx is not None else ""
 
+    async def _identity_for_call(self, request_id: str, sql: str, started: float) -> ExportConnectionContext:
+        # The MySQL connection handles one command at a time. Direct protocol entry
+        # points (e.g. COM_INIT_DB) bypass handle_query and must refresh themselves.
+        if self._statement_ctx is not None:
+            return self._statement_ctx
+        return await self._refresh_identity(request_id, sql, started)
+
     async def _refresh_identity(
         self, request_id: str, sql: str, started: float
     ) -> ExportConnectionContext:
@@ -395,6 +413,12 @@ class ExportSession(Session):
             code = deny_code or "CREDENTIAL_NOT_FOUND"
             await self._audit_denied(request_id, code, "认证已失效", sql, started)
             raise self._access_denied(code, request_id)
+        if not ip_matches(credential.source_ip, self._client_ip):
+            await self._audit_denied(
+                request_id, CREDENTIAL_IP_MISMATCH, "Credential source IP is no longer authorized",
+                sql, started,
+            )
+            raise self._access_denied(CREDENTIAL_IP_MISMATCH, request_id)
         try:
             principal, datasource = await self._services.credentials.resolve_principal(
                 credential

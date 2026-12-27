@@ -9,18 +9,19 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import Response
 
 from app.clock import utcnow
 from app.db.models import AdminLoginEvent, AdminUser
 from app.errors import CryptoError, ValidationError
-from app.security.crypto import decrypt_secret, encrypt_secret, verify_password
+from app.security.crypto import decrypt_secret, derive_key, encrypt_secret, hash_token, verify_password
 from app.security.totp import (
     generate_recovery_codes,
     generate_secret,
@@ -36,7 +37,8 @@ MFA_PENDING_MAX_AGE = 300
 MFA_PENDING_SALT = "dbgw-admin-mfa-pending"
 MFA_CODES_COOKIE = "gw_admin_mfa_codes"
 MFA_CODES_MAX_AGE = 300
-MFA_CODES_SALT = "dbgw-admin-mfa-codes"
+DEVICE_COOKIE = "gw_admin_device"
+TRUST_DAYS = 30
 
 LOGIN_STATUS_SUCCESS = "success"
 LOGIN_STATUS_CHALLENGE = "mfa_challenge"
@@ -73,19 +75,21 @@ def _recovery_hashes(admin: AdminUser) -> list[str]:
     return [item for item in values if isinstance(item, str)]
 
 
-def _clear_mfa(admin: AdminUser) -> None:
-    admin.totp_secret_cipher = None
-    admin.totp_confirmed_at = None
-    admin.totp_last_counter = None
-    admin.mfa_recovery_hashes = None
-
-
 @dataclass(frozen=True)
 class PendingMfa:
     admin_id: int
     username: str
     fingerprint: str
     client_ip: str
+    version: int
+    binding: str
+
+    def matches(self, admin: AdminUser) -> bool:
+        return (
+            admin.id == self.admin_id and admin.username == self.username
+            and self.version == admin.session_version and mfa_enabled(admin)
+            and self.binding == hash_token(admin.totp_secret_cipher)
+        )
 
 
 def _serializer(services) -> URLSafeTimedSerializer:
@@ -104,6 +108,8 @@ def set_pending_cookie(
         "uname": admin.username,
         "fp": fingerprint,
         "ip": client_ip,
+        "ver": admin.session_version,
+        "binding": hash_token(admin.totp_secret_cipher),
     }
     token = _serializer(services).dumps(payload)
     response.set_cookie(
@@ -135,7 +141,11 @@ def read_pending_cookie(request: Request, services) -> PendingMfa | None:
         return None
     if not isinstance(fingerprint, str) or not isinstance(client_ip, str):
         return None
+    if not isinstance(payload.get("ver"), int) or not isinstance(payload.get("binding"), str):
+        return None
     return PendingMfa(
+        version=payload["ver"],
+        binding=payload["binding"],
         admin_id=admin_id,
         username=username,
         fingerprint=fingerprint,
@@ -147,38 +157,48 @@ def clear_pending_cookie(response: Response) -> None:
     response.delete_cookie(MFA_PENDING_COOKIE, path="/admin")
 
 
-def set_codes_cookie(response: Response, codes: list[str], services) -> None:
-    """Hand freshly issued recovery codes to the one-time display page."""
-    token = URLSafeTimedSerializer(services.session_key, salt=MFA_CODES_SALT).dumps(
-        {"codes": codes}
+def _display_values(services, codes, display_key):
+    if not display_key:
+        return dict(mfa_display_hash=None, mfa_display_cipher=None, mfa_display_until=None)
+    # The random browser handle and session secret are both needed to decrypt the short-lived copy.
+    key = derive_key(services.mfa_key, display_key.encode())
+    return dict(
+        mfa_display_hash=hash_token(display_key),
+        mfa_display_cipher=encrypt_secret(json.dumps(codes), key),
+        mfa_display_until=utcnow() + timedelta(seconds=MFA_CODES_MAX_AGE),
     )
+
+
+def set_codes_cookie(response: Response, handle: str, services) -> None:
     response.set_cookie(
-        MFA_CODES_COOKIE,
-        token,
-        max_age=MFA_CODES_MAX_AGE,
-        httponly=True,
-        samesite="lax",
-        path="/admin",
-        secure=services.settings.cookie_secure,
+        MFA_CODES_COOKIE, handle, max_age=MFA_CODES_MAX_AGE, httponly=True,
+        samesite="strict", path="/admin", secure=services.settings.cookie_secure,
     )
 
 
-def read_codes_cookie(request: Request, services) -> list[str] | None:
-    token = request.cookies.get(MFA_CODES_COOKIE)
-    if not token:
+async def take_codes(request: Request, services, session) -> list[str] | None:
+    handle = request.cookies.get(MFA_CODES_COOKIE)
+    if not handle:
         return None
-    try:
-        payload = URLSafeTimedSerializer(services.session_key, salt=MFA_CODES_SALT).loads(
-            token, max_age=MFA_CODES_MAX_AGE
+    display_key = session.csrf + handle
+    valid = (
+        AdminUser.id == session.admin_id,
+        AdminUser.session_version == session.version,
+        AdminUser.mfa_display_hash == hash_token(display_key),
+        AdminUser.mfa_display_until > utcnow(),
+    )
+    async with services.session_factory() as db:
+        cipher = await db.scalar(select(AdminUser.mfa_display_cipher).where(*valid))
+        if not cipher:
+            return None
+        consumed = await db.execute(
+            update(AdminUser).where(*valid).values(**_display_values(services, None, None))
         )
-    except (BadSignature, SignatureExpired):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    codes = payload.get("codes")
-    if not isinstance(codes, list):
-        return None
-    return [code for code in codes if isinstance(code, str)]
+        if consumed.rowcount != 1:
+            return None
+        await db.commit()
+    key = derive_key(services.mfa_key, display_key.encode())
+    return json.loads(decrypt_secret(cipher, key))
 
 
 def clear_codes_cookie(response: Response) -> None:
@@ -192,6 +212,7 @@ async def record_login_event(
     fingerprint: str,
     user_agent: str,
     status: str,
+    trust_hash: str | None = None,
 ) -> None:
     """Persist one sign-in attempt; history failures never block authentication."""
     try:
@@ -203,6 +224,8 @@ async def record_login_event(
                     fingerprint=fingerprint[:64] or None,
                     user_agent=user_agent[:512] or None,
                     status=status[:16],
+                    trust_hash=trust_hash,
+                    trust_until=utcnow() + timedelta(days=TRUST_DAYS) if trust_hash else None,
                     created_at=utcnow(),
                 )
             )
@@ -211,19 +234,48 @@ async def record_login_event(
         logger.warning("记录管理员登录设备失败 admin_id=%s", admin_id, exc_info=True)
 
 
-async def is_known_device(
-    services, admin_id: int, fingerprint: str, client_ip: str
-) -> bool:
-    """True when this account already signed in successfully from the same fingerprint and IP.
+def device_hash(admin, handle: str) -> str:
+    return hash_token(f"{admin.session_version}:{admin.totp_secret_cipher}:{handle}")
 
-    A lookup failure is treated as unknown so the stricter path (MFA challenge) wins.
-    """
+
+async def revoke_trust(db, admin_id: int, event_id: int | None = None) -> int:
+    stmt = update(AdminLoginEvent).where(
+        AdminLoginEvent.admin_id == admin_id, AdminLoginEvent.trust_hash.is_not(None)
+    )
+    if event_id is not None:
+        stmt = stmt.where(AdminLoginEvent.id == event_id)
+    result = await db.execute(stmt.values(trust_hash=None, trust_until=None))
+    return result.rowcount
+
+
+async def trusted_devices(services, admin_id: int):
+    async with services.session_factory() as db:
+        return (await db.scalars(
+            select(AdminLoginEvent).where(
+                AdminLoginEvent.admin_id == admin_id,
+                AdminLoginEvent.trust_until > utcnow(),
+                AdminLoginEvent.trust_hash.is_not(None),
+            ).order_by(AdminLoginEvent.created_at.desc())
+        )).all()
+
+
+async def is_known_device(services, admin, fingerprint, client_ip, handle) -> bool:
+    """Only MFA-verified devices can skip a challenge. Unbound logins use history for hints."""
+    extra = []
+    if mfa_enabled(admin):
+        if not handle:
+            return False
+        extra = [
+            AdminLoginEvent.trust_hash == device_hash(admin, handle),
+            AdminLoginEvent.trust_until > utcnow(),
+        ]
     try:
         async with services.session_factory() as db:
             found = await db.scalar(
                 select(AdminLoginEvent.id)
                 .where(
-                    AdminLoginEvent.admin_id == admin_id,
+                    AdminLoginEvent.admin_id == admin.id,
+                    *extra,
                     AdminLoginEvent.fingerprint == fingerprint,
                     AdminLoginEvent.client_ip == client_ip,
                     AdminLoginEvent.status == LOGIN_STATUS_SUCCESS,
@@ -231,32 +283,25 @@ async def is_known_device(
                 .limit(1)
             )
     except SQLAlchemyError:
-        logger.warning("查询管理员登录设备失败 admin_id=%s", admin_id, exc_info=True)
+        logger.warning("查询管理员登录设备失败 admin_id=%s", admin.id, exc_info=True)
         return False
     return found is not None
 
 
-async def verify_second_factor(services, admin_id: int, code: str) -> bool:
+async def verify_second_factor(
+    services, admin_id: int, code: str, *, pending: PendingMfa | None = None,
+) -> bool:
     """Accept a TOTP code or an unused recovery code; persist the consumed step/digest."""
     async with services.session_factory() as db:
         admin = await db.get(AdminUser, admin_id)
         if admin is None or not mfa_enabled(admin):
             return False
-        secret = _decrypt_admin_secret(admin, services)
-        if secret:
-            counter = verify_totp(secret, code)
-            if counter is not None and counter > (admin.totp_last_counter or 0):
-                admin.totp_last_counter = counter
-                await db.commit()
-                return True
-        hashes = _recovery_hashes(admin)
-        digest = hash_recovery_code(code)
-        if digest in hashes:
-            hashes.remove(digest)
-            admin.mfa_recovery_hashes = json.dumps(hashes) if hashes else None
-            await db.commit()
-            return True
-        return False
+        if pending and not pending.matches(admin):
+            return False
+        if not await _consume_code_in_session(db, admin, code, services):
+            return False
+        await db.commit()
+        return True
 
 
 async def start_binding(services, admin_id: int) -> tuple[str, str]:
@@ -268,11 +313,24 @@ async def start_binding(services, admin_id: int) -> tuple[str, str]:
         if mfa_enabled(admin):
             raise ValidationError("当前账号已绑定认证器，请先关闭再重新绑定")
         secret = generate_secret()
-        admin.totp_secret_cipher = encrypt_secret(secret, services.mfa_key)
-        admin.totp_confirmed_at = None
-        admin.totp_last_counter = None
-        admin.mfa_recovery_hashes = None
-        admin.updated_at = utcnow()
+        result = await db.execute(
+            update(AdminUser)
+            .where(
+                AdminUser.id == admin.id,
+                AdminUser.session_version == admin.session_version,
+                AdminUser.totp_secret_cipher == admin.totp_secret_cipher,
+                AdminUser.totp_confirmed_at.is_(None),
+            )
+            .values(
+                totp_secret_cipher=encrypt_secret(secret, services.mfa_key),
+                totp_last_counter=None,
+                mfa_recovery_hashes=None,
+                updated_at=utcnow(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            raise ValidationError("认证器绑定尚未开始，请重新发起绑定")
         await db.commit()
         return secret, provisioning_uri(secret, admin.username)
 
@@ -289,7 +347,10 @@ async def pending_binding(services, admin_id: int) -> tuple[str, str] | None:
         return secret, provisioning_uri(secret, admin.username)
 
 
-async def confirm_binding(services, admin_id: int, code: str) -> list[str]:
+async def confirm_binding(
+    services, admin_id: int, code: str, *, display_key: str | None = None,
+    expected_version: int | None = None,
+) -> list[str]:
     """Validate the first code, enable MFA, and return fresh recovery codes."""
     async with services.session_factory() as db:
         admin = await db.get(AdminUser, admin_id)
@@ -297,6 +358,8 @@ async def confirm_binding(services, admin_id: int, code: str) -> list[str]:
             raise ValidationError("管理员不存在")
         if mfa_enabled(admin):
             raise ValidationError("当前账号已绑定认证器，请先关闭再重新绑定")
+        if expected_version is not None and admin.session_version != expected_version:
+            raise ValidationError("Admin session changed; sign in again")
         secret = _decrypt_admin_secret(admin, services)
         if secret is None:
             raise ValidationError("认证器绑定尚未开始，请重新发起绑定")
@@ -304,15 +367,35 @@ async def confirm_binding(services, admin_id: int, code: str) -> list[str]:
         if counter is None:
             raise ValidationError("验证码不正确")
         codes = generate_recovery_codes()
-        admin.totp_confirmed_at = utcnow()
-        admin.totp_last_counter = counter
-        admin.mfa_recovery_hashes = json.dumps([hash_recovery_code(item) for item in codes])
-        admin.updated_at = utcnow()
+        now = utcnow()
+        result = await db.execute(
+            update(AdminUser)
+            .where(
+                AdminUser.id == admin.id,
+                AdminUser.session_version == admin.session_version,
+                AdminUser.totp_secret_cipher == admin.totp_secret_cipher,
+                AdminUser.totp_confirmed_at.is_(None),
+            )
+            .values(
+                totp_confirmed_at=now,
+                session_version=admin.session_version + 1,
+                totp_last_counter=counter,
+                mfa_recovery_hashes=json.dumps([hash_recovery_code(item) for item in codes]),
+                updated_at=now,
+                **_display_values(services, codes, display_key),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            raise ValidationError("认证器绑定尚未开始，请重新发起绑定")
+        await revoke_trust(db, admin_id)
         await db.commit()
         return codes
 
 
-async def regenerate_recovery_codes(services, admin_id: int, password: str) -> list[str]:
+async def regenerate_recovery_codes(
+    services, admin_id: int, password: str, *, display_key: str | None = None
+) -> list[str]:
     """Replace every recovery code after re-checking the account password."""
     async with services.session_factory() as db:
         admin = await db.get(AdminUser, admin_id)
@@ -323,8 +406,24 @@ async def regenerate_recovery_codes(services, admin_id: int, password: str) -> l
         if not mfa_enabled(admin):
             raise ValidationError("尚未绑定认证器")
         codes = generate_recovery_codes()
-        admin.mfa_recovery_hashes = json.dumps([hash_recovery_code(item) for item in codes])
-        admin.updated_at = utcnow()
+        result = await db.execute(
+            update(AdminUser)
+            .where(
+                AdminUser.id == admin.id,
+                AdminUser.session_version == admin.session_version,
+                AdminUser.totp_secret_cipher == admin.totp_secret_cipher,
+                AdminUser.totp_confirmed_at.is_not(None),
+                AdminUser.mfa_recovery_hashes == admin.mfa_recovery_hashes,
+            )
+            .values(
+                mfa_recovery_hashes=json.dumps([hash_recovery_code(item) for item in codes]),
+                updated_at=utcnow(),
+                **_display_values(services, codes, display_key),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            raise ValidationError("认证器或恢复码已更新，请刷新后重试")
         await db.commit()
         return codes
 
@@ -339,27 +438,49 @@ async def disable_mfa(services, admin_id: int, password: str, code: str) -> None
             raise ValidationError("当前密码不正确")
         if not mfa_enabled(admin):
             return
-        if not await _consume_code_in_session(admin, code, services):
+        if not await _consume_code_in_session(db, admin, code, services, disable=True):
             raise ValidationError("验证码不正确")
-        _clear_mfa(admin)
-        admin.updated_at = utcnow()
+        await revoke_trust(db, admin_id)
         await db.commit()
 
 
-async def _consume_code_in_session(admin: AdminUser, code: str, services) -> bool:
+async def _consume_code_in_session(
+    db: AsyncSession, admin: AdminUser, code: str, services, *, disable: bool = False
+) -> bool:
+    """Consume against the current binding atomically, including when disabling MFA."""
+    stmt = update(AdminUser).where(
+        AdminUser.id == admin.id,
+        AdminUser.session_version == admin.session_version,
+        AdminUser.totp_secret_cipher == admin.totp_secret_cipher,
+        AdminUser.totp_confirmed_at.is_not(None),
+    )
     secret = _decrypt_admin_secret(admin, services)
-    if secret:
-        counter = verify_totp(secret, code)
-        if counter is not None and counter > (admin.totp_last_counter or 0):
-            admin.totp_last_counter = counter
-            return True
-    hashes = _recovery_hashes(admin)
-    digest = hash_recovery_code(code)
-    if digest in hashes:
-        hashes.remove(digest)
-        admin.mfa_recovery_hashes = json.dumps(hashes) if hashes else None
-        return True
-    return False
+    counter = verify_totp(secret, code) if secret else None
+    if counter is not None:
+        stmt = stmt.where(or_(
+            AdminUser.totp_last_counter.is_(None), AdminUser.totp_last_counter < counter
+        )).values(totp_last_counter=counter)
+    else:
+        hashes = _recovery_hashes(admin)
+        digest = hash_recovery_code(code)
+        if digest not in hashes:
+            return False
+        remaining = [item for item in hashes if item != digest]
+        # Compare the original JSON to avoid restoring codes consumed or rotated meanwhile.
+        stmt = stmt.where(AdminUser.mfa_recovery_hashes == admin.mfa_recovery_hashes).values(
+            mfa_recovery_hashes=json.dumps(remaining) if remaining else None
+        )
+    if disable:
+        stmt = stmt.where(AdminUser.password_hash == admin.password_hash).values(
+            **_display_values(services, None, None),
+            totp_secret_cipher=None,
+            totp_confirmed_at=None,
+            totp_last_counter=None,
+            mfa_recovery_hashes=None,
+            updated_at=utcnow(),
+        )
+    result = await db.execute(stmt.execution_options(synchronize_session=False))
+    return result.rowcount == 1
 
 
 @dataclass(frozen=True)

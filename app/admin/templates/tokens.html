@@ -71,6 +71,19 @@
   <div class="card-head">
     <h2>{{ t("token.list_title") }}</h2>
   </div>
+  <form method="get" action="/admin/tokens" class="form-row">
+    <label class="field">{{ t("token.search") }}<input name="q" type="search" maxlength="64" value="{{ search }}"></label>
+    <label class="field">{{ t("common.status") }}
+      <select name="status">
+        {% for value, key in [('', 'common.all'), ('enabled','common.enabled'), ('disabled','common.disabled'), ('expired','token.status_expired')] %}
+        <option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ t(key) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn btn-secondary" type="submit">{{ t("audit.filter") }}</button>
+    <a href="/admin/tokens">{{ t("audit.reset") }}</a>
+    <span class="muted">{{ t("common.total", n=total|default(rows|length)) }}</span>
+  </form>
   {% if rows %}
   <div class="table-wrap">
     <table class="table">
@@ -124,11 +137,18 @@
       </tbody>
     </table>
   </div>
+  {% if pages and pages > 1 %}
+  <div class="pagination">
+    {% if page > 1 %}<a href="{{ prev_url }}">{{ t("common.prev") }}</a>{% endif %}
+    <span>{{ t("common.page_of", page=page, pages=pages) }}</span>
+    {% if page < pages %}<a href="{{ next_url }}">{{ t("common.next") }}</a>{% endif %}
+  </div>
+  {% endif %}
   {% else %}
   <p class="empty">{{ t("token.empty") }}</p>
   {% endif %}
 </section>
 {% endblock %}
 {% block scripts %}
-<script src="/admin/static/token_scope.js?v=20261207"></script>
+<script type="module" src="/admin/static/token_scope.js?v=20261228"></script>
 {% endblock %}

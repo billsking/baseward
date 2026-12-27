@@ -412,3 +412,30 @@ async def test_library_level_all_tables_allows_existing_and_new_tables(env):
 
         failed, payload = await _exec(session, env, "SELECT * FROM extra_table")
         assert failed is False, payload
+
+
+async def test_review_scope_nested_window_and_implicit_join(env):
+    scope = await _users_scope(env, ["phone"], tables=["users", "orders"])
+    token, _ = await env.services.tokens.create("review-scoped", scope)
+    async with mcp_session(env, token=token) as session:
+        failed, payload = await _exec(session, env, "SELECT u.phone FROM users u JOIN orders o USING (id)")
+        assert failed and _error(payload)["code"] == "FIELD_DENIED"
+    scope = await _users_scope(env, ["phone"])
+    token, _ = await env.services.tokens.create("review-window", scope)
+    async with mcp_session(env, token=token) as session:
+        failed, payload = await _exec(
+            session, env,
+            "SELECT ROW_NUMBER() OVER w FROM users WINDOW w AS (ORDER BY (SELECT MAX(id) FROM orders))",
+        )
+        assert failed and _error(payload)["code"] == "TABLE_DENIED"
+
+
+async def test_review_derived_union_masks_second_branch(env):
+    async with mcp_session(env) as session:
+        failed, payload = await _exec(
+            session, env,
+            "SELECT value FROM (SELECT 'public' AS value UNION ALL SELECT phone AS p FROM users) x",
+        )
+        assert not failed, payload
+        assert payload["masked_columns"] == ["value"]
+        assert all(row[0] not in {"13800138000", "13600136000"} for row in payload["rows"])

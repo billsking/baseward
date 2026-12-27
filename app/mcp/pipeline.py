@@ -259,20 +259,56 @@ def _utc_iso(value: datetime) -> str:
     return value.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+READ_BATCH_SIZE = 32
+
+
+def _append_rows(output: list, rows, cap: int, used: int) -> tuple[int, bool]:
+    for row in rows:
+        converted = [json_safe(value) for value in row]
+        if cap > 0:
+            used += len(json.dumps(converted, ensure_ascii=False).encode("utf-8"))
+            if used > cap:
+                return used, True
+        output.append(converted)
+    return used, False
+
+
 def _truncate_by_bytes(rows: list[tuple], cap: int) -> tuple[list[list], bool]:
-    """JSON-safe conversion plus UTF-8 byte trimming; returns (converted and clamped rows, whether the byte cap was hit)."""
-    converted = [[json_safe(value) for value in row] for row in rows]
-    if cap <= 0:
-        return converted, False
-    kept: list[list] = []
-    total = 0
-    for row in converted:
-        size = len(json.dumps(row, ensure_ascii=False).encode("utf-8"))
-        if total + size > cap:
-            return kept, True
-        kept.append(row)
-        total += size
-    return kept, False
+    kept = []
+    _, truncated = _append_rows(kept, rows, cap, 0)
+    return kept, truncated
+
+
+def _read_batches(conn, services, prepared):
+    """Run via AsyncConnection.run_sync to stream raw driver SQL without bind parsing."""
+    result = conn.exec_driver_sql(
+        _literal_sql(prepared.exec_sql),
+        execution_options={"stream_results": True, "max_row_buffer": READ_BATCH_SIZE},
+    )
+    columns = list(result.keys())
+    cap = services.settings.mcp_result_max_bytes
+    rows = []
+    used = 0
+    while True:
+        remaining = prepared.row_cap - len(rows) if prepared.row_cap else None
+        size = min(READ_BATCH_SIZE, remaining + 1) if remaining is not None else READ_BATCH_SIZE
+        batch = result.fetchmany(size)
+        over_rows = remaining is not None and len(batch) > remaining
+        masked, masked_columns = apply_masking(
+            prepared.plan, columns, batch[:remaining] if over_rows else batch, services.mask_key
+        )
+        used, over_bytes = _append_rows(rows, masked, cap, used)
+        if over_rows or over_bytes:
+            # Closing an unbuffered cursor drains unread rows. Discard the connection instead.
+            if over_rows:
+                # SELECT/UNION was limited to row_cap + 1 by the policy pipeline.
+                result.close()
+            else:
+                conn.invalidate()
+            return columns, rows, masked_columns, "rows" if over_rows else "bytes"
+        if len(batch) < size:
+            result.close()
+            return columns, rows, masked_columns, None
 
 
 def _sample_code(host: str, port: int, user: str, database: str, sql: str) -> str:
@@ -551,24 +587,13 @@ async def _execute_read(
                         _literal_sql(databases.use_statement(prepared.database))
                     )
                     thread_id = await _connection_id(conn)
-                    result = await conn.exec_driver_sql(_literal_sql(prepared.exec_sql))
-                    columns = list(result.keys())
-                    raw_rows = result.fetchall()
+                    columns, rows, masked_columns, truncated_reason = await conn.run_sync(
+                        _read_batches, services, prepared
+                    )
             except TimeoutError:
                 await _kill_query(engine, thread_id)
                 await _invalidate(conn)
                 raise
-        if prepared.row_cap and len(raw_rows) > prepared.row_cap:
-            # The extra row fetched at the SQL layer is used only to detect truncation and is not returned to the client.
-            raw_rows = raw_rows[: prepared.row_cap]
-            truncated_reason = "rows"
-        masked_rows, masked_columns = apply_masking(
-            prepared.plan, columns, raw_rows, services.mask_key
-        )
-        rows, byte_truncated = _truncate_by_bytes(
-            masked_rows, services.settings.mcp_result_max_bytes
-        )
-        truncated_reason = truncated_reason or ("bytes" if byte_truncated else None)
         duration = await query_pipeline.conclude_success(
             services, prepared, len(rows)
         )
@@ -972,6 +997,7 @@ async def describe_datasource(
                     terms,
                     search_scope,
                     allowed_tables,
+                    column_scope=column_scope,
                     unrestricted_databases=unrestricted_databases,
                 ),
             )

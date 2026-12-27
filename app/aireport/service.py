@@ -441,25 +441,33 @@ class AiReportService:
         now = utcnow()
         trigger = row.trigger_type
         requested_by = row.requested_by or "system"
+        success = failure is None and result is not None and credentials is not None
+        values = {
+            "finished_at": now,
+            "duration_ms": duration_ms,
+            "status": "success" if success else "failed",
+            "model": credentials.model if credentials is not None else None,
+            "stats_json": json.dumps(payload, ensure_ascii=False) if payload is not None else None,
+        }
+        if success:
+            values.update(
+                content=result.content,
+                prompt_tokens=result.prompt_tokens,
+                completion_tokens=result.completion_tokens,
+            )
+        else:
+            failure = failure or "未知错误"
+            values["error_message"] = failure
+
         async with self._session_factory() as session:
-            stored = await session.get(AiReport, report_id)
-            if stored is None:
+            # A timeout cleanup can win while the LLM request is in flight.
+            changed = await session.execute(
+                update(AiReport)
+                .where(AiReport.id == report_id, AiReport.status == "running")
+                .values(**values)
+            )
+            if changed.rowcount != 1:
                 return
-            stored.finished_at = now
-            stored.duration_ms = duration_ms
-            if failure is None and result is not None and credentials is not None:
-                stored.status = "success"
-                stored.content = result.content
-                stored.model = credentials.model
-                stored.prompt_tokens = result.prompt_tokens
-                stored.completion_tokens = result.completion_tokens
-                stored.stats_json = json.dumps(payload, ensure_ascii=False) if payload else None
-            else:
-                stored.status = "failed"
-                stored.error_message = failure or "未知错误"
-                stored.model = credentials.model if credentials is not None else None
-                if payload is not None:
-                    stored.stats_json = json.dumps(payload, ensure_ascii=False)
             await session.commit()
 
         await self._audit.record_ai_report(

@@ -32,6 +32,9 @@ ERROR_MESSAGES: dict[str, str] = {
         "Authenticator binding has not started; please start it again"
     ),
     "当前密码不正确": "The current password is incorrect",
+    "认证器或恢复码已更新，请刷新后重试": (
+        "The authenticator or recovery codes have changed. Refresh and try again."
+    ),
     "尚未绑定认证器": "No authenticator is bound yet",
     "管理库暂时不可用，请稍后重试": "The management database is unavailable; please try again later",
     # Datasources

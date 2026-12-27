@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 20
+CLEANUP_SECONDS = 60
 
 
 def _next_fire(expression: str, after: datetime) -> datetime | None:
@@ -32,10 +33,6 @@ async def _fire(services: "Services", config: AiReportConfig, fire_time: datetim
     if not config.configured:
         logger.warning("AI 报告已启用但接口配置不完整，跳过本次生成")
         return
-    try:
-        await reporter.fail_stale_runs()
-    except Exception:  # noqa: BLE001 - stale cleanup is best-effort before the due check
-        logger.exception("AI 报告中断任务清理失败")
     if await reporter.has_active_scheduled():
         logger.warning("上一份定时 AI 报告仍在生成，跳过本次触发")
         return
@@ -59,16 +56,19 @@ async def _fire(services: "Services", config: AiReportConfig, fire_time: datetim
 
 async def report_loop(services: "Services", stop_event: asyncio.Event) -> None:
     """Re-read settings every tick; fire once per cron slot (a unique slot row dedupes replicas)."""
-    try:
-        stale = await services.ai_reports.fail_stale_runs()
-        if stale:
-            logger.info("AI 报告：%s 个中断任务已标记为失败", stale)
-    except Exception:  # noqa: BLE001 - startup cleanup must not kill the loop
-        logger.exception("AI 报告中断任务清理失败")
-
+    next_cleanup = 0.0
     cron_expression: str | None = None
     next_fire: datetime | None = None
     while not stop_event.is_set():
+        now = asyncio.get_running_loop().time()
+        if now >= next_cleanup:
+            try:
+                stale = await services.ai_reports.fail_stale_runs()
+                if stale:
+                    logger.info("AI 报告：%s 个中断任务已标记为失败", stale)
+            except Exception:
+                logger.exception("AI 报告中断任务清理失败")
+            next_cleanup = now + CLEANUP_SECONDS
         config: AiReportConfig | None = None
         try:
             config = await services.ai_reports.get_config()

@@ -256,6 +256,7 @@ def describe_column_tables_query(
     database: str | Sequence[str] | None,
     allowed_tables: Sequence[tuple[str, str]] | None,
     *,
+    column_scope=None,
     unrestricted_databases: Sequence[str] = (),
     limit: int = FETCH_LIMIT,
 ) -> tuple[str, list] | None:
@@ -281,6 +282,9 @@ def describe_column_tables_query(
     )
     sql += scope_sql
     params.extend(scope_params)
+    column_sql, column_params = _column_scope_clause(column_scope)
+    sql += column_sql
+    params.extend(column_params)
     term_sql, term_params = _term_clause(
         terms,
         [

@@ -7,12 +7,13 @@ dropped when the test ends.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
 import re
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine
+from sse_starlette import sse
 
 from app.config import Settings
 from app.main import create_app
@@ -202,7 +204,23 @@ async def _drop_databases(engine, names: list[str]) -> None:
 
 
 @pytest.fixture
-async def env(test_config) -> GatewayEnv:
+async def sse_lifecycle():
+    """ASGITransport runs without a server shutdown signal on each isolated test loop."""
+    existing = asyncio.all_tasks()
+    yield
+    # Only stop the SSE library's loop watcher. Leave other leaked tasks visible.
+    watcher_code = getattr(getattr(sse, "_shutdown_watcher", None), "__code__", None)
+    if watcher_code is None:
+        return
+    for task in asyncio.all_tasks() - existing:
+        if getattr(task.get_coro(), "cr_code", None) is watcher_code:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+@pytest.fixture
+async def env(test_config, sse_lifecycle) -> GatewayEnv:
     config = test_config
     suffix = secrets.token_hex(4)
     prefix = config["prefix"][:36]
@@ -560,8 +578,6 @@ async def wait_deny_reason(
     timeout: float = 5.0,
     database_name: str | None = None,
 ) -> None:
-    import asyncio
-
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     sql = (
@@ -587,8 +603,6 @@ async def wait_success_database(
     event_type: str = "mysql_export",
     timeout: float = 5.0,
 ) -> None:
-    import asyncio
-
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     sql = (

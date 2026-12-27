@@ -171,6 +171,8 @@ GATEWAY_MCP_EXPORT_AUTO_ISSUE=true              # 默认开
 
 每张凭证都带一个 `source_ip`（单个地址，或逗号/换行分隔的多个地址），握手时比对 TCP 连接的来源地址，**不在列表内直接 1045**（与其余凭证类拒绝同码，具体原因只进审计 `CREDENTIAL_IP_MISMATCH`）。三条签发路径都绑：
 
+修改凭证绑定 IP 后，已建立的连接也会在下一次业务查询、USE 或元数据请求时重新校验凭证和源 IP，旧地址不再允许访问。
+
 | 签发路径 | 绑定值 |
 | --- | --- |
 | MCP 截断自动交接 | 本次 MCP 请求的来源 IP |
@@ -192,7 +194,7 @@ GATEWAY_MCP_EXPORT_AUTO_ISSUE=true              # 默认开
 - `USE <其他库>`：必须同时满足**已暴露**与**该 Token 已授权**，否则拒绝：
   - 库已被移出可访问清单 → 1235 `DATABASE_NOT_EXPOSED`
   - 已暴露但该 Token 无该库任何授权 → 1235 `DATABASE_DENIED`
-- `USE` 成功后，未限定表名的 SQL、策略与授权判定、脱敏规则、上游执行与审计都按这个当前库计算；元数据（`SHOW TABLES` / `DESCRIBE` / `COM_FIELD_LIST`）随当前库变化，schema 缓存按「数据源 + 库」重建。
+- `USE` 成功后，未限定表名的 SQL、策略与授权判定、脱敏规则、上游执行与审计都按这个当前库计算；元数据（`SHOW TABLES` / `DESCRIBE` / `COM_FIELD_LIST`）随当前库变化，schema 根据当前凭证、库和授权实时重新加载。
 - 连接时目标库已被移出可访问清单：登录成功，但下一条语句即 1235 `DATABASE_NOT_EXPOSED`（denied 审计记该库），不会被静默改到其他库。
 - agent 自动签发的凭证恒只读；管理端手动签发的凭证按库级读写策略执行（可写库允许 DML，DDL 仍拒绝），写语句的受影响行数见审计。
 

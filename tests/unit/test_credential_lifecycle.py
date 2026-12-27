@@ -192,3 +192,28 @@ async def test_update_source_ip_rejects_short_term_credential(env) -> None:
         await env.credentials.update_source_ip(
             credential_id, "10.0.0.2", "admin", "127.0.0.1"
         )
+
+
+async def test_effective_status_and_database_pagination(env):
+    key = await _seed_credential(env)
+    rows, total, page = await env.credentials.list_page(5, 1)
+    assert (rows[0].status, total, page) == ("active", 1, 1)
+    async with env.factory() as db:
+        cred = await db.get(ExportCredential, key)
+        ds = await db.get(DataSource, cred.datasource_id)
+        token = await db.get(ApiToken, cred.token_id)
+        ds.enabled = 0
+        await db.commit()
+        assert (await env.credentials.get_view(key)).status == "datasource_disabled"
+        token.expires_at = utcnow() - timedelta(seconds=1)
+        await db.commit()
+        assert (await env.credentials.list_all())[0].status == "token_expired"
+        token.enabled = 0
+        await db.commit()
+        assert (await env.credentials.get_view(key)).status == "token_disabled"
+    rows, total, page = await env.credentials.list_page(
+        2, 1, search=rows[0].account_name, status="token_disabled"
+    )
+    assert (total, page, rows[0].id) == (1, 1, key)
+    assert await env.credentials.list_page(1, 1, status="active") == ([], 0, 1)
+    assert await env.credentials.list_page(1, 1, search="%") == ([], 0, 1)
