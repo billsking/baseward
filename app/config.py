@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     admin_login_lock_seconds: int = Field(default=900, ge=10, le=86400)
     # Admin session cookie slides while used; this caps how long an abandoned session survives.
     admin_session_idle_minutes: int = Field(default=30, ge=1, le=1440)
+    # TOTP enforcement for admins that bound an authenticator: off disables it, change asks
+    # only when the browser fingerprint or client IP differs from a known successful sign-in,
+    # always asks on every sign-in.
+    admin_mfa_mode: str = "change"
     log_level: str = "INFO"
     # text keeps the human-readable format; json emits one object per line for log shippers.
     log_format: str = "text"
@@ -162,6 +166,14 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_health_interval(cls, value: int) -> int:
         return validate_health_interval(value)
+
+    @field_validator("admin_mfa_mode")
+    @classmethod
+    def _validate_admin_mfa_mode(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"off", "change", "always"}:
+            raise ValueError("GATEWAY_ADMIN_MFA_MODE must be off, change or always")
+        return normalized
 
     @field_validator("trusted_proxies")
     @classmethod

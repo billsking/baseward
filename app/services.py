@@ -74,6 +74,7 @@ class Services:
         )
         self.mask_key = derive_key(settings.master_key_bytes, b"dbgw-mask")
         self.session_key = derive_key(settings.master_key_bytes, b"dbgw-session")
+        self.mfa_key = derive_key(settings.master_key_bytes, b"dbgw-admin-mfa")
         self.trusted_proxies = parse_allow_networks(settings.trusted_proxies, strict=True)[0]
         self._export_context: Any = None
         self._export_limiter: Any = None

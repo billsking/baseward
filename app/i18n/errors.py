@@ -22,6 +22,17 @@ ERROR_MESSAGES: dict[str, str] = {
     "旧密码不正确": "The current password is incorrect",
     "新密码不能与旧密码相同": "The new password must differ from the current one",
     "用户名或密码错误": "Incorrect username or password",
+    "验证已过期，请重新登录": "Verification expired; please sign in again",
+    "登录环境已变化，请重新登录": "The sign-in environment changed; please sign in again",
+    "验证码不正确": "Incorrect verification code",
+    "当前账号已绑定认证器，请先关闭再重新绑定": (
+        "This account already has an authenticator; disable it before binding again"
+    ),
+    "认证器绑定尚未开始，请重新发起绑定": (
+        "Authenticator binding has not started; please start it again"
+    ),
+    "当前密码不正确": "The current password is incorrect",
+    "尚未绑定认证器": "No authenticator is bound yet",
     "管理库暂时不可用，请稍后重试": "The management database is unavailable; please try again later",
     # Datasources
     "数据源不存在": "Datasource not found",

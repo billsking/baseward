@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Admin MFA: an administrator can bind a TOTP authenticator by scanning a QR code on the
+  settings page (manual key entry stays available as a fallback) and receives eight one-time
+  recovery codes. Every sign-in records the browser fingerprint (hashed from request headers)
+  and client IP in the new `admin_login_event` table; when that pair differs from a known
+  successful sign-in, the current TOTP or a recovery code is required. A stolen password alone
+  therefore cannot sign in from a new device. `GATEWAY_ADMIN_MFA_MODE`
+  (`off` / `change` / `always`, default `change`) controls enforcement, and accounts without a
+  bound authenticator are allowed through with a risk note in the audit log. TOTP time steps are
+  persisted to reject replays (migration `015_admin_mfa.sql`).
 - Controlled plaintext export: `GATEWAY_ALLOW_UNMASKED_EXPORT` (default off) plus a per-credential
   `mask_mode`. An admin can check "plaintext export" when issuing a credential, or grant the
   capability to a token so an agent may call `issue_export_credential(..., unmask=true)`; the

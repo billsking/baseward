@@ -17,6 +17,39 @@
 </section>
 
 <section class="card narrow">
+  <div class="card-head"><h2>{{ t("settings.mfa_title") }}</h2></div>
+  <p class="muted">{{ t("settings.mfa_hint") }}</p>
+  {% if mfa_mode == "off" %}
+  <p class="muted small">{{ t("settings.mfa_mode_off") }}</p>
+  {% endif %}
+  {% if mfa.enabled %}
+  <p>{{ t("settings.mfa_enabled", time=mfa.confirmed_at|dt) }}</p>
+  <p class="muted small">{{ t("settings.mfa_recovery_left", count=mfa.recovery_left) }}</p>
+  <p class="muted small">{{ t("settings.mfa_rebind_hint") }}</p>
+  <hr class="divider">
+  <form method="post" action="/admin/settings/mfa/recovery" class="stack">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <p class="muted small">{{ t("settings.mfa_regenerate_hint") }}</p>
+    <label class="field"><span>{{ t("settings.current_password") }}</span><input type="password" name="password" autocomplete="current-password" required></label>
+    <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("settings.mfa_submit_recovery") }}</button></div>
+  </form>
+  <hr class="divider">
+  <form method="post" action="/admin/settings/mfa/disable" class="stack">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <p class="muted small">{{ t("settings.mfa_disable_hint") }}</p>
+    <label class="field"><span>{{ t("settings.current_password") }}</span><input type="password" name="password" autocomplete="current-password" required></label>
+    <label class="field"><span>{{ t("settings.mfa_code") }}</span><input type="text" name="code" autocomplete="one-time-code" maxlength="32" required></label>
+    <div class="form-actions"><button type="submit" class="btn btn-danger">{{ t("settings.mfa_submit_disable") }}</button></div>
+  </form>
+  {% else %}
+  <form method="post" action="/admin/settings/mfa/setup" class="stack">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("settings.mfa_bind") }}</button></div>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card narrow">
   <div class="card-head"><h2>{{ t("settings.audit_retention") }}</h2></div>
   <p class="muted">{{ t("settings.retention_hint") }}</p>
   <form method="post" action="/admin/settings/retention" class="stack">

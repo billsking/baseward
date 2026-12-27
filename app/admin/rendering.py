@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+import qrcode
+import qrcode.image.svg
 from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 from starlette.responses import Response
@@ -39,6 +42,11 @@ MESSAGES = {
     "credential_renew_denied": "flash.credential_renew_denied",
     "credential_source_ip_updated": "flash.credential_source_ip_updated",
     "password_changed": "flash.password_changed",
+    "mfa_enabled": "flash.mfa_enabled",
+    "mfa_disabled": "flash.mfa_disabled",
+    "mfa_recovery_regenerated": "flash.mfa_recovery_regenerated",
+    "mfa_setup_missing": "flash.mfa_setup_missing",
+    "unbound_device_change": "flash.unbound_device_change",
     "retention_saved": "flash.retention_saved",
     "health_saved": "flash.health_saved",
     "allowlist_saved": "flash.allowlist_saved",
@@ -83,6 +91,19 @@ def _language_url(request: Request, locale: str) -> str:
 
 
 templates.env.globals["language_url"] = _language_url
+
+
+def qr_svg(data: str) -> str:
+    """Inline SVG QR code, so the CSP needs neither external images nor scripts."""
+    image = qrcode.make(
+        data,
+        image_factory=qrcode.image.svg.SvgPathImage,
+        box_size=10,
+        border=2,
+    )
+    buffer = io.BytesIO()
+    image.save(buffer)
+    return buffer.getvalue().decode("utf-8")
 
 
 def message_context(request: Request) -> dict[str, Any]:
@@ -152,6 +173,23 @@ def render_login(
     return render(
         request,
         "login.html",
+        {
+            "session": None,
+            "error": translate_error(error) if error else error,
+            **message_context(request),
+        },
+        status_code=status_code,
+    )
+
+
+def render_mfa_login(
+    request: Request,
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    return render(
+        request,
+        "login_mfa.html",
         {
             "session": None,
             "error": translate_error(error) if error else error,

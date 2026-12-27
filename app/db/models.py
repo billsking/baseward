@@ -33,8 +33,34 @@ class AdminUser(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(100), nullable=False)
     session_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # TOTP secret encrypted with a purpose-derived subkey; a pending binding has no confirmed_at yet.
+    totp_secret_cipher: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    totp_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Highest accepted TOTP time step, so a captured code cannot be replayed.
+    totp_last_counter: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # JSON array of SHA-256 recovery-code digests; used codes are removed on success.
+    mfa_recovery_hashes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class AdminLoginEvent(Base):
+    """One admin sign-in attempt; the browser fingerprint and IP drive change detection."""
+
+    __tablename__ = "admin_login_event"
+    __table_args__ = (Index("idx_admin_login_admin", "admin_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(AutoId, primary_key=True, autoincrement=True)
+    admin_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admin_user.id", ondelete="CASCADE"), nullable=False
+    )
+    client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    # "success" marks a completed sign-in (the only status used for device matching);
+    # "mfa_challenge" and "mfa_failed" keep an audit trail of interrupted attempts.
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class DataSource(Base):

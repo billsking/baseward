@@ -375,6 +375,8 @@ def test_render_settings():
                 language="zh-CN",
             ),
             "ai_report_default_prompt": "默认提示词",
+            "mfa": SimpleNamespace(enabled=False, confirmed_at=None, recovery_left=0),
+            "mfa_mode": "change",
         },
     )
     body = response.body.decode()

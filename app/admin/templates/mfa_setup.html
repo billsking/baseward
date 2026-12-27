@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("page.mfa_setup") }}</h1>
+</div>
+
+<section class="card narrow">
+  <div class="card-head"><h2>{{ t("settings.mfa_title") }}</h2></div>
+  <p class="muted">{{ t("settings.mfa_setup_hint") }}</p>
+  <div class="qr-frame">{{ qr_svg|safe }}</div>
+  <details class="mfa-manual">
+    <summary>{{ t("settings.mfa_manual_toggle") }}</summary>
+    <label class="field">
+      <span>{{ t("settings.mfa_secret") }}</span>
+      <input id="mfa-secret" type="text" value="{{ secret }}" readonly spellcheck="false" class="mono">
+    </label>
+    <label class="field">
+      <span>{{ t("settings.mfa_uri") }}</span>
+      <input id="mfa-uri" type="text" value="{{ uri }}" readonly spellcheck="false" class="mono">
+    </label>
+  </details>
+  <form method="post" action="/admin/settings/mfa/confirm" class="stack">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <label class="field">
+      <span>{{ t("settings.mfa_code") }}</span>
+      <input type="text" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required>
+    </label>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">{{ t("settings.mfa_confirm") }}</button>
+      <a class="btn btn-ghost" href="/admin/settings">{{ t("nav.settings") }}</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

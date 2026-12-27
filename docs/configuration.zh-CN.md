@@ -19,6 +19,7 @@
 | `GATEWAY_ADMIN_LOGIN_WINDOW_SECONDS` | 否 | `300` | 管理员登录失败计数窗口（10-86400） |
 | `GATEWAY_ADMIN_LOGIN_LOCK_SECONDS` | 否 | `900` | 登录失败过多后的临时锁定时长（10-86400）；计数在进程内，多 worker 各自限速 |
 | `GATEWAY_ADMIN_SESSION_IDLE_MINUTES` | 否 | `30` | 管理台会话空闲超时（1-1440）分钟；有操作会自动续期，绝对有效期仍为 8 小时 |
+| `GATEWAY_ADMIN_MFA_MODE` | 否 | `change` | 已绑定认证器的管理员账号的 TOTP 校验时机：`off` 从不校验；`change` 在浏览器指纹或客户端 IP 与历史成功登录不一致时校验；`always` 每次登录都校验。每次登录的指纹与 IP 都会写入 `admin_login_event` |
 | `GATEWAY_LOG_LEVEL` | 否 | `INFO` | 日志级别 |
 | `GATEWAY_LOG_FORMAT` | 否 | `text` | `text` 为人类可读格式；`json` 让应用自身的日志每行输出一个 JSON 对象，含 `ts`、`level`、`logger`、`message`、`request_id`（uvicorn 自己的启动/访问日志仍为纯文本） |
 | `GATEWAY_METRICS_ENABLED` | 否 | `false` | 在 `/metrics` 暴露 Prometheus 指标（HTTP、MCP 工具调用、在途调用数、连接池占用）；关闭时该路由不存在 |

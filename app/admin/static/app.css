@@ -248,6 +248,13 @@ a:hover { text-decoration: underline; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field > span { font-size: 13px; color: #334155; font-weight: 500; }
 .field .hint { font-style: normal; color: var(--muted); font-weight: 400; font-size: 12px; }
+.check { display: inline-flex; align-items: flex-start; gap: 6px; cursor: pointer; }
+.check input[type="checkbox"] { width: auto; flex: none; margin: 2px 0 0; }
+.qr-frame { display: inline-flex; padding: 12px; margin: 4px 0 12px; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; }
+.qr-frame svg { display: block; width: 180px; height: 180px; }
+.mfa-manual { margin: 0 0 14px; }
+.mfa-manual summary { cursor: pointer; color: #2563eb; font-size: 13px; }
+.mfa-manual[open] summary { margin-bottom: 10px; }
 .field input, .field select, .field textarea {
   border: 1px solid #cbd5e1;
   border-radius: 7px;

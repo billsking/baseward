@@ -19,6 +19,7 @@
 | `GATEWAY_ADMIN_LOGIN_WINDOW_SECONDS` | No | `300` | Failure-counting window for admin sign-in (10-86400) |
 | `GATEWAY_ADMIN_LOGIN_LOCK_SECONDS` | No | `900` | Temporary lock duration after too many failed admin sign-ins (10-86400); counters are per process, so multiple workers throttle independently |
 | `GATEWAY_ADMIN_SESSION_IDLE_MINUTES` | No | `30` | Idle timeout for the admin session cookie (1-1440); activity slides it, and the absolute lifetime stays 8 hours |
+| `GATEWAY_ADMIN_MFA_MODE` | No | `change` | TOTP enforcement for admin accounts that bound an authenticator: `off` never asks, `change` asks when the browser fingerprint or client IP differs from a known successful sign-in, `always` asks on every sign-in. Every sign-in's fingerprint and IP are stored in `admin_login_event` |
 | `GATEWAY_LOG_LEVEL` | No | `INFO` | Log level |
 | `GATEWAY_LOG_FORMAT` | No | `text` | `text` keeps the human-readable format; `json` emits one JSON object per line for application loggers with `ts`, `level`, `logger`, `message`, `request_id` (uvicorn's own startup/access lines stay plain text) |
 | `GATEWAY_METRICS_ENABLED` | No | `false` | Serve Prometheus metrics at `/metrics` (HTTP, MCP tool calls, in-flight calls, pool occupancy); disabled means the route does not exist |

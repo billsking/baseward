@@ -350,16 +350,24 @@ class AuditService:
         success: bool,
         reason: str | None = None,
     ) -> None:
-        """Admin sign-in outcome; passwords never reach the audit, and failures are best effort."""
+        """Admin sign-in outcome; passwords never reach the audit, and failures are best effort.
+
+        On success a supplied reason is kept as a risk note (for example an unbound account
+        signing in from a new device); without one, successful rows carry no deny_reason.
+        """
         now = utcnow()
 
         def build(rid: str) -> AuditLog:
+            if reason:
+                deny_reason = reason[:512]
+            else:
+                deny_reason = None if success else "INVALID_CREDENTIALS"
             return AuditLog(
                 request_id=rid,
                 event_type="admin_login",
                 user_name=(username or "").strip()[:64] or "unknown",
                 status="success" if success else "denied",
-                deny_reason=None if success else (reason or "INVALID_CREDENTIALS")[:512],
+                deny_reason=deny_reason,
                 client_ip=client_ip[:64] if client_ip else None,
                 created_at=now,
                 finished_at=now,

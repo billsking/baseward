@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="auth-wrap">
+  <div class="card auth-card">
+    <h1 class="auth-title">
+      <img class="auth-logo" src="/admin/static/baseward-logo.png" alt="{{ t('app.title') }}" width="1316" height="414">
+    </h1>
+    <p class="muted">{{ t("login.mfa_hint") }}</p>
+    <form method="post" action="/admin/login/mfa" class="stack">
+      <label class="field">
+        <span>{{ t("login.mfa_code") }}</span>
+        <input type="text" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required autofocus>
+      </label>
+      <button type="submit" class="btn btn-primary btn-block">{{ t("login.mfa_submit") }}</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

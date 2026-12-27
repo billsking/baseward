@@ -12,11 +12,19 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.admin.rendering import message_context, render, render_error, render_login
+from app.admin.rendering import (
+    message_context,
+    qr_svg,
+    render,
+    render_error,
+    render_login,
+    render_mfa_login,
+)
 from app.aireport.analyzer import default_system_prompt
 from app.aireport.service import validate_manual_period
 from app.clock import SHANGHAI, utcnow
 from app.credentials.service import CREDENTIAL_KIND_LONG, CREDENTIAL_KIND_SHORT
+from app.db.models import AdminUser
 from app.datasources import databases as databases_module
 from app.datasources.health import HEALTH_INTERVAL_SETTING_KEY
 from app.errors import (
@@ -32,6 +40,7 @@ from app.masking.rules import AUTO_RULES, PATTERNS, STRICTNESS, detect_auto
 from app.netallow import save_many
 from app.netip import client_ip_from_scope
 from app.observability import new_request_id
+from app.security import admin_mfa
 from app.security.admin_auth import (
     AdminSession,
     authenticate_admin,
@@ -42,6 +51,7 @@ from app.security.admin_auth import (
     require_admin,
     verify_csrf,
 )
+from app.security.fingerprint import browser_fingerprint, user_agent
 from app.services import Services
 
 logger = logging.getLogger(__name__)
@@ -202,6 +212,17 @@ async def login_page(request: Request) -> Response:
     return render_login(request)
 
 
+@router.get("/login/mfa")
+async def login_mfa_page(request: Request) -> Response:
+    services = _services(request)
+    if read_session(request, services) is not None:
+        return RedirectResponse("/admin", status_code=302)
+    pending = admin_mfa.read_pending_cookie(request, services)
+    if pending is None or not _pending_matches_request(pending, request):
+        return render_login(request, "验证已过期，请重新登录", status_code=401)
+    return render_mfa_login(request)
+
+
 @router.post("/login")
 async def login_submit(request: Request) -> Response:
     services = _services(request)
@@ -210,6 +231,8 @@ async def login_submit(request: Request) -> Response:
     password = str(form.get("password") or "")
     client_ip = _client_ip(request)
     request_id = new_request_id()
+    fingerprint = browser_fingerprint(request)
+    agent = user_agent(request)
 
     retry_after = services.login_guard.retry_after(username, client_ip)
     if retry_after:
@@ -251,9 +274,46 @@ async def login_submit(request: Request) -> Response:
             )
         return render_login(request, "用户名或密码错误", status_code=401)
 
+    mode = services.settings.admin_mfa_mode
+    known_device = await admin_mfa.is_known_device(
+        services, admin.id, fingerprint, client_ip
+    )
+    if admin_mfa.mfa_enabled(admin) and (
+        mode == "always" or (mode == "change" and not known_device)
+    ):
+        await admin_mfa.record_login_event(
+            services,
+            admin.id,
+            client_ip,
+            fingerprint,
+            agent,
+            admin_mfa.LOGIN_STATUS_CHALLENGE,
+        )
+        response = RedirectResponse("/admin/login/mfa", status_code=303)
+        admin_mfa.set_pending_cookie(response, admin, fingerprint, client_ip, services)
+        logger.info("管理员 %s 需要二次验证 ip=%s", admin.username, client_ip)
+        return response
+
     services.login_guard.reset(username, client_ip)
-    await services.audit.record_admin_login(request_id, admin.username, client_ip, True)
-    response = RedirectResponse("/admin", status_code=302)
+    note = None
+    if not admin_mfa.mfa_enabled(admin) and not known_device and mode != "off":
+        note = admin_mfa.NOTE_UNBOUND_DEVICE_CHANGE
+        logger.warning(
+            "管理员 %s 从未知设备登录且未绑定 MFA ip=%s", admin.username, client_ip
+        )
+    await admin_mfa.record_login_event(
+        services,
+        admin.id,
+        client_ip,
+        fingerprint,
+        agent,
+        admin_mfa.LOGIN_STATUS_SUCCESS,
+    )
+    await services.audit.record_admin_login(
+        request_id, admin.username, client_ip, True, note
+    )
+    location = "/admin?msg=unbound_device_change" if note else "/admin"
+    response = RedirectResponse(location, status_code=302)
     create_session(response, admin, services)
     logger.info(
         "管理员登录成功 username=%s ip=%s request_id=%s",
@@ -262,6 +322,101 @@ async def login_submit(request: Request) -> Response:
         request_id,
     )
     return response
+
+
+@router.post("/login/mfa")
+async def login_mfa_submit(request: Request) -> Response:
+    services = _services(request)
+    form = await request.form()
+    code = str(form.get("code") or "")
+    client_ip = _client_ip(request)
+    request_id = new_request_id()
+    fingerprint = browser_fingerprint(request)
+    agent = user_agent(request)
+
+    pending = admin_mfa.read_pending_cookie(request, services)
+    if pending is None:
+        return render_login(request, "验证已过期，请重新登录", status_code=401)
+    if pending.client_ip != client_ip or pending.fingerprint != fingerprint:
+        return render_login(request, "登录环境已变化，请重新登录", status_code=401)
+
+    retry_after = services.login_guard.retry_after(pending.username, client_ip)
+    if retry_after:
+        logger.warning(
+            "管理员二次验证被锁定 username=%s ip=%s retry_after=%s",
+            pending.username,
+            client_ip,
+            retry_after,
+        )
+        return render_mfa_login(
+            request, t("login.locked", seconds=retry_after), status_code=429
+        )
+
+    try:
+        verified = await admin_mfa.verify_second_factor(
+            services, pending.admin_id, code
+        )
+    except SQLAlchemyError:
+        logger.exception("管理端二次验证查询管理库失败")
+        return render_mfa_login(
+            request, "管理库暂时不可用，请稍后重试", status_code=503
+        )
+    if not verified:
+        locked_for = services.login_guard.record_failure(pending.username, client_ip)
+        await services.audit.record_admin_login(
+            request_id, pending.username, client_ip, False, "MFA_INVALID"
+        )
+        await admin_mfa.record_login_event(
+            services,
+            pending.admin_id,
+            client_ip,
+            fingerprint,
+            agent,
+            admin_mfa.LOGIN_STATUS_FAILED,
+        )
+        logger.warning(
+            "管理员二次验证失败 username=%s ip=%s", pending.username, client_ip
+        )
+        if locked_for:
+            return render_mfa_login(
+                request, t("login.locked", seconds=locked_for), status_code=429
+            )
+        return render_mfa_login(request, "验证码不正确", status_code=401)
+
+    async with services.session_factory() as db:
+        admin = await db.get(AdminUser, pending.admin_id)
+    if admin is None or admin.username != pending.username:
+        return render_login(request, "验证已过期，请重新登录", status_code=401)
+
+    services.login_guard.reset(pending.username, client_ip)
+    await admin_mfa.record_login_event(
+        services,
+        admin.id,
+        client_ip,
+        fingerprint,
+        agent,
+        admin_mfa.LOGIN_STATUS_SUCCESS,
+    )
+    await services.audit.record_admin_login(
+        request_id, admin.username, client_ip, True
+    )
+    response = RedirectResponse("/admin", status_code=302)
+    admin_mfa.clear_pending_cookie(response)
+    create_session(response, admin, services)
+    logger.info(
+        "管理员二次验证通过 username=%s ip=%s request_id=%s",
+        admin.username,
+        client_ip,
+        request_id,
+    )
+    return response
+
+
+def _pending_matches_request(pending, request: Request) -> bool:
+    return (
+        pending.client_ip == _client_ip(request)
+        and pending.fingerprint == browser_fingerprint(request)
+    )
 
 
 @router.post("/logout")
@@ -2047,8 +2202,8 @@ async def report_download(request: Request, report_id: int) -> Response:
     )
 
 
-async def _settings_context(services) -> dict:
-    """Settings page data: audit retention, health-check interval, AI reports, and both entrypoints' effective allowlists."""
+async def _settings_context(services, admin_id: int) -> dict:
+    """Settings page data: audit retention, health-check interval, AI reports, MFA, and both entrypoints' effective allowlists."""
     allowlists = []
     for allowlist in (services.export_allowlist, services.mcp_allowlist):
         allowlists.append(allowlist.view(await allowlist.snapshot()))
@@ -2066,6 +2221,8 @@ async def _settings_context(services) -> dict:
             if ai_report.language == "en"
             else "settings.ai_report_language_zh"
         ),
+        "mfa": await admin_mfa.mfa_state(services, admin_id),
+        "mfa_mode": services.settings.admin_mfa_mode,
     }
 
 
@@ -2075,7 +2232,7 @@ async def _settings_page(
     context = {
         "session": session,
         "page_title": t("page.settings"),
-        **(await _settings_context(services)),
+        **(await _settings_context(services, session.admin_id)),
     }
     if error is not None:
         context["error"] = error
@@ -2110,6 +2267,137 @@ async def settings_password(request: Request) -> Response:
     response = RedirectResponse("/admin/login?msg=password_changed", status_code=302)
     clear_session(response)
     return response
+
+
+# ---------- Admin MFA (TOTP) ----------
+
+
+async def _mfa_setup_page(
+    request: Request, services, session, error: str | None = None, status_code: int = 200
+) -> Response:
+    pending = await admin_mfa.pending_binding(services, session.admin_id)
+    if pending is None:
+        return RedirectResponse("/admin/settings?msg=mfa_setup_missing", status_code=302)
+    secret, uri = pending
+    context = {
+        "session": session,
+        "page_title": t("page.mfa_setup"),
+        "secret": secret,
+        "uri": uri,
+        "qr_svg": qr_svg(uri),
+        **message_context(request),
+    }
+    if error is not None:
+        context["error"] = error
+    return _page(request, "mfa_setup.html", context, status_code=status_code)
+
+
+@router.post("/settings/mfa/setup")
+async def settings_mfa_setup(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    await _secured_form(request, session)
+    try:
+        await admin_mfa.start_binding(services, session.admin_id)
+    except ValidationError as exc:
+        return await _settings_page(request, services, session, str(exc), 400)
+    logger.info("管理员 %s 发起认证器绑定 ip=%s", session.username, _client_ip(request))
+    return RedirectResponse("/admin/settings/mfa/setup", status_code=303)
+
+
+@router.get("/settings/mfa/setup")
+async def settings_mfa_setup_page(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    return await _mfa_setup_page(request, services, session)
+
+
+@router.post("/settings/mfa/confirm")
+async def settings_mfa_confirm(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    form = await _secured_form(request, session)
+    code = str(form.get("code") or "")
+    try:
+        codes = await admin_mfa.confirm_binding(services, session.admin_id, code)
+    except ValidationError as exc:
+        return await _mfa_setup_page(request, services, session, str(exc), 400)
+    client_ip = _client_ip(request)
+    await services.audit.record_setting_change(
+        "admin_mfa", "disabled", "enabled", session.username, client_ip
+    )
+    logger.info("管理员 %s 已绑定认证器 ip=%s", session.username, client_ip)
+    response = RedirectResponse(
+        "/admin/settings/mfa/codes?msg=mfa_enabled", status_code=303
+    )
+    admin_mfa.set_codes_cookie(response, codes, services)
+    return response
+
+
+@router.get("/settings/mfa/codes")
+async def settings_mfa_codes(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    codes = admin_mfa.read_codes_cookie(request, services)
+    if codes is None:
+        return RedirectResponse("/admin/settings", status_code=302)
+    response = _page(
+        request,
+        "mfa_codes.html",
+        {
+            "session": session,
+            "page_title": t("page.mfa_codes"),
+            "codes": codes,
+            **message_context(request),
+        },
+    )
+    admin_mfa.clear_codes_cookie(response)
+    return response
+
+
+@router.post("/settings/mfa/recovery")
+async def settings_mfa_recovery(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    form = await _secured_form(request, session)
+    password = str(form.get("password") or "")
+    try:
+        codes = await admin_mfa.regenerate_recovery_codes(
+            services, session.admin_id, password
+        )
+    except ValidationError as exc:
+        return await _settings_page(request, services, session, str(exc), 400)
+    await services.audit.record_setting_change(
+        "admin_mfa_recovery",
+        "-",
+        f"{len(codes)} codes",
+        session.username,
+        _client_ip(request),
+    )
+    response = RedirectResponse(
+        "/admin/settings/mfa/codes?msg=mfa_recovery_regenerated", status_code=303
+    )
+    admin_mfa.set_codes_cookie(response, codes, services)
+    return response
+
+
+@router.post("/settings/mfa/disable")
+async def settings_mfa_disable(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    form = await _secured_form(request, session)
+    password = str(form.get("password") or "")
+    code = str(form.get("code") or "")
+    try:
+        await admin_mfa.disable_mfa(services, session.admin_id, password, code)
+    except ValidationError as exc:
+        return await _settings_page(request, services, session, str(exc), 400)
+    client_ip = _client_ip(request)
+    await services.audit.record_setting_change(
+        "admin_mfa", "enabled", "disabled", session.username, client_ip
+    )
+    logger.info("管理员 %s 已关闭认证器 ip=%s", session.username, client_ip)
+    return RedirectResponse("/admin/settings?msg=mfa_disabled", status_code=302)
 
 
 @router.post("/settings/retention")

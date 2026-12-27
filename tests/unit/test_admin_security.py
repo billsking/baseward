@@ -192,7 +192,7 @@ async def test_successful_login_is_audited_and_clears_failures(settings) -> None
                 data={"username": "admin", "password": "admin-test-123"},
             )
             assert success.status_code == 302
-            assert success.headers["location"] == "/admin"
+            assert success.headers["location"] == "/admin?msg=unbound_device_change"
 
     # The failed attempt was cleared, so a new failure does not immediately trigger the lock.
     async with app.state.services.session_factory() as session:

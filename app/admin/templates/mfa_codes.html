@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("page.mfa_codes") }}</h1>
+</div>
+
+<section class="card narrow">
+  <div class="card-head"><h2>{{ t("settings.mfa_codes_title") }}</h2></div>
+  <p class="muted">{{ t("settings.mfa_codes_hint") }}</p>
+  <pre class="sql report-content">{% for code in codes %}{{ code }}
+{% endfor %}</pre>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="/admin/settings">{{ t("nav.settings") }}</a>
+  </div>
+</section>
+{% endblock %}

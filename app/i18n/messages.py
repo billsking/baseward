@@ -63,6 +63,15 @@ MESSAGES: dict[str, dict[str, str]] = {
     "login.password": {"zh-CN": "密码", "en": "Password"},
     "login.submit": {"zh-CN": "登录", "en": "Sign in"},
     "login.locked": {"zh-CN": "登录失败次数过多，请在 {seconds} 秒后重试", "en": "Too many failed attempts. Try again in {seconds} seconds."},
+    "login.mfa_hint": {
+        "zh-CN": "当前设备或 IP 与上次登录不同，请输入认证器中的 6 位验证码；也可使用一个恢复码。",
+        "en": "This device or IP differs from your last sign-in. Enter the 6-digit code from your authenticator, or use a recovery code.",
+    },
+    "login.mfa_code": {
+        "zh-CN": "验证码或恢复码",
+        "en": "Verification or recovery code",
+    },
+    "login.mfa_submit": {"zh-CN": "验证", "en": "Verify"},
     # Pages
     "page.dashboard": {"zh-CN": "仪表盘", "en": "Dashboard"},
     "page.datasources": {"zh-CN": "数据源", "en": "Datasources"},
@@ -82,6 +91,8 @@ MESSAGES: dict[str, dict[str, str]] = {
     "page.reports": {"zh-CN": "AI 审计报告", "en": "AI audit reports"},
     "page.report_detail": {"zh-CN": "AI 审计报告详情", "en": "AI audit report"},
     "page.settings": {"zh-CN": "设置", "en": "Settings"},
+    "page.mfa_setup": {"zh-CN": "绑定认证器", "en": "Bind authenticator"},
+    "page.mfa_codes": {"zh-CN": "恢复码", "en": "Recovery codes"},
     # Flash messages
     "flash.datasource_created": {"zh-CN": "数据源已创建", "en": "Datasource created"},
     "flash.datasource_updated": {"zh-CN": "数据源已保存", "en": "Datasource saved"},
@@ -143,6 +154,23 @@ MESSAGES: dict[str, dict[str, str]] = {
     "flash.password_changed": {
         "zh-CN": "密码已修改，请使用新密码重新登录",
         "en": "Password changed; sign in with the new password",
+    },
+    "flash.mfa_enabled": {
+        "zh-CN": "认证器已绑定，请妥善保存下方的恢复码",
+        "en": "Authenticator bound; store the recovery codes below",
+    },
+    "flash.mfa_disabled": {"zh-CN": "已关闭双因素认证", "en": "Two-factor authentication disabled"},
+    "flash.mfa_recovery_regenerated": {
+        "zh-CN": "恢复码已重新生成，旧恢复码全部失效",
+        "en": "Recovery codes regenerated; all previous codes are now invalid",
+    },
+    "flash.mfa_setup_missing": {
+        "zh-CN": "没有待完成的认证器绑定，请重新发起",
+        "en": "No pending authenticator binding; please start again",
+    },
+    "flash.unbound_device_change": {
+        "zh-CN": "检测到新设备或 IP 登录，当前账号尚未绑定认证器，建议尽快在设置页绑定 MFA",
+        "en": "Sign-in from a new device or IP detected. This account has no authenticator yet; bind MFA on the settings page as soon as possible.",
     },
     "flash.retention_saved": {"zh-CN": "审计保留天数已保存", "en": "Audit retention saved"},
     "flash.health_saved": {
@@ -725,6 +753,57 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "After a successful change every signed-in session is invalidated and must sign in again.",
     },
     "settings.change_password_submit": {"zh-CN": "修改密码", "en": "Change password"},
+    "settings.mfa_title": {"zh-CN": "双因素认证（MFA）", "en": "Two-factor authentication (MFA)"},
+    "settings.mfa_hint": {
+        "zh-CN": "绑定认证器后，当登录的浏览器指纹或 IP 与历史登录不一致时，需要输入动态验证码。登录指纹与 IP 会记录在审计日志中。",
+        "en": "After binding an authenticator, signing in from a browser fingerprint or IP not seen before requires a one-time code. Sign-in fingerprints and IPs are recorded in the audit log.",
+    },
+    "settings.mfa_mode_off": {
+        "zh-CN": "当前已通过 GATEWAY_ADMIN_MFA_MODE=off 关闭双因素校验，绑定信息会保留但不会生效。",
+        "en": "Two-factor enforcement is disabled via GATEWAY_ADMIN_MFA_MODE=off; the binding is kept but not enforced.",
+    },
+    "settings.mfa_enabled": {
+        "zh-CN": "已启用：绑定时间 {time}",
+        "en": "Enabled; bound at {time}",
+    },
+    "settings.mfa_recovery_left": {
+        "zh-CN": "剩余恢复码：{count} 个",
+        "en": "Recovery codes left: {count}",
+    },
+    "settings.mfa_bind": {"zh-CN": "绑定认证器", "en": "Bind authenticator"},
+    "settings.mfa_rebind_hint": {
+        "zh-CN": "如需更换认证器，请先关闭双因素认证再重新绑定。",
+        "en": "To replace the authenticator, disable two-factor authentication first, then bind again.",
+    },
+    "settings.mfa_regenerate": {"zh-CN": "重新生成恢复码", "en": "Regenerate recovery codes"},
+    "settings.mfa_regenerate_hint": {
+        "zh-CN": "重新生成后旧恢复码立即失效，需输入当前密码确认。",
+        "en": "Regenerating invalidates every previous code; confirm with the current password.",
+    },
+    "settings.mfa_disable": {"zh-CN": "关闭双因素认证", "en": "Disable two-factor authentication"},
+    "settings.mfa_disable_hint": {
+        "zh-CN": "关闭后登录将不再要求动态验证码，需输入当前密码和验证码确认。",
+        "en": "Disabling removes the one-time code requirement at sign-in; confirm with the current password and a code.",
+    },
+    "settings.mfa_code": {"zh-CN": "验证码或恢复码", "en": "Verification or recovery code"},
+    "settings.mfa_submit_recovery": {"zh-CN": "生成新恢复码", "en": "Generate new codes"},
+    "settings.mfa_submit_disable": {"zh-CN": "确认关闭", "en": "Confirm disable"},
+    "settings.mfa_setup_hint": {
+        "zh-CN": "使用认证器 App 扫描下方二维码，然后输入 App 显示的 6 位验证码完成绑定。",
+        "en": "Scan the QR code below with your authenticator app, then enter the 6-digit code it shows to finish binding.",
+    },
+    "settings.mfa_manual_toggle": {
+        "zh-CN": "无法扫码？手动输入密钥",
+        "en": "Cannot scan? Enter the key manually",
+    },
+    "settings.mfa_secret": {"zh-CN": "密钥", "en": "Secret"},
+    "settings.mfa_uri": {"zh-CN": "otpauth 链接", "en": "otpauth link"},
+    "settings.mfa_confirm": {"zh-CN": "完成绑定", "en": "Finish binding"},
+    "settings.mfa_codes_title": {"zh-CN": "恢复码（仅显示一次）", "en": "Recovery codes (shown once)"},
+    "settings.mfa_codes_hint": {
+        "zh-CN": "请将恢复码保存在安全位置。每个恢复码只能使用一次，认证器丢失时可替代动态验证码登录。",
+        "en": "Store these codes somewhere safe. Each code works once and can replace the one-time code if you lose the authenticator.",
+    },
     "settings.audit_retention": {"zh-CN": "审计保留", "en": "Audit retention"},
     "settings.retention_hint": {
         "zh-CN": "每日 03:00（Asia/Shanghai）自动清理；也可立即手动清理。",

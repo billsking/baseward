@@ -45,7 +45,8 @@ async def test_unauthenticated_and_login_flow(env):
         data={"username": env.admin_user, "password": env.admin_password},
     )
     assert ok.status_code == 302
-    assert ok.headers["location"] == "/admin"
+    # The fresh account has no bound authenticator, so its first sign-in is flagged as a new device.
+    assert ok.headers["location"] == "/admin?msg=unbound_device_change"
     assert COOKIE_NAME in env.client.cookies
 
     dashboard = await env.client.get("/admin")
