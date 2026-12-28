@@ -67,10 +67,10 @@
           <td class="mono small">{{ row.database_name or '—' }}</td>
           <td>{{ row.tool or '—' }}</td>
           <td><span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span></td>
-          <td class="mono small">{{ row.deny_reason or '—' }}</td>
+          <td class="mono small">{{ deny_label(row.deny_reason) if row.deny_reason else '—' }}</td>
           <td class="mono">{% if row.duration_ms is not none %}{{ row.duration_ms }} ms{% else %}—{% endif %}</td>
           <td class="mono">{{ row.row_count if row.row_count is not none else '—' }}</td>
-          <td><a class="link" href="/admin/audit/{{ row.request_id }}">{{ t("common.details") }}</a></td>
+          <td><a class="link" href="/admin/audit/{{ row.request_id }}{% if request.url.query %}?back={{ ('/admin/audit?' ~ request.url.query)|urlencode }}{% endif %}">{{ t("common.details") }}</a></td>
         </tr>
         {% endfor %}
       </tbody>

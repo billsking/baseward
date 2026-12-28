@@ -133,8 +133,10 @@ async def test_admin_creates_and_edits_scoped_token(env):
             "scope_payload": _scope_payload(env, ds.id, "users", ["phone"]),
         },
     )
-    assert created.status_code == 200
-    assert "新 Token 已创建" in created.text
+    assert created.status_code == 303
+    issued = await env.client.get(created.headers["location"])
+    assert issued.status_code == 200
+    assert "新 Token 已创建" in issued.text
 
     row = next(
         item
@@ -188,9 +190,15 @@ async def test_admin_creates_and_edits_scoped_token(env):
         {"phone", "email"}
     )
 
-    unrestricted = await env.client.post(
+    incomplete = await env.client.post(
         f"/admin/tokens/{row.id}/scope",
         data={"_csrf": csrf, "scope_payload": ""},
+    )
+    assert incomplete.status_code == 400
+    assert (await env.services.tokens.scope_for(row.id)) == scope
+    unrestricted = await env.client.post(
+        f"/admin/tokens/{row.id}/scope",
+        data={"_csrf": csrf, "scope_ds_mode": "all", "scope_payload": "{}"},
     )
     assert unrestricted.status_code == 302
     assert not (await env.services.tokens.scope_for(row.id)).restricted
@@ -277,7 +285,8 @@ async def test_admin_saves_tristate_scope(env):
             "scope_payload": json.dumps(payload),
         },
     )
-    assert created.status_code == 200
+    assert created.status_code == 303
+    assert (await env.client.get(created.headers["location"])).status_code == 200
     row = next(
         item
         for item in await env.services.tokens.list_all()

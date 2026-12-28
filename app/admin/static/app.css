@@ -175,6 +175,7 @@ a:hover { text-decoration: underline; }
   cursor: help;
 }
 .health-flag svg { width: 18px; height: 18px; display: block; }
+.health-flag:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 50%; }
 .health-flag.health-ok { color: var(--success); }
 .health-flag.health-bad { color: var(--danger); }
 
@@ -806,3 +807,8 @@ pre.report-content {
   .form-row { flex-direction: column; }
   .form-row > .align-end { align-self: flex-start; }
 }
+.admin-password-reset { text-align: left; margin-top: 6px; }
+.admin-password-reset summary { display: inline-block; list-style: none; cursor: pointer; }
+.admin-password-reset summary::-webkit-details-marker { display: none; }
+.admin-password-reset[open] summary { margin-bottom: 8px; }
+.admin-password-reset form { min-width: 230px; margin-top: 6px; }

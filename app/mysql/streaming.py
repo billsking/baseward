@@ -28,6 +28,7 @@ from app.query.pipeline import (
     conclude_interrupted,
     conclude_success,
 )
+from app.i18n import t, using_locale
 
 logger = logging.getLogger(__name__)
 
@@ -43,18 +44,20 @@ CLIENT_DISCONNECTED = "CLIENT_DISCONNECTED"
 
 # Audit reasons (§6.3) and client error codes are different sets: limits return EXPORT_*_LIMIT.
 _LIMIT_CODE = {ROW_LIMIT: "EXPORT_ROW_LIMIT", TIME_LIMIT: "EXPORT_TIME_LIMIT"}
-_LIMIT_MESSAGE = {
-    "EXPORT_ROW_LIMIT": "导出结果行数达到上限",
-    "EXPORT_TIME_LIMIT": "导出耗时达到上限",
+_LIMIT_MESSAGE_KEY = {
+    "EXPORT_ROW_LIMIT": "export.limit_rows_reached",
+    "EXPORT_TIME_LIMIT": "export.limit_time_reached",
 }
 
 
 class ExportAborted(MysqlError):
     """Carry abort information: the generator is consumed by the library and can only become an error packet via the protocol layer's `MysqlError`."""
 
-    def __init__(self, reason: str, sent: int, request_id: str) -> None:
+    def __init__(self, reason: str, sent: int, request_id: str, locale: str | None = None) -> None:
         code = _LIMIT_CODE.get(reason, CLIENT_DISCONNECTED)
-        message = f"{_LIMIT_MESSAGE.get(code, '客户端已断开')}（已发送 {sent} 行）"
+        with using_locale(locale or "zh-CN"):
+            reason_text = t(_LIMIT_MESSAGE_KEY.get(code, "export.client_disconnected"))
+            message = t("export.limit_sent", reason=reason_text, sent=sent)
         super().__init__(format_message(code, message, request_id), ErrorCode.UNKNOWN_ERROR)
         self.reason = reason
         self.sent = sent
@@ -180,10 +183,16 @@ async def stream_rows(
             session.release_quota()
             await close_cursor(
                 cursor_cm,
-                failure or (ExportAborted(reason, sent, prepared.request_id) if reason else None),
+                failure or (
+                    ExportAborted(reason, sent, prepared.request_id, getattr(settings, "mcp_language", None) or "zh-CN")
+                    if reason
+                    else None
+                ),
             )
     if reason is not None:
-        raise ExportAborted(reason, sent, prepared.request_id)
+        raise ExportAborted(
+            reason, sent, prepared.request_id, getattr(settings, "mcp_language", None) or "zh-CN"
+        )
 
 
 async def close_cursor(cursor_cm: Any, failure: BaseException | None = None) -> None:

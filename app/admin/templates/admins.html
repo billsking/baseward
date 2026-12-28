@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("page.admins") }}</h1>
+</div>
+
+<section class="card narrow">
+  <div class="card-head"><h2>{{ t("admin.create_title") }}</h2></div>
+  <p class="muted">{{ t("admin.create_hint") }}</p>
+  <form method="post" action="/admin/admins/new" class="stack">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <div class="form-grid">
+      <label class="field">
+        <span>{{ t("admin.username") }}</span>
+        <input type="text" name="username" maxlength="64" autocomplete="off" required>
+      </label>
+      <label class="field">
+        <span>{{ t("admin.role") }}</span>
+        <select name="role">
+          {% for role in roles %}
+          <option value="{{ role }}" {% if role == 'operator' %}selected{% endif %}>{{ role_labels[role] }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">
+        <span>{{ t("admin.initial_password") }}</span>
+        <input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+      </label>
+      <label class="field">
+        <span>{{ t("admin.confirm_password") }}</span>
+        <input type="password" name="confirm_password" minlength="8" maxlength="128" autocomplete="new-password" required>
+      </label>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">{{ t("common.create") }}</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>{{ t("admin.list_title") }}</h2><span class="muted">{{ t("common.total", n=admins|length) }}</span></div>
+  <p class="muted">{{ t("admin.lifecycle_hint") }}</p>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{ t("admin.username") }}</th>
+          <th>{{ t("admin.role") }}</th>
+          <th>{{ t("common.status") }}</th>
+          <th>{{ t("token.table.created") }}</th>
+          <th class="right">{{ t("common.actions") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in admins %}
+        <tr>
+          <td class="strong">
+            {{ row.username }}
+            {% if row.id == session.admin_id %}<span class="badge badge-readonly">{{ t("admin.self_badge") }}</span>{% endif %}
+          </td>
+          <td>
+            <form method="post" action="/admin/admins/{{ row.id }}/role" class="inline-form">
+              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <select name="role" {% if row.id == session.admin_id %}disabled{% endif %}>
+                {% for role in roles %}
+                <option value="{{ role }}" {% if row.role == role %}selected{% endif %}>{{ role_labels[role] }}</option>
+                {% endfor %}
+              </select>
+              {% if row.id != session.admin_id %}
+              <button type="submit" class="btn btn-small btn-secondary">{{ t("common.save") }}</button>
+              {% endif %}
+            </form>
+          </td>
+          <td>
+            {% if row.enabled %}<span class="badge badge-success">{{ t("common.enabled") }}</span>{% else %}<span class="badge badge-disabled">{{ t("common.disabled") }}</span>{% endif %}
+          </td>
+          <td class="mono">{{ row.created_at|dt }}</td>
+          <td class="right actions">
+            {% if row.id != session.admin_id %}
+            {% if row.enabled %}
+            <form method="post" action="/admin/admins/{{ row.id }}/status" class="inline-form" data-confirm="{{ t('admin.confirm_disable', username=row.username) }}">
+              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <input type="hidden" name="enabled" value="0">
+              <button type="submit" class="btn btn-small btn-danger">{{ t("common.disabled") }}</button>
+            </form>
+            {% else %}
+            <form method="post" action="/admin/admins/{{ row.id }}/status" class="inline-form">
+              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <input type="hidden" name="enabled" value="1">
+              <button type="submit" class="btn btn-small btn-secondary">{{ t("common.enabled") }}</button>
+            </form>
+            {% endif %}
+            {% endif %}
+            <details class="admin-password-reset">
+              <summary class="btn btn-small btn-secondary">{{ t("admin.reset_password") }}</summary>
+              <form method="post" action="/admin/admins/{{ row.id }}/password" class="stack">
+                <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+                <label class="field">
+                  <span>{{ t("admin.new_password") }}</span>
+                  <input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+                </label>
+                <label class="field">
+                  <span>{{ t("admin.confirm_password") }}</span>
+                  <input type="password" name="confirm_password" minlength="8" maxlength="128" autocomplete="new-password" required>
+                </label>
+                <p class="muted small">{{ t("admin.reset_password_hint") }}</p>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-small">{{ t("admin.reset_password") }}</button>
+                </div>
+              </form>
+            </details>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted small">{{ t("admin.self_change_hint") }}</p>
+</section>
+{% endblock %}

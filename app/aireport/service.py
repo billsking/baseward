@@ -21,7 +21,7 @@ from app.audit.service import AuditService
 from app.clock import SHANGHAI, utcnow
 from app.db.models import AiReport, SystemSetting
 from app.errors import CryptoError, ValidationError
-from app.i18n import normalize_locale
+from app.i18n import normalize_locale, t, using_locale
 from app.security.crypto import decrypt_secret, derive_key, encrypt_secret
 
 logger = logging.getLogger(__name__)
@@ -83,9 +83,11 @@ class AiReportConfig:
 
 def validate_manual_period(period_start: datetime, period_end: datetime) -> None:
     if period_start >= period_end:
-        raise ValidationError("开始时间必须早于结束时间")
+        raise ValidationError(t("error.aireport.period_order"))
     if period_end - period_start > MAX_MANUAL_RANGE:
-        raise ValidationError("手动报告的统计窗口最长 31 天")
+        raise ValidationError(
+            t("error.aireport.period_range", days=MAX_MANUAL_RANGE.days)
+        )
 
 
 def _safe_int(value: str | None, default: int) -> int:
@@ -102,7 +104,7 @@ def _limit_text(text: str, limit: int) -> str:
 
 def _prompt_label(value: str) -> str:
     """Audit summary for the prompt: never dump thousands of characters into the audit list."""
-    return f"自定义（{len(value)} 字符）" if value else "默认"
+    return t("aireport.audit_custom", count=len(value)) if value else t("aireport.audit_default")
 
 
 class AiReportService:
@@ -116,6 +118,20 @@ class AiReportService:
         self._audit = audit
         self._key = derive_key(master_key, b"dbgw-ai-report")
         self._tasks: set[asyncio.Task[None]] = set()
+
+    async def close(self) -> None:
+        """Cancel and await tracked generation tasks before the database engine is disposed.
+
+        Untracked tasks would otherwise keep running across shutdown, call session_factory()
+        after engine.dispose() and leave aiosqlite connections attached to closed event loops.
+        """
+        tasks = list(self._tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.clear()
 
     # ---------- configuration ----------
 
@@ -160,27 +176,35 @@ class AiReportService:
         try:
             schedule = parse_cron(cron)
         except ValueError as exc:
-            raise ValidationError(f"Cron 表达式不合法：{exc}") from exc
+            raise ValidationError(t("error.aireport.cron_invalid", error=exc)) from exc
         if schedule.next_fire(datetime.now(SHANGHAI)) is None:
-            raise ValidationError("Cron 表达式在未来一年内不会触发，请检查日期/月份组合")
+            raise ValidationError(t("error.aireport.cron_never_fires"))
         if not 1 <= lookback_hours <= MAX_LOOKBACK_HOURS:
-            raise ValidationError(f"回看窗口必须为 1-{MAX_LOOKBACK_HOURS} 小时")
+            raise ValidationError(
+                t("error.aireport.lookback_range", max=MAX_LOOKBACK_HOURS)
+            )
         base_url = (base_url or "").strip().rstrip("/")
         if len(base_url) > BASE_URL_LIMIT:
-            raise ValidationError(f"接口地址不能超过 {BASE_URL_LIMIT} 字符")
+            raise ValidationError(
+                t("error.aireport.base_url_too_long", limit=BASE_URL_LIMIT)
+            )
         if base_url:
             parsed = urlparse(base_url)
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
-                raise ValidationError("接口地址必须是 http(s) URL")
+                raise ValidationError(t("error.aireport.base_url_invalid"))
         model = (model or "").strip()
         if len(model) > MODEL_LIMIT:
-            raise ValidationError(f"模型名称不能超过 {MODEL_LIMIT} 字符")
+            raise ValidationError(t("error.aireport.model_too_long", limit=MODEL_LIMIT))
         api_key = (api_key or "").strip()
         if len(api_key) > API_KEY_LIMIT:
-            raise ValidationError(f"API Key 不能超过 {API_KEY_LIMIT} 字符")
+            raise ValidationError(
+                t("error.aireport.api_key_too_long", limit=API_KEY_LIMIT)
+            )
         prompt = (prompt or "").strip()
         if len(prompt) > PROMPT_LIMIT:
-            raise ValidationError(f"自定义提示词不能超过 {PROMPT_LIMIT} 字符")
+            raise ValidationError(
+                t("error.aireport.prompt_too_long", limit=PROMPT_LIMIT)
+            )
         language = normalize_locale(language) or "zh-CN"
 
         async with self._session_factory() as session:
@@ -193,7 +217,7 @@ class AiReportService:
             else:
                 key_after = key_before
             if enabled and not (base_url and model and key_after):
-                raise ValidationError("启用定时生成前，请先完整填写接口地址、模型与 API Key")
+                raise ValidationError(t("error.aireport.incomplete"))
 
             stored = {
                 ENABLED_KEY: "1" if enabled else "0",
@@ -236,8 +260,8 @@ class AiReportService:
         if key_after != key_before:
             await self._audit.record_setting_change(
                 API_KEY_ENC_KEY,
-                "已配置" if key_before else "未配置",
-                "已配置" if key_after else "未配置",
+                t("aireport.audit_configured") if key_before else t("aireport.audit_not_configured"),
+                t("aireport.audit_configured") if key_after else t("aireport.audit_not_configured"),
                 admin_username,
                 client_ip,
             )
@@ -281,7 +305,7 @@ class AiReportService:
         try:
             api_key = decrypt_secret(encrypted, self._key)
         except CryptoError as exc:
-            raise AiReportError("API Key 解密失败，请在设置页重新保存") from exc
+            raise AiReportError(t("error.aireport.api_key_decrypt_failed")) from exc
         return LLMCredentials(base_url=base_url, model=model, api_key=api_key)
 
     def preview_next_run(self, config: AiReportConfig) -> datetime | None:
@@ -379,13 +403,14 @@ class AiReportService:
     async def fail_stale_runs(self) -> int:
         """Mark runs orphaned by a process restart as failed so they stop blocking the scheduler."""
         cutoff = utcnow() - timedelta(seconds=ACTIVE_RUN_SECONDS)
+        stale_message = t("error.aireport.stale_interrupted")
         async with self._session_factory() as session:
             result = await session.execute(
                 update(AiReport)
                 .where(AiReport.status == "running", AiReport.started_at < cutoff)
                 .values(
                     status="failed",
-                    error_message="任务超时或进程重启中断",
+                    error_message=stale_message,
                     finished_at=utcnow(),
                 )
             )
@@ -418,18 +443,20 @@ class AiReportService:
         credentials: LLMCredentials | None = None
         result: LLMResult | None = None
         failure: str | None = None
+        locale = language or await self._report_language()
         try:
-            credentials = await self._resolved_credentials()
-            if credentials is None:
-                raise AiReportError("AI 报告配置不完整：缺少接口地址、模型或 API Key")
+            with using_locale(locale):
+                credentials = await self._resolved_credentials()
+                if credentials is None:
+                    raise AiReportError(t("error.aireport.missing_llm_config"))
             payload = await collect_report_data(
                 self._session_factory, row.period_start, row.period_end
             )
-            locale = language or await self._report_language()
             system_prompt, user_prompt = build_prompt(
                 payload, await self._custom_prompt(), locale
             )
-            result = await self._call_llm(credentials, system_prompt, user_prompt)
+            with using_locale(locale):
+                result = await self._call_llm(credentials, system_prompt, user_prompt)
         except Exception as exc:  # noqa: BLE001 - every failure is persisted on the report row
             if isinstance(exc, (AiReportError, LLMError, ValidationError)):
                 failure = _limit_text(str(exc), 4000)
@@ -456,7 +483,8 @@ class AiReportService:
                 completion_tokens=result.completion_tokens,
             )
         else:
-            failure = failure or "未知错误"
+            with using_locale(locale):
+                failure = failure or t("error.aireport.unknown_error")
             values["error_message"] = failure
 
         async with self._session_factory() as session:

@@ -18,6 +18,10 @@
       <span>{{ t("settings.mfa_uri") }}</span>
       <input id="mfa-uri" type="text" value="{{ uri }}" readonly spellcheck="false" class="mono">
     </label>
+    <div class="form-actions">
+      <button type="button" class="btn btn-small btn-secondary" data-copy-target="mfa-secret">{{ t("settings.mfa_copy_secret") }}</button>
+      <button type="button" class="btn btn-small btn-secondary" data-copy-target="mfa-uri">{{ t("settings.mfa_copy_uri") }}</button>
+    </div>
   </details>
   <form method="post" action="/admin/settings/mfa/confirm" class="stack">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">

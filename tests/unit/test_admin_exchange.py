@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import html
+import json
 import re
 from datetime import timedelta
 
@@ -69,20 +71,44 @@ async def _create_token(client, csrf, *, kind="access", name="bot", policy="igno
             "user_name": name,
             "actor_policy": policy,
             "token_kind": kind,
+            "scope_ds_mode": "all",
+            "scope_payload": '{"datasources":[],"tables":[],"columns":[]}',
         },
     )
+
+
+async def test_token_scope_requires_explicit_unrestricted_selection(env) -> None:
+    services, client, csrf = env
+    for fields in (
+        {},
+        {"scope_payload": " ", "scope_ds_mode": "all"},
+        {"scope_payload": "{}"},
+        {"scope_payload": '{"datasources":[]}', "scope_ds_mode": "specified"},
+        {"scope_payload": '{"datasources":[1]}', "scope_ds_mode": "all"},
+    ):
+        response = await client.post(
+            "/admin/tokens/new", data={"_csrf": csrf, "user_name": "bot", **fields}
+        )
+        assert response.status_code == 400
+        assert "授权范围格式不正确" in response.text
+    assert await services.tokens.list_all() == []
 
 
 async def test_create_exchange_token_forces_require(env) -> None:
     services, client, csrf = env
     response = await _create_token(client, csrf, kind="exchange", policy="ignore")
-    assert response.status_code == 200
-    assert "gw_" in response.text
+    assert response.status_code == 303
+    assert response.headers["location"] == "/admin/tokens"
+    issued = await client.get(response.headers["location"])
+    assert issued.status_code == 200
+    assert "gw_" in issued.text
+    assert "新 Token 已创建" in issued.text
     async with services.session_factory() as session:
         row = await session.scalar(select(ApiToken).where(ApiToken.user_name == "bot"))
     assert row.token_kind == "exchange"
     assert row.actor_policy == "require"
     listing = await client.get("/admin/tokens")
+    assert "新 Token 已创建" not in listing.text
     assert 'name="token_kind"' in listing.text
     assert "仅换短期凭证" in listing.text
 
@@ -99,8 +125,48 @@ async def test_create_access_token_by_default(env) -> None:
 async def test_create_rejects_unknown_kind(env) -> None:
     _, client, csrf = env
     response = await _create_token(client, csrf, kind="root")
-    assert response.status_code == 200
+    assert response.status_code == 400
     assert "token_kind 必须是 access/exchange 之一" in response.text
+
+
+async def test_token_create_failure_echoes_normalized_scope_and_mode(env) -> None:
+    _, client, csrf = env
+    first = await _create_token(client, csrf, name="dup")
+    assert first.status_code == 303
+    issued = await client.get(first.headers["location"])
+    assert "新 Token 已创建" in issued.text
+
+    duplicate = await _create_token(client, csrf, name="dup")
+    assert duplicate.status_code == 400
+    assert "已有启用 Token" in duplicate.text
+    assert 'data-default-mode="all"' in duplicate.text
+    initial = re.search(r'data-initial="([^"]*)"', duplicate.text)
+    assert initial is not None
+    assert json.loads(html.unescape(initial.group(1))) == {
+        "datasources": [],
+        "tables": [],
+        "columns": [],
+    }
+    hidden = re.search(r'name="scope_payload" value="([^"]*)"', duplicate.text)
+    assert hidden is not None
+    assert json.loads(html.unescape(hidden.group(1))) == {
+        "datasources": [],
+        "tables": [],
+        "columns": [],
+    }
+
+    bad_expiry = await client.post(
+        "/admin/tokens/new",
+        data={
+            "_csrf": csrf,
+            "user_name": "expiry-bot",
+            "expires_at": "not-a-date",
+            "scope_ds_mode": "all",
+            "scope_payload": '{"datasources":[],"tables":[],"columns":[]}',
+        },
+    )
+    assert bad_expiry.status_code == 400
+    assert 'data-default-mode="all"' in bad_expiry.text
 
 
 async def test_exchange_policy_downgrade_rejected(env) -> None:

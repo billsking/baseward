@@ -63,7 +63,13 @@ async def check_datasource(row, master_key: bytes, registry: HealthRegistry) -> 
     try:
         password = decrypt_secret(row.password_cipher, master_key)
         latency_ms = await test_connection(
-            row.host, row.port, row.username, password, row.default_database
+            row.host,
+            row.port,
+            row.username,
+            password,
+            row.default_database,
+            tls_mode=getattr(row, "tls_mode", "disable") or "disable",
+            tls_ca=getattr(row, "tls_ca", None),
         )
     except DataSourceConnectionError as exc:
         registry.record(

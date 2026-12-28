@@ -191,3 +191,405 @@ def test_mcp_registration_uses_selected_language():
     }
     assert (tools["execute_sql"] or "").startswith("Run a single SQL statement")
     assert not any(CJK.search(text or "") for text in tools.values())
+
+
+# ---------------------------------------------------------------------------
+# Runtime bilingual regressions: MCP error messages, handoff hints/notices,
+# API locale fallback, cron/LLM/export messages, and full admin UI English crawl.
+# ---------------------------------------------------------------------------
+
+
+def test_policy_and_scope_messages_follow_runtime_locale():
+    from app.i18n import using_locale
+    from app.policy import engine as policy
+
+    sql_cases = [
+        ("", False),
+        ("DROP TABLE users", False),
+        ("GRANT SELECT ON *.* TO 'u'", False),
+        ("SELECT 1; SELECT 2", False),
+        ("SELECT * FROM users FOR UPDATE", False),
+        ("SELECT * INTO OUTFILE '/tmp/x' FROM users", False),
+        ("DELETE FROM users", True),
+        ("UPDATE users SET a=1", True),
+        ("UPDATE users SET a=1 WHERE 1=1", True),
+        ("SELECT FROM WHERE", False),
+        ("SELECT /*! 1 */", False),
+    ]
+    with using_locale("en"):
+        for sql, is_ro in sql_cases:
+            d = policy.evaluate(sql, default_database="shop", read_only_for=lambda db, ro=is_ro: ro)
+            assert not d.allowed, sql
+            assert not CJK.search(d.message), (sql, d.message)
+
+    with using_locale("zh-CN"):
+        assert policy.evaluate("DROP TABLE t", default_database="shop", read_only_for=lambda db: False).message == (
+            "禁止执行 DDL 语句（CREATE/ALTER/DROP/TRUNCATE/RENAME）"
+        )
+        assert policy.evaluate("", default_database="shop", read_only_for=lambda db: False).message == "SQL 不能为空"
+
+
+def test_cron_and_llm_errors_localize_without_cjk_mixing(monkeypatch):
+    import asyncio
+
+    from app.aireport import client as llm_client
+    from app.aireport.cron import parse_cron
+    from app.i18n import using_locale
+
+    creds = llm_client.LLMCredentials(base_url="https://llm.example", model="m", api_key="k")
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def post(self, *args, **kwargs):
+            return llm_client.httpx.Response(502, text="bad gateway body")
+
+    monkeypatch.setattr(llm_client.httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(llm_client, "MAX_ATTEMPTS", 1)
+
+    with using_locale("en"):
+        with pytest.raises(ValueError) as exc_info:
+            parse_cron("99 * * * *")
+        err = exc_info.value
+        assert not CJK.search(str(err)), str(err)
+        wrapped = t("error.aireport.cron_invalid", error=err)
+        assert not CJK.search(wrapped), wrapped
+
+        with pytest.raises(llm_client.LLMError) as llm_exc:
+            asyncio.run(
+                llm_client.complete_chat(
+                    credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
+                )
+            )
+        assert not CJK.search(str(llm_exc.value)), str(llm_exc.value)
+        # Retry-exhausted message also localizes
+        with pytest.raises(llm_client.LLMError) as llm_exc2:
+            monkeypatch.setattr(llm_client, "MAX_ATTEMPTS", 2)
+            asyncio.run(
+                llm_client.complete_chat(
+                    credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
+                )
+            )
+        assert "retried 2 times" in str(llm_exc2.value) and not CJK.search(str(llm_exc2.value))
+
+    with using_locale("zh-CN"):
+        with pytest.raises(ValueError) as zh_info:
+            parse_cron("99 * * * *")
+        assert str(zh_info.value) == "分钟字段超出范围 0-59：99"
+
+
+def test_export_wire_errors_follow_mcp_language_not_caller_context():
+    from app.i18n import using_locale
+    from app.mysql import streaming
+    from app.mysql.session import ExportSession
+
+    with using_locale("zh-CN"):
+        en_abort = streaming.ExportAborted("ROW_LIMIT_EXCEEDED", 50, "req-1", "en")
+        zh_abort = streaming.ExportAborted("ROW_LIMIT_EXCEEDED", 50, "req-1", "zh-CN")
+    assert not CJK.search(str(en_abort)), str(en_abort)
+    assert "导出结果行数达到上限（已发送 50 行）" in str(zh_abort)
+
+    # Non-HTTP ExportSession with None settings in unit fixtures must not crash and must follow mcp_language
+    sess = ExportSession.__new__(ExportSession)
+    sess._settings = SimpleNamespace(mcp_language="en")
+    with using_locale("zh-CN"):
+        text = sess._t("export.concurrent_busy")
+    assert not CJK.search(text)
+    sess._settings = None
+    assert sess._t("export.concurrent_busy") == "导出通道并发已满，请稍后重试"
+
+
+async def _build_seeded_app(tmp_path, *, mcp_language: str):
+    import base64
+
+    from asgi_lifespan import LifespanManager
+
+    from app.clock import utcnow
+    from app.config import Settings
+    from app.db.models import AiReport, DataSource, DataSourceDatabase
+    from app.main import create_app
+    from app.tokens.scope import TokenScope
+
+    db_file = (tmp_path / "mgmt.db").as_posix()
+    settings = Settings(
+        _env_file=None,
+        master_key=base64.b64encode(b"k" * 32).decode("ascii"),
+        db_url=f"sqlite+aiosqlite:///{db_file}",
+        db_host=None,
+        db_user=None,
+        db_password=None,
+        admin_user="admin",
+        admin_password="admin-test-123",
+        admin_mfa_mode="change",
+        mcp_language=mcp_language,
+        mysql_export_enabled=True,
+        mysql_export_allow_cidrs="127.0.0.0/8",
+        mysql_export_advertise_host="127.0.0.1",
+        log_level="CRITICAL",
+    )
+    app = create_app(settings)
+    cm = LifespanManager(app, startup_timeout=60)
+    await cm.__aenter__()
+    svc = app.state.services
+    now = utcnow()
+    async with svc.session_factory() as db:
+        ds = DataSource(
+            name="demo", host="127.0.0.1", port=3306, username="u",
+            password_cipher="cipher", default_database="shop", is_read_only=1, enabled=1,
+            tls_mode="disable", created_at=now, updated_at=now,
+        )
+        db.add(ds)
+        await db.flush()
+        db.add(DataSourceDatabase(datasource_id=ds.id, name="shop", is_read_only=1, created_at=now, updated_at=now))
+        db.add(
+            AiReport(
+                id=1, trigger_type="manual", status="success", requested_by="admin",
+                period_start=now, period_end=now, model="gpt-test", content="# Report\nOK", created_at=now,
+            )
+        )
+        await db.commit()
+        ds_id = ds.id
+    token, _ = await svc.tokens.create(
+        "mcp_user",
+        TokenScope(datasources=frozenset({ds_id}), unrestricted_tables=frozenset({ds_id})),
+    )
+    return cm, app, token, ds_id
+
+
+def _mcp_asgi_factory(app):
+    import httpx
+
+    def factory(headers=None, timeout=None, auth=None):
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+            headers=headers, timeout=timeout, auth=auth,
+        )
+
+    return factory
+
+
+@pytest.mark.asyncio
+async def test_mcp_runtime_errors_handoff_notice_and_exchange_are_english(tmp_path, monkeypatch):
+    import json
+
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    from app.mcp import pipeline as mcp_pipeline
+
+    cm, app, token, ds_id = await _build_seeded_app(tmp_path, mcp_language="en")
+    try:
+        async with streamablehttp_client(
+            "http://test/mcp/", headers={"Authorization": f"Bearer {token}"},
+            httpx_client_factory=_mcp_asgi_factory(app),
+        ) as (rd, wr, _):
+            async with ClientSession(rd, wr) as s:
+                await s.initialize()
+                tool_cases = [
+                    ("execute_sql", {"datasource": "demo", "database": "shop", "sql": "DROP TABLE users"}),
+                    ("execute_sql", {"datasource": "demo", "database": "shop", "sql": "UPDATE users SET phone='1'"}),
+                    ("execute_sql", {"datasource": "demo", "sql": "GRANT SELECT ON *.* TO 'u'"}),
+                    ("execute_sql", {"datasource": "demo", "sql": "SELECT 1; SELECT 2"}),
+                    ("execute_sql", {"datasource": "demo", "sql": "SELECT FROM WHERE"}),
+                    ("execute_sql", {"datasource": "", "sql": "SELECT 1"}),
+                    ("execute_sql", {"datasource": "nonexistent", "sql": "SELECT 1"}),
+                    ("execute_sql", {"datasource": "demo", "database": "other_db", "sql": "SELECT 1"}),
+                    ("execute_sql", {"datasource": "demo", "database": "bad`db", "sql": "SELECT 1"}),
+                    ("search_objects", {"datasource": "demo", "pattern": ""}),
+                    ("search_objects", {"datasource": "demo", "pattern": "u", "object_type": "bogus"}),
+                    ("describe_datasource", {"datasource": "demo", "limit": 999}),
+                    ("describe_datasource", {"datasource": "demo", "pattern": "x" * 200}),
+                    ("issue_export_credential", {"datasource": "demo", "sql": "SELECT 1", "reason": ""}),
+                    ("issue_export_credential", {"datasource": "demo", "sql": "SELECT 1", "reason": "x" * 300}),
+                ]
+                for tool_name, args in tool_cases:
+                    r = await s.call_tool(tool_name, args)
+                    assert r.isError is True, (tool_name, args)
+                    text = r.content[0].text if r.content else ""
+                    assert not CJK.search(text), (tool_name, args, text)
+
+        # Real scope violation (unauthorized table) also English
+        from app.tokens.scope import TableRef, TokenScope as TS
+        restricted_tok, _ = await app.state.services.tokens.create(
+            "restricted", TS(datasources=frozenset({ds_id}), tables=frozenset({TableRef(ds_id, "shop", "orders")}))
+        )
+        async with streamablehttp_client(
+            "http://test/mcp/", headers={"Authorization": f"Bearer {restricted_tok}"},
+            httpx_client_factory=_mcp_asgi_factory(app),
+        ) as (rd, wr, _):
+            async with ClientSession(rd, wr) as s:
+                await s.initialize()
+                r = await s.call_tool("execute_sql", {"datasource": "demo", "sql": "SELECT * FROM secret_users"})
+                text = r.content[0].text if r.content else ""
+                assert r.isError is True and not CJK.search(text), text
+
+        # Handoff dict notice/hint assembled in English (no upstream DB needed)
+        svc = app.state.services
+        principal = await svc.tokens.authenticate(token)
+        prepared = SimpleNamespace(
+            datasource=SimpleNamespace(id=ds_id, name="demo"), database="shop", request_id="req-en-1"
+        )
+        cred = SimpleNamespace(
+            account_name="exp_test", password="pw", source_ip="127.0.0.1", expires_at=__import__("app.clock", fromlist=["utcnow"]).utcnow()
+        )
+
+        async def fake_issue_auto(**kwargs):
+            return cred
+
+        monkeypatch.setattr(svc.credentials, "issue_auto", fake_issue_auto)
+        from app.i18n import using_locale
+
+        with using_locale("en"):
+            handoff = await mcp_pipeline._maybe_issue_export(
+                svc, principal, prepared, "127.0.0.1", "SELECT * FROM shop.users"
+            )
+            assert handoff is not None
+            assert not CJK.search(json.dumps(handoff, ensure_ascii=False)), handoff
+
+            hint_all = [
+                mcp_pipeline._truncation_hint(svc.settings, "rows", None, None),
+                mcp_pipeline._truncation_hint(svc.settings, "bytes", {"user": "x"}, None),
+            ]
+            for h in hint_all:
+                assert h and not CJK.search(h), h
+
+        with using_locale("zh-CN"):
+            zh_handoff = await mcp_pipeline._maybe_issue_export(
+                svc, principal, prepared, "127.0.0.1", "SELECT * FROM shop.users"
+            )
+            assert zh_handoff["notice"] == mcp_pipeline.HANDOFF_NOTICE
+
+        # /api/exchange default follows mcp_language; explicit Accept-Language / ?lang wins
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            r = await c.post("/api/exchange", json={})
+            assert r.status_code == 401
+            assert not CJK.search(r.json()["error"]["message"]), r.text
+            assert "gw_admin_lang" not in r.headers.get("set-cookie", "")
+
+            r_zh = await c.post("/api/exchange", json={}, headers={"accept-language": "zh-CN"})
+            assert "缺少" in r_zh.json()["error"]["message"]
+
+            r_q = await c.post("/api/exchange?lang=en", json={}, headers={"accept-language": "zh-CN"})
+            assert r_q.json()["error"]["message"] == "Missing bearer token"
+    finally:
+        await cm.__aexit__(None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_mcp_chinese_default_unchanged_for_key_errors(tmp_path):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    cm, app, token, _ = await _build_seeded_app(tmp_path, mcp_language="zh")
+    try:
+        async with streamablehttp_client(
+            "http://test/mcp/", headers={"Authorization": f"Bearer {token}"},
+            httpx_client_factory=_mcp_asgi_factory(app),
+        ) as (rd, wr, _):
+            async with ClientSession(rd, wr) as s:
+                await s.initialize()
+                r = await s.call_tool("execute_sql", {"datasource": "demo", "sql": "DROP TABLE users"})
+                assert "禁止执行 DDL 语句（CREATE/ALTER/DROP/TRUNCATE/RENAME）" in r.content[0].text
+    finally:
+        await cm.__aexit__(None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_admin_english_pages_and_invalid_posts_have_no_cjk_leak(tmp_path):
+    import httpx
+
+    from app.query import pipeline as qp
+    from app.i18n import using_locale
+
+    cm, app, token, ds_id = await _build_seeded_app(tmp_path, mcp_language="en")
+    try:
+        svc = app.state.services
+        principal = await svc.tokens.authenticate(token)
+        # Real denial through prepare_read under English locale -> audit row stores English error_message
+        with using_locale("en"):
+            with pytest.raises(qp.GatewayError):
+                await qp.prepare_read(
+                    services=svc, principal=principal, client_ip="127.0.0.1",
+                    datasource_name="demo", sql="DROP TABLE users", channel="mcp",
+                )
+        rows = await svc.audit.recent(10)
+        denied = [r for r in rows if r.status == "denied"]
+        assert denied, "expected a denial audit row"
+        assert all(not CJK.search(r.error_message or "") for r in denied)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+            follow_redirects=False, headers={"accept-language": "en"},
+        ) as client:
+            await client.post("/admin/login", data={"username": "admin", "password": "admin-test-123"})
+            client.cookies.set("gw_admin_lang", "en")
+
+            pages = [
+                "/admin", "/admin/datasources", "/admin/datasources/new",
+                f"/admin/datasources/{ds_id}/edit", f"/admin/datasources/{ds_id}/policy",
+                "/admin/tokens", "/admin/credentials", "/admin/credentials/new",
+                "/admin/short-credentials", "/admin/audit", "/admin/reports",
+                "/admin/reports/1", "/admin/settings", "/admin/admins",
+            ] + [f"/admin/audit/{r.request_id}" for r in denied]
+            for p in pages:
+                r = await client.get(p)
+                assert r.status_code == 200, (p, r.status_code)
+                body = r.text.replace('lang="zh-CN">中文</a>', "")
+                assert not CJK.search(body), (p, CJK.search(body).group(0), body[max(0, CJK.search(body).start() - 40):CJK.search(body).end() + 40])
+
+            def csrf_of(html: str) -> str:
+                m = re.search(r'name="_csrf" value="([^"]+)"', html)
+                assert m, "missing csrf token"
+                return m.group(1)
+
+            ds_csrf = csrf_of((await client.get("/admin/datasources/new")).text)
+            settings_csrf = csrf_of((await client.get("/admin/settings")).text)
+            admins_csrf = csrf_of((await client.get("/admin/admins")).text)
+
+            bad_posts = [
+                ("/admin/datasources/new", {"_csrf": ds_csrf, "name": "", "host": "h", "port": "3306", "username": "u", "password": "p", "default_database": "shop", "tls_mode": "bad"}),
+                ("/admin/datasources/new", {"_csrf": ds_csrf, "name": "t2", "host": "h", "port": "3306", "username": "u", "password": "p", "default_database": "shop", "tls_mode": "require", "tls_ca": "bad"}),
+                ("/admin/settings/password", {"_csrf": settings_csrf, "old_password": "bad", "new_password": "x", "confirm_password": "y"}),
+                ("/admin/settings/retention", {"_csrf": settings_csrf, "retention_days": "0"}),
+                ("/admin/settings/allowlist", {"_csrf": settings_csrf, "mysql_export_allow_cidrs": "bad-ip", "mcp_allow_cidrs": "bad"}),
+                ("/admin/settings/ai-report", {"_csrf": settings_csrf, "ai_report_enabled": "1", "ai_report_cron": "99 99 * * *", "ai_report_lookback_hours": "24", "ai_report_base_url": "https://x", "ai_report_model": "m"}),
+                ("/admin/admins/new", {"_csrf": admins_csrf, "username": "", "password": "x", "confirm_password": "y", "role": "bogus"}),
+            ]
+            for url, data in bad_posts:
+                r = await client.post(url, data=data)
+                assert r.status_code == 400, (url, r.status_code)
+                body = r.text.replace('lang="zh-CN">中文</a>', "")
+                assert not CJK.search(body), (url, body[max(0, CJK.search(body).start() - 60):CJK.search(body).end() + 60])
+    finally:
+        await cm.__aexit__(None, None, None)
+
+
+def test_translate_health_error_covers_cached_states_in_viewer_locale():
+    from app.i18n import translate_health_error, using_locale
+
+    cases = [
+        "健康检查执行失败",
+        "数据源连接失败",
+        "连接失败（错误码 2003），请检查地址、账号与网络",
+        "连接失败，请检查地址、账号与网络",
+        "读取库清单失败（错误码 1045），请检查地址、账号与网络",
+        "上游未建立 TLS 加密会话：服务端可能不支持 SSL，或证书握手失败；已按 TLS 模式拒绝明文连接",
+    ]
+    with using_locale("en"):
+        for c in cases:
+            out = translate_health_error(c)
+            assert out and not CJK.search(out), (c, out)
+        assert translate_health_error("连接失败（错误码 2003），请检查地址、账号与网络") == (
+            "Connection failed (error code 2003); check the host, credentials, and network"
+        )
+    with using_locale("zh-CN"):
+        for c in cases:
+            assert translate_health_error(c) == c

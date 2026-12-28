@@ -1,5 +1,6 @@
 const tr = window.tr;
 let dialogDepth = 0;
+let dialogSeq = 0;
 
 function setBusy(button, busy) {
   if (button && window.setButtonBusy) {
@@ -64,10 +65,15 @@ function openDialog(options) {
   );
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
+  dialogSeq += 1;
+  var titleId = "scope-dialog-title-" + dialogSeq;
+  dialog.setAttribute("aria-labelledby", titleId);
 
   var head = make("div", "scope-dialog-head");
   var titleBox = make("div", "scope-dialog-title");
-  titleBox.appendChild(make("h4", "", options.title));
+  var titleNode = make("h4", "", options.title);
+  titleNode.id = titleId;
+  titleBox.appendChild(titleNode);
   if (options.subtitle) {
     titleBox.appendChild(make("p", "muted", options.subtitle));
   }
@@ -119,11 +125,13 @@ function openDialog(options) {
 
   document.addEventListener("keydown", onKey);
   closeButton.addEventListener("click", close);
-  overlay.addEventListener("mousedown", function (event) {
-    if (event.target === overlay) {
-      close();
-    }
-  });
+  if (options.backdropClose !== false) {
+    overlay.addEventListener("mousedown", function (event) {
+      if (event.target === overlay) {
+        close();
+      }
+    });
+  }
 
   var focusTarget = dialog.querySelector(
     "input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button"

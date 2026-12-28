@@ -10,8 +10,10 @@
 
 | 版本 | 安全更新 |
 | --- | --- |
-| 最新小版本（当前 `v1.8.x`） | 支持 |
-| 更早的小版本 | 不单独回补，请升级 |
+| 最新小版本（当前 `v0.1.x`，含 `0.1.0`） | 支持 |
+| 更早的版本（含 `0.0.1`） | 不单独回补，请升级 |
+
+项目在 `1.0.0` 之前处于公开早期阶段（`0.x`），小版本升级可能包含配置变量更名等破坏性变更；升级前请阅读 `CHANGELOG.md` 对应版本的 Upgrade notes。
 
 网关是有状态服务（管理库 + 主密钥），升级前请阅读 README 的升级与迁移说明并备份管理库。
 
@@ -61,12 +63,12 @@
 
 下表逐条列出**当前版本确实没有**的能力、代码证据与可行的缓解方式。判断依据是代码本身，不是文档承诺。
 
-### L1. 网关自身不提供 TLS
+### L1. 网关入站监听自身不提供 TLS
 
-- **现状**：MCP 与 HTTP 管理端由 uvicorn 以明文 HTTP 监听；仓库没有证书与 TLS 监听配置。导出通道 `:3307` 同样不配置 TLS，客户端连接示例显式使用 `ssl_disabled=True`（`app/mcp/pipeline.py:331`）。网关到业务库的连接也未启用 TLS（`app/datasources/pool.py:24`、`app/datasources/export_pool.py:121` 均无 `ssl` 参数）。
-- **影响**：Token、SQL、查询结果、管理员会话 Cookie 明文经过网络；同链路可被窃听或中间人篡改。
-- **缓解**：只部署在受控私有网络中；在网关前用反向代理终止 TLS，并设置 `GATEWAY_COOKIE_SECURE=true`；导出端口只绑定私有网卡并限制来源。
-- **不在当前计划**：内置 TLS 终止。
+- **现状**：MCP 与 HTTP 管理端由 uvicorn 以明文 HTTP 监听；仓库没有证书与入站 TLS 监听配置。导出通道 `:3307` 同样不提供 TLS，客户端连接示例使用 `useSSL=false` / `ssl_disabled=True`。**上游方向（网关 → 业务库）自 0.1.0 起支持按数据源配置 TLS**：`tls_mode` 为 `disable`（默认）/ `preferred` / `require` / `verify_ca` / `verify_identity`，可配置自定义 PEM `tls_ca`（`app/datasources/tls.py`）。严格模式会校验会话确实完成 TLS 握手，不会静默退回明文。
+- **影响**：入站侧 Token、SQL、查询结果、管理员会话 Cookie 若在不可信链路上传输仍是明文；上游方向若保持默认 `disable`，跨网段连接业务库同样为明文。
+- **缓解**：在网关前用反向代理终止 HTTPS 并设置 `GATEWAY_COOKIE_SECURE=true`；导出端口只绑定私有网卡并限制来源；跨网段或不完全可信链路上的业务库在数据源编辑页开启 `require` / `verify_ca` / `verify_identity`。
+- **不在当前计划**：网关进程内置 HTTPS 终止与 `:3307` 服务端 TLS（入站交由反向代理，大结果跨网段分发也可由业务库侧最小权限配合私网控制）。
 
 ### L2. 主密钥不支持轮换
 
@@ -135,16 +137,17 @@
 - **影响**：大 SELECT 仍可能让业务库在返回首批行前完成大量工作；写行数上限也只能在语句返回受影响行数后判定。任一 MCP 上限设为 `0` 都会关闭对应保护。
 - **缓解**：保持 MCP 超时与写行数上限启用，在支持的引擎上设置 `max_execution_time`/`max_statement_time`，监控审计字段，并保留独立的导出配额。
 
-### L13. 审计可被管理员清理
+### L13. 审计可被超级管理员清理
 
-- **现状**：审计默认保留 180 天，每日自动清理，管理员也可在管理端手动清理。
-- **影响**：拥有管理员权限的人可以删除痕迹（包括自己的操作记录）。
-- **缓解**：把审计库日志同步到独立的只追加存储；限制管理员账号数量。
+- **现状**：审计默认保留 180 天，每日自动清理。自 0.1.0 起，管理端「立即清理」与保留期设置仅 `super_admin` 角色可用（`operator` / `auditor` 调用会被 RBAC 拒绝并写 `admin_account` 审计）。管理端不提供删除管理员账号功能（停用代替删除），避免级联删除 `admin_login_event` 登录历史；但拥有超级管理员权限的人仍可在后台清理审计，或绕过网关直接修改管理库。
+- **影响**：超级管理员仍可删除痕迹（包括自己的操作记录）；管理端审计记录本身保存在业务方管理库中，不是 WORM。
+- **缓解**：只给极少数人授予 `super_admin`（日常操作使用 `operator`、只读审计使用 `auditor`）；把审计库日志同步到独立的只追加存储，并限制管理库直连权限。
 
-### L14. 管理端无多因素认证
+### L14. MFA 可选绑定，默认模式下未绑定账号仍可仅凭密码登录
 
-- **现状**：管理员使用用户名 + 密码登录，会话固定 8 小时，改密使旧会话失效。
-- **缓解**：管理端只在内网/跳板机后开放；使用独立强密码；结合 SSO 反代做二次认证。
+- **现状**：管理员可在设置页绑定 TOTP 认证器（二维码或手动密钥）并获得 8 个一次性恢复码。每次登录记录浏览器指纹与 IP，判断是否已知设备；`GATEWAY_ADMIN_MFA_MODE`（`off` / `change` / `always`，默认 `change`）决定强制策略：默认 `change` 模式下，已绑定账号在陌生设备/IP 登录需二次验证，但**未绑定认证器的账号仍可仅凭密码登录**（仅在审计中记风险备注）；`always` 也只对已绑定认证器的账号触发挑战。管理端支持多管理员与三种 RBAC 角色，会话绝对有效期 8 小时、默认空闲 30 分钟失效，改密、改角色、停用或重置密码会递增 `session_version` 立即使旧会话失效。
+- **影响**：若未开启 `always` 且管理员未绑定 TOTP，泄露的管理员密码仍可登录；RBAC 不能防止 `super_admin` 账号本身被凭据泄露攻破。
+- **缓解**：生产环境为所有管理员绑定 TOTP，并将 `GATEWAY_ADMIN_MFA_MODE=always` 纳入上线验收（或在外层用 SSO 反代强制二次认证）；团队成员使用各自的 `operator` / `auditor` 账号，不共用 `super_admin`。
 
 ### L15. 单进程、无内置高可用
 
@@ -154,9 +157,9 @@
 
 ### L16. MySQL 协议族的策略行为只在部分引擎上实测过
 
-- **现状**：SQL 解析固定为 MySQL 方言（`app/policy/engine.py:134`），系统库排除清单是单一小写集合 `mysql` / `information_schema` / `performance_schema` / `sys` / `metrics_schema` / `oceanbase`（`app/datasources/databases.py:34`），所有 information_schema 读取都经 `exclude_system_schemas()` 做大小写不敏感比较（`app/datasources/databases.py:51`），元数据查询依赖 `information_schema` 与 `table_comment` / `column_comment`。默认拒绝是** fail-closed 的**：无法解析（`app/policy/engine.py:135-137`）与退化成原始命令的语句（`exp.Command` 在 `_FORBIDDEN_NODES`，`app/policy/engine.py:33`）一律拒绝。集成测试已在 MySQL 8.0.46、MariaDB 11.8.9、TiDB v8.5.0、OceanBase CE 4.4.2.1 上全量通过（各 243/243，逐条环境与命令见 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) 的实测记录）。OceanBase 的两项部署前提见下面 L17；MySQL 5.7 / 8.4、Percona、Aurora·RDS、PolarDB、TDSQL、GoldenDB、GaussDB(for MySQL) 仍未实测。
-- **影响**：已实测引擎上的风险方向是**功能收窄**（厂商专有语句被拒）与**元数据噪音**，不是策略绕过。其中一条差异已取证并已修复：修复前 TiDB v8.5.0 的 `list_upstream_databases()` 返回大写的 `INFORMATION_SCHEMA`、`PERFORMANCE_SCHEMA`、`METRICS_SCHEMA`（当时清单按精确大小写匹配，故未被过滤），OceanBase CE 4.4.2.1 返回 `oceanbase`；这些库会出现在对象搜索、`describe_datasource` 与管理端联想里，但令牌作用域仍然生效，所以是暴露噪音而非越权。清单现已纳入这两个引擎自有系统库并改为大小写不敏感，回归覆盖是 `tests/unit/test_system_schemas.py`；**四引擎集成套件未在该修复后重跑**，所以「噪音在真实引擎上消失」还不是实测结论。清单之外的引擎内部库（如 `__recycle_bin__`）仍不排除。未实测引擎的逐条差异要按 compatibility 文档自证，未验证不等于已验证。
-- **缓解**：接入非主参考引擎前，先把集成套件指向目标引擎跑一遍（需 `CREATE/DROP DATABASE` 权限），并按 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) 的检查清单逐条核对，通过后写进该文档的状态表。系统库噪音的修复已落地（大小写不敏感 + 纳入引擎自有系统库，引擎侧未重跑取证），接入新引擎前仍应按数据源实际授予最小权限。业务库账号仍按最小权限授予。
+- **现状**：SQL 解析固定为 MySQL 方言（`app/policy/engine.py`），系统库排除清单是单一小写集合 `mysql` / `information_schema` / `performance_schema` / `sys` / `metrics_schema` / `oceanbase`（`app/datasources/databases.py`），所有 information_schema 读取都经 `exclude_system_schemas()` 做大小写不敏感比较，元数据查询依赖 `information_schema` 与 `table_comment` / `column_comment`。默认拒绝是 **fail-closed 的**：无法解析与退化成原始命令（`exp.Command`）的语句一律拒绝。在 0.1.0 当前代码上，完整集成套件已于 2026-12-28 在 MySQL 8.0.46、MySQL 8.4.13、MariaDB 11.8.10、TiDB v8.5.0、OceanBase CE 4.4.2.1 上分别全量通过（各 288/288，逐条环境与命令见 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) 的实测记录）。OceanBase 的两项部署前提见下面 L17；MySQL 5.7、Percona、Aurora·RDS、PolarDB、TDSQL、GoldenDB、GaussDB(for MySQL) 仍未实测。
+- **影响**：已实测引擎上的风险方向是**功能收窄**（厂商专有语句被拒）与**元数据噪音**，不是策略绕过。TiDB 大写系统库（`INFORMATION_SCHEMA` 等）与 OceanBase 自有库（`oceanbase` 等）曾被列进对象搜索属于元数据暴露噪音而非越权（Token 作用域仍生效）；清单已纳入这两个引擎自有系统库并改为大小写不敏感，直接针对该清单与谓词的回归断言在 `tests/unit/test_system_schemas.py`，2026-12-28 起包含该修复的 288 条集成套件也已在这五个引擎上全量重跑通过（针对 `metrics_schema`/`oceanbase` 名称本身不再出现的断言仍在单测层）。清单之外的引擎内部库（如 `__recycle_bin__`）仍不排除。未实测引擎的逐条差异要按 compatibility 文档自证，未验证不等于已验证。
+- **缓解**：接入非主参考引擎前，先把集成套件指向目标引擎跑一遍（需 `CREATE/DROP DATABASE` 权限，CI 可用 `.github/workflows/compat.yml` 定时/手动矩阵跑 MariaDB、MySQL 8.4、TiDB、OceanBase），并按 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) 的检查清单逐条核对，通过后写进该文档的状态表。业务库账号仍按最小权限授予。
 
 ### L17. OceanBase 忽略握手里的 autocommit 关闭标志（已由连接池修复）
 
@@ -209,8 +212,9 @@
 
 ## 7. 测试与扫描现状
 
-- 仓库当前收集到 883 个测试用例：非集成 625 个（不依赖 MySQL）、集成 258 个（需要专用测试库）；覆盖策略引擎、四级授权、脱敏、审计 fail-closed、导出凭证、短期凭证换发与协议补丁。
-- CI 会对从 `pyproject.toml` 生成的运行依赖执行 `pip-audit --strict`，并校验生成文件没有漂移。当前仍**没有**配置 SAST、模糊测试或渗透测试报告；测试与依赖扫描不代表完成安全审计。
+- 测试分为五部分：`tests/unit`（不依赖外部数据库，含策略、四级授权、脱敏血缘、RBAC、迁移同步与 TLS 参数）、`tests/integration`（需测试 MySQL 协议族实例，含 MySQL 管理库迁移与 ORM 列一致性校验）、`tests/browser`（真实 Chromium 下的管理端表单序列化与脚本行为）、`tests/management`（`TEST_PG_URL` 指向临时 PostgreSQL 时的管理库升级与权限测试），以及 OpenClaw 桥插件的 TypeScript 类型检查与 `vitest`。
+- PR/push CI 覆盖 Ruff、`pip-audit --strict` 与生成文件漂移校验、Python 3.12/3.13 单测（覆盖率门槛 75%）、Chromium 浏览器测试、OpenClaw 类型检查与测试、PostgreSQL 16 管理库测试和 MySQL 8.0 集成测试。`.github/workflows/compat.yml`（nightly 定时与手动触发）额外在 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0 与 OceanBase CE 4.4.2.1 上跑同一套集成测试。
+- 当前仍**没有**配置 SAST、模糊测试或独立渗透测试报告；测试与依赖扫描不代表完成安全审计。
 - 导出通道依赖 `mysql-mimic==3.0.5` 并带有两处协议层补丁，相关行为有专项测试（见 `tests/integration/test_export_*.py`）。
 
 ## 8. 披露政策

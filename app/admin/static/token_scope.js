@@ -1,7 +1,7 @@
 import { requestJson } from "./scope_api.js";
 import { make, note, setBusy, openDialog, addFootButton } from "./scope_dialog.js";
 import { compareArrays, newSource, hydrate, collectScope, parsePermissions, isExpansion } from "./scope_model.js";
-import { createPickers } from "./scope_pickers.js";
+import { createPickers } from "./scope_pickers.js?v=20261228.1";
 
 (function () {
   "use strict";
@@ -33,6 +33,8 @@ import { createPickers } from "./scope_pickers.js";
   var warningEl = root.querySelector("[data-scope-warning]");
   var allNoteEl = root.querySelector("[data-scope-all-note]");
   var limitsEl = root.querySelector("[data-scope-limits]");
+  var formErrorEl = root.querySelector("[data-scope-form-error]");
+  var noticeEl = root.querySelector("[data-scope-notice]");
   var modeInputs = root.querySelectorAll('input[name="scope_ds_mode"]');
 
   var metaList = [];
@@ -49,6 +51,53 @@ import { createPickers } from "./scope_pickers.js";
   var submitting = false;
 
   // ---------------------------------------------------------------- helpers
+
+  var noticeTimer = null;
+
+  function clearError() {
+    if (!formErrorEl) {
+      return;
+    }
+    formErrorEl.hidden = true;
+    formErrorEl.textContent = "";
+  }
+
+  function showError(text) {
+    if (!formErrorEl) {
+      window.alert(text);
+      return;
+    }
+    formErrorEl.textContent = text;
+    formErrorEl.hidden = false;
+    formErrorEl.scrollIntoView({ block: "nearest" });
+    formErrorEl.focus({ preventScroll: true });
+  }
+
+  function showNotice(text) {
+    if (!noticeEl) {
+      return;
+    }
+    noticeEl.textContent = text;
+    noticeEl.hidden = false;
+    if (noticeTimer) {
+      window.clearTimeout(noticeTimer);
+    }
+    noticeTimer = window.setTimeout(function () {
+      noticeEl.hidden = true;
+      noticeEl.textContent = "";
+      noticeTimer = null;
+    }, 6000);
+  }
+
+  function scopeSignature(payload) {
+    return JSON.stringify({
+      datasources: payload.datasources || [],
+      tables: payload.tables || [],
+      columns: payload.columns || [],
+      unrestricted_tables: payload.unrestricted_tables || [],
+      unrestricted_databases: payload.unrestricted_databases || [],
+    });
+  }
 
   function ensureSource(id) {
     var source = state.sources.get(id);
@@ -326,6 +375,7 @@ import { createPickers } from "./scope_pickers.js";
   }
 
   function render() {
+    clearError();
     syncModeRadios();
     var specified = state.mode === "specified";
     if (dsListEl) {
@@ -512,7 +562,7 @@ import { createPickers } from "./scope_pickers.js";
     ensureMissingRows();
     render();
     if (label) {
-      window.alert(tr("scope.copied_applied", { label: label }));
+      showNotice(tr("scope.copied_applied", { label: label }));
     }
   }
 
@@ -522,10 +572,19 @@ import { createPickers } from "./scope_pickers.js";
       subtitle: tr("scope.copy_subtitle"),
       variant: "modal",
     });
+    var dialogError = note("", "scope-note-warning");
+    dialogError.setAttribute("role", "alert");
+    dialogError.hidden = true;
     var box = make("div", "scope-template-list");
     box.appendChild(note(tr("scope.copy_loading"), "muted"));
+    handle.body.appendChild(dialogError);
     handle.body.appendChild(box);
     addFootButton(handle, tr("scope.close"), "btn-secondary", handle.close);
+
+    function setCopyError(text) {
+      dialogError.textContent = text || "";
+      dialogError.hidden = !text;
+    }
 
     function loadPage(page) {
       requestJson("/admin/tokens/scope/presets?page=" + page)
@@ -588,7 +647,7 @@ import { createPickers } from "./scope_pickers.js";
                 })
                 .catch(function (error) {
                   setBusy(useButton, false);
-                  window.alert(tr("scope.copy_failed", { error: error.message }));
+                  setCopyError(tr("scope.copy_failed", { error: error.message }));
                 });
             });
             row.appendChild(useButton);
@@ -632,7 +691,6 @@ import { createPickers } from "./scope_pickers.js";
       window.localStorage.setItem(TEMPLATE_KEY, JSON.stringify(list));
       return true;
     } catch (error) {
-      window.alert(tr("scope.storage_failed"));
       return false;
     }
   }
@@ -644,12 +702,26 @@ import { createPickers } from "./scope_pickers.js";
       variant: "modal",
     });
 
+    var dialogError = note("", "scope-note-warning");
+    dialogError.setAttribute("role", "alert");
+    dialogError.hidden = true;
+    handle.body.appendChild(dialogError);
+
+    function setTemplateError(text) {
+      dialogError.textContent = text || "";
+      dialogError.hidden = !text;
+    }
+
     var saveRow = make("div", "scope-inline-form");
     var nameInput = document.createElement("input");
     nameInput.type = "text";
     nameInput.className = "scope-input";
     nameInput.placeholder = tr("scope.template_name_placeholder");
+    nameInput.setAttribute("aria-label", tr("scope.template_name_placeholder"));
     nameInput.maxLength = 40;
+    nameInput.addEventListener("input", function () {
+      setTemplateError("");
+    });
     saveRow.appendChild(nameInput);
     var saveButton = make(
       "button",
@@ -737,7 +809,10 @@ import { createPickers } from "./scope_pickers.js";
           var next = readTemplates();
           next.splice(index, 1);
           if (writeTemplates(next)) {
+            setTemplateError("");
             renderTemplates();
+          } else {
+            setTemplateError(tr("scope.storage_failed"));
           }
         });
         row.appendChild(deleteButton);
@@ -748,7 +823,7 @@ import { createPickers } from "./scope_pickers.js";
     saveButton.addEventListener("click", function () {
       var name = nameInput.value.trim();
       if (!name) {
-        window.alert(tr("scope.template_name_required"));
+        setTemplateError(tr("scope.template_name_required"));
         nameInput.focus();
         return;
       }
@@ -761,8 +836,11 @@ import { createPickers } from "./scope_pickers.js";
         scope: collectScope(state),
       });
       if (writeTemplates(templates)) {
+        setTemplateError("");
         nameInput.value = "";
         renderTemplates();
+      } else {
+        setTemplateError(tr("scope.storage_failed"));
       }
     });
 
@@ -957,7 +1035,7 @@ import { createPickers } from "./scope_pickers.js";
       var problem = validatePayload(payload);
       if (problem) {
         event.preventDefault();
-        window.alert(problem);
+        showError(problem);
         return;
       }
       var previous = parsePermissions(initialPayload);
@@ -991,7 +1069,7 @@ import { createPickers } from "./scope_pickers.js";
     if (!form || submitting) {
       return;
     }
-    if (JSON.stringify(collectScope(state)) !== initialKey) {
+    if (scopeSignature(collectScope(state)) !== initialKey) {
       event.preventDefault();
       event.returnValue = "";
       return "";
@@ -1021,6 +1099,7 @@ import { createPickers } from "./scope_pickers.js";
   }
   ensureMissingRows();
   initialPayload = collectScope(state);
-  initialKey = JSON.stringify(initialPayload);
+  initialKey = scopeSignature(initialPayload);
   render();
+  form.querySelector("[data-scope-submit]").disabled = false;
 })();

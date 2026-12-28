@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
@@ -15,6 +16,7 @@ from app.admin.common import (
     _page,
     _secured_form,
     _services,
+    safe_next_path,
 )
 from app.admin.rendering import (
     message_context,
@@ -50,12 +52,17 @@ async def _valid_session(request, services) -> bool:
         return False
 
 
+def _next_value(raw: str | None) -> str:
+    return safe_next_path(raw, "/admin") if raw else ""
+
+
 @router.get("/login")
 async def login_page(request: Request) -> Response:
     services = _services(request)
+    next_url = _next_value(request.query_params.get("next"))
     if await _valid_session(request, services):
-        return RedirectResponse("/admin", status_code=302)
-    response = render_login(request)
+        return RedirectResponse(next_url or "/admin", status_code=302)
+    response = render_login(request, next_url=next_url)
     clear_session(response)
     return response
 
@@ -63,12 +70,15 @@ async def login_page(request: Request) -> Response:
 @router.get("/login/mfa")
 async def login_mfa_page(request: Request) -> Response:
     services = _services(request)
+    next_url = _next_value(request.query_params.get("next"))
     if await _valid_session(request, services):
-        return RedirectResponse("/admin", status_code=302)
+        return RedirectResponse(next_url or "/admin", status_code=302)
     pending = admin_mfa.read_pending_cookie(request, services)
     if pending is None or not _pending_matches_request(pending, request):
-        return render_login(request, "验证已过期，请重新登录", status_code=401)
-    return render_mfa_login(request)
+        return render_login(
+            request, "验证已过期，请重新登录", status_code=401, next_url=next_url
+        )
+    return render_mfa_login(request, next_url=next_url)
 
 
 @router.post("/login")
@@ -77,6 +87,9 @@ async def login_submit(request: Request) -> Response:
     form = await request.form()
     username = str(form.get("username") or "").strip()
     password = str(form.get("password") or "")
+    next_url = _next_value(
+        str(form.get("next") or request.query_params.get("next") or "")
+    )
     client_ip = _client_ip(request)
     request_id = new_request_id()
     fingerprint = browser_fingerprint(request)
@@ -97,13 +110,21 @@ async def login_submit(request: Request) -> Response:
             request,
             t("login.locked", seconds=retry_after),
             status_code=429,
+            username=username,
+            next_url=next_url,
         )
 
     try:
         admin = await authenticate_admin(services, username, password)
     except SQLAlchemyError:
         logger.exception("管理端登录查询管理库失败")
-        return render_login(request, "管理库暂时不可用，请稍后重试", status_code=503)
+        return render_login(
+            request,
+            "管理库暂时不可用，请稍后重试",
+            status_code=503,
+            username=username,
+            next_url=next_url,
+        )
     if admin is None:
         locked_for = services.login_guard.record_failure(username, client_ip)
         await services.audit.record_admin_login(
@@ -119,8 +140,16 @@ async def login_submit(request: Request) -> Response:
                 request,
                 t("login.locked", seconds=locked_for),
                 status_code=429,
+                username=username,
+                next_url=next_url,
             )
-        return render_login(request, "用户名或密码错误", status_code=401)
+        return render_login(
+            request,
+            "用户名或密码错误",
+            status_code=401,
+            username=username,
+            next_url=next_url,
+        )
 
     mode = services.settings.admin_mfa_mode
     known_device = await admin_mfa.is_known_device(
@@ -137,7 +166,10 @@ async def login_submit(request: Request) -> Response:
             agent,
             admin_mfa.LOGIN_STATUS_CHALLENGE,
         )
-        response = RedirectResponse("/admin/login/mfa", status_code=303)
+        location = "/admin/login/mfa"
+        if next_url:
+            location += "?" + urlencode({"next": next_url})
+        response = RedirectResponse(location, status_code=303)
         clear_session(response)
         admin_mfa.set_pending_cookie(response, admin, fingerprint, client_ip, services)
         logger.info("管理员 %s 需要二次验证 ip=%s", admin.username, client_ip)
@@ -161,8 +193,14 @@ async def login_submit(request: Request) -> Response:
     await services.audit.record_admin_login(
         request_id, admin.username, client_ip, True, note
     )
-    location = "/admin?msg=unbound_device_change" if note else "/admin"
-    response = RedirectResponse(location, status_code=302)
+    target = next_url or "/admin"
+    if note:
+        if target == "/admin":
+            target = "/admin?msg=unbound_device_change"
+        else:
+            separator = "&" if "?" in target else "?"
+            target = f"{target}{separator}msg=unbound_device_change"
+    response = RedirectResponse(target, status_code=302)
     create_session(response, admin, services)
     logger.info(
         "管理员登录成功 username=%s ip=%s request_id=%s",
@@ -178,6 +216,9 @@ async def login_mfa_submit(request: Request) -> Response:
     services = _services(request)
     form = await request.form()
     code = str(form.get("code") or "")
+    next_url = _next_value(
+        str(form.get("next") or request.query_params.get("next") or "")
+    )
     client_ip = _client_ip(request)
     request_id = new_request_id()
     fingerprint = browser_fingerprint(request)
@@ -185,9 +226,13 @@ async def login_mfa_submit(request: Request) -> Response:
 
     pending = admin_mfa.read_pending_cookie(request, services)
     if pending is None:
-        return render_login(request, "验证已过期，请重新登录", status_code=401)
+        return render_login(
+            request, "验证已过期，请重新登录", status_code=401, next_url=next_url
+        )
     if pending.client_ip != client_ip or pending.fingerprint != fingerprint:
-        return render_login(request, "登录环境已变化，请重新登录", status_code=401)
+        return render_login(
+            request, "登录环境已变化，请重新登录", status_code=401, next_url=next_url
+        )
 
     retry_after = services.login_guard.retry_after(pending.username, client_ip)
     if retry_after:
@@ -198,7 +243,10 @@ async def login_mfa_submit(request: Request) -> Response:
             retry_after,
         )
         return render_mfa_login(
-            request, t("login.locked", seconds=retry_after), status_code=429
+            request,
+            t("login.locked", seconds=retry_after),
+            status_code=429,
+            next_url=next_url,
         )
 
     try:
@@ -208,7 +256,10 @@ async def login_mfa_submit(request: Request) -> Response:
     except SQLAlchemyError:
         logger.exception("管理端二次验证查询管理库失败")
         return render_mfa_login(
-            request, "管理库暂时不可用，请稍后重试", status_code=503
+            request,
+            "管理库暂时不可用，请稍后重试",
+            status_code=503,
+            next_url=next_url,
         )
     if not verified:
         locked_for = services.login_guard.record_failure(pending.username, client_ip)
@@ -228,14 +279,21 @@ async def login_mfa_submit(request: Request) -> Response:
         )
         if locked_for:
             return render_mfa_login(
-                request, t("login.locked", seconds=locked_for), status_code=429
+                request,
+                t("login.locked", seconds=locked_for),
+                status_code=429,
+                next_url=next_url,
             )
-        return render_mfa_login(request, "验证码不正确", status_code=401)
+        return render_mfa_login(
+            request, "验证码不正确", status_code=401, next_url=next_url
+        )
 
     async with services.session_factory() as db:
         admin = await db.get(AdminUser, pending.admin_id)
     if admin is None or not pending.matches(admin):
-        return render_login(request, "验证已过期，请重新登录", status_code=401)
+        return render_login(
+            request, "验证已过期，请重新登录", status_code=401, next_url=next_url
+        )
 
     services.login_guard.reset(pending.username, client_ip)
     handle = secrets.token_urlsafe(32) if services.settings.admin_mfa_mode == "change" else None
@@ -251,7 +309,7 @@ async def login_mfa_submit(request: Request) -> Response:
     await services.audit.record_admin_login(
         request_id, admin.username, client_ip, True
     )
-    response = RedirectResponse("/admin", status_code=302)
+    response = RedirectResponse(next_url or "/admin", status_code=302)
     if handle:
         response.set_cookie(
             admin_mfa.DEVICE_COOKIE, handle, max_age=admin_mfa.TRUST_DAYS * 86400,

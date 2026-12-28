@@ -32,6 +32,7 @@ from app.query import pipeline as query_pipeline
 from app.query import write as write_exec
 from app.query.pipeline import GatewayError
 from app.sanitize import error_detail
+from app.i18n import t, using_locale
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,11 @@ class ExportSession(Session):
         self._statement_ctx: ExportConnectionContext | None = None
         self._peer_ip = ""
         self._connection_id: int | None = None
+
+    def _t(self, key: str, **params: Any) -> str:
+        locale = getattr(self._settings, "mcp_language", None) or "zh-CN"
+        with using_locale(locale):
+            return t(key, **params)
 
     # ---------- Lifecycle ----------
 
@@ -134,9 +140,11 @@ class ExportSession(Session):
         # The credential itself is not exempt: the target database may have been removed from the exposed list after issue (E34/AC44).
         if database not in exposed:
             available_names = [item.name for item in available]
-            message = (
-                f"库 {database} 未在数据源 {ctx.datasource.name} 的可访问库中；"
-                f"可用库：{', '.join(available_names) or '无'}"
+            message = self._t(
+                "export.db_not_exposed",
+                database=database,
+                datasource=ctx.datasource.name,
+                databases=", ".join(available_names) or self._t("label.none_short"),
             )
             await self._audit_denied(
                 request_id,
@@ -151,7 +159,7 @@ class ExportSession(Session):
                 ErrorCode.NOT_SUPPORTED_YET,
             )
         if database not in {item.name for item in available}:
-            message = f"当前 Token 无权访问库：{database}"
+            message = self._t("error.scope.db_denied", database=database)
             await self._audit_denied(
                 request_id,
                 DATABASE_DENIED,
@@ -174,20 +182,20 @@ class ExportSession(Session):
         except ParseError as exc:
             request_id = str(uuid4())
             await self._audit_denied(
-                request_id, "SQL_PARSE_ERROR", "SQL 无法解析", sql, time.perf_counter()
+                request_id, "SQL_PARSE_ERROR", self._t("export.sql_unparseable"), sql, time.perf_counter()
             )
             raise MysqlError(
-                format_message("SQL_PARSE_ERROR", "SQL 无法解析", request_id),
+                format_message("SQL_PARSE_ERROR", self._t("export.sql_unparseable"), request_id),
                 ErrorCode.PARSE_ERROR,
             ) from exc
         if len(expressions) > 1:
             # Must intercept before the middleware chain: neither statement of `SELECT 1; SELECT 2` reaches query().
             request_id = str(uuid4())
             await self._audit_denied(
-                request_id, "MULTI_STATEMENT", "导出通道不支持多语句", sql, time.perf_counter()
+                request_id, "MULTI_STATEMENT", self._t("export.multi_statement"), sql, time.perf_counter()
             )
             raise MysqlError(
-                format_message("MULTI_STATEMENT", "导出通道不支持多语句", request_id),
+                format_message("MULTI_STATEMENT", self._t("export.multi_statement"), request_id),
                 ErrorCode.PARSE_ERROR,
             )
         # The protocol library executes static SELECT, SET, SHOW and other commands
@@ -236,7 +244,7 @@ class ExportSession(Session):
             return None
 
         if not self.acquire_quota():
-            message = "导出通道并发已满，请稍后重试"
+            message = self._t("export.concurrent_busy")
             await self._audit_denied(request_id, EXPORT_BUSY, message, sql, started)
             raise MysqlError(
                 format_message(EXPORT_CONCURRENCY_LIMIT, message, request_id),
@@ -286,7 +294,7 @@ class ExportSession(Session):
     ) -> None:
         """Admin-issued credentials run DML over the shared write executor; the OK packet reports 0 affected rows."""
         if not self.acquire_quota():
-            message = "导出通道并发已满，请稍后重试"
+            message = self._t("export.concurrent_busy")
             await query_pipeline.conclude_denied(
                 self._services, prepared, EXPORT_BUSY, message
             )
@@ -411,7 +419,7 @@ class ExportSession(Session):
         )
         if credential is None or deny_code is not None:
             code = deny_code or "CREDENTIAL_NOT_FOUND"
-            await self._audit_denied(request_id, code, "认证已失效", sql, started)
+            await self._audit_denied(request_id, code, self._t("export.auth_expired"), sql, started)
             raise self._access_denied(code, request_id)
         if not ip_matches(credential.source_ip, self._client_ip):
             await self._audit_denied(
@@ -424,7 +432,7 @@ class ExportSession(Session):
                 credential
             )
         except CredentialAuthError as exc:
-            await self._audit_denied(request_id, exc.code, "认证已失效", sql, started)
+            await self._audit_denied(request_id, exc.code, self._t("export.auth_expired"), sql, started)
             raise self._access_denied(exc.code, request_id) from exc
         ctx = ExportConnectionContext(
             credential=credential,
@@ -437,7 +445,7 @@ class ExportSession(Session):
 
     def _access_denied(self, code: str, request_id: str) -> MysqlError:
         return MysqlError(
-            format_message(code, "认证已失效，请重新获取凭证", request_id),
+            format_message(code, self._t("export.auth_expired_retry"), request_id),
             ErrorCode.ACCESS_DENIED_ERROR,
         )
 

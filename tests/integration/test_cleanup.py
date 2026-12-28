@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -14,6 +15,13 @@ from app.db.models import AuditLog
 from tests.integration.conftest import admin_login
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def isolate_cleanup_runs(monkeypatch):
+    # These tests trigger cleanup directly. The app's startup catch-up can otherwise
+    # consume the same rows or increment the same counters while the test is running.
+    monkeypatch.setattr("app.main.cleanup_loop", AsyncMock())
 
 
 async def _insert_audit(env, created_at) -> str:

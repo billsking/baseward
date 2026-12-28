@@ -16,6 +16,7 @@ from app.datasources import databases as databases_module
 from app.datasources.export_pool import ExportPool
 from app.datasources.health import HEALTH_INTERVAL_SETTING_KEY
 from app.datasources.pool import DataSourcePool, test_connection
+from app.datasources.tls import TLS_MODE_DISABLE, validate_tls_settings
 from app.db.models import DataSource, DataSourceDatabase, SystemSetting
 from app.errors import NotFound, ValidationError
 from app.i18n import t, translate_label
@@ -126,7 +127,10 @@ class DataSourceService:
         default_database: str,
         remark: str | None = None,
         databases: Sequence[str] | None = None,
+        tls_mode: str = TLS_MODE_DISABLE,
+        tls_ca: str | None = None,
     ) -> DataSource:
+        tls_mode, tls_ca = validate_tls_settings(tls_mode, tls_ca)
         name = _text("名称", name, NAME_LIMIT)
         host = _text("主机", host, HOST_LIMIT)
         port = _validate_port(port)
@@ -144,7 +148,15 @@ class DataSourceService:
 
         if await self.get_by_name(name) is not None:
             raise ValidationError("数据源名称已存在")
-        await test_connection(host, port, username, password, default_database)
+        await test_connection(
+            host,
+            port,
+            username,
+            password,
+            default_database,
+            tls_mode=tls_mode,
+            tls_ca=tls_ca,
+        )
 
         now = utcnow()
         row = DataSource(
@@ -156,6 +168,8 @@ class DataSourceService:
             default_database=default_database,
             is_read_only=1,
             enabled=1,
+            tls_mode=tls_mode,
+            tls_ca=tls_ca,
             remark=remark,
             created_at=now,
             updated_at=now,
@@ -186,7 +200,10 @@ class DataSourceService:
         default_database: str,
         remark: str | None = None,
         databases: Sequence[str] | None = None,
+        tls_mode: str = TLS_MODE_DISABLE,
+        tls_ca: str | None = None,
     ) -> DataSource:
+        tls_mode, tls_ca = validate_tls_settings(tls_mode, tls_ca)
         name = _text("名称", name, NAME_LIMIT)
         host = _text("主机", host, HOST_LIMIT)
         port = _validate_port(port)
@@ -214,13 +231,23 @@ class DataSourceService:
                 raise ValidationError("数据源名称已存在")
 
             new_password = password or decrypt_secret(row.password_cipher, self._master_key)
-            await test_connection(host, port, username, new_password, default_database)
+            await test_connection(
+                host,
+                port,
+                username,
+                new_password,
+                default_database,
+                tls_mode=tls_mode,
+                tls_ca=tls_ca,
+            )
 
             row.name = name
             row.host = host
             row.port = port
             row.username = username
             row.default_database = default_database
+            row.tls_mode = tls_mode
+            row.tls_ca = tls_ca
             row.remark = remark
             if password:
                 row.password_cipher = encrypt_secret(password, self._master_key)
@@ -374,6 +401,8 @@ class DataSourceService:
             row.username,
             password,
             row.default_database,
+            tls_mode=getattr(row, "tls_mode", "disable") or "disable",
+            tls_ca=getattr(row, "tls_ca", None),
         )
 
     async def list_databases(
@@ -408,6 +437,8 @@ class DataSourceService:
         username: str,
         password: str,
         default_database: str,
+        tls_mode: str | None = None,
+        tls_ca: str | None = None,
     ) -> list[str]:
         """Read the upstream database list with unsaved form connection parameters; read-only, nothing persisted."""
         target = SimpleNamespace(
@@ -416,6 +447,8 @@ class DataSourceService:
             username=username,
             password=password,
             default_database=default_database,
+            tls_mode=tls_mode or TLS_MODE_DISABLE,
+            tls_ca=tls_ca,
         )
         return await databases_module.list_upstream_databases(target)
 
@@ -433,6 +466,8 @@ class DataSourceService:
         port: int,
         username: str,
         password: str,
+        tls_mode: str | None = None,
+        tls_ca: str | None = None,
     ) -> list[str]:
         """Read the upstream list with the edit form's unsaved connection parameters; a blank password keeps the stored one."""
         row = await self.get(datasource_id)
@@ -443,5 +478,7 @@ class DataSourceService:
             password=password or decrypt_secret(row.password_cipher, self._master_key),
             # The probe only reads information_schema; skip the stored default database because it may not exist on the target.
             default_database="",
+            tls_mode=tls_mode or getattr(row, "tls_mode", None) or TLS_MODE_DISABLE,
+            tls_ca=tls_ca if tls_ca is not None else getattr(row, "tls_ca", None),
         )
         return await databases_module.list_upstream_databases(target)

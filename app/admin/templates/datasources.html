@@ -49,7 +49,7 @@
             {% else %}
             {% set state = (health or {}).get(row.id) %}
             {% if state is none %}
-            <span class="health-flag health-unknown" role="img" title="{{ t('datasource.health.unknown') }}" aria-label="{{ t('datasource.health.unknown') }}">
+            <span class="health-flag health-unknown" role="img" tabindex="0" title="{{ t('datasource.health.unknown') }}" aria-label="{{ t('datasource.health.unknown') }}">
               <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
                 <circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
                 <path d="M7.6 7.5a2.4 2.4 0 1 1 3.6 2.1c-.8.5-1.2 1-1.2 1.9v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -58,7 +58,7 @@
             </span>
             {% elif state.status == "healthy" %}
             {% set checked = t("datasource.health.checked", time=state.checked_at|dt, ms=state.latency_ms) %}
-            <span class="health-flag health-ok" role="img" title="{{ t('datasource.health.healthy') }} · {{ checked }}" aria-label="{{ t('datasource.health.healthy') }}">
+            <span class="health-flag health-ok" role="img" tabindex="0" title="{{ t('datasource.health.healthy') }} · {{ checked }}" aria-label="{{ t('datasource.health.healthy') }} · {{ checked }}">
               <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
                 <circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
                 <path d="M6.2 10.4l2.5 2.5 5.1-5.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -66,7 +66,7 @@
             </span>
             {% else %}
             {% set checked = t("datasource.health.checked", time=state.checked_at|dt, ms=state.latency_ms) %}
-            <span class="health-flag health-bad" role="img" title="{{ t('datasource.health.unhealthy') }}{% if state.error %} · {{ state.error }}{% endif %} · {{ checked }}" aria-label="{{ t('datasource.health.unhealthy') }}">
+            <span class="health-flag health-bad" role="img" tabindex="0" title="{{ t('datasource.health.unhealthy') }}{% if state.error %} · {{ health_error(state.error) }}{% endif %} · {{ checked }}" aria-label="{{ t('datasource.health.unhealthy') }}{% if state.error %} · {{ health_error(state.error) }}{% endif %} · {{ checked }}">
               <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
                 <circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
                 <path d="M10 5.6v5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -83,6 +83,10 @@
             <form method="post" action="/admin/datasources/{{ row.id }}/test" class="inline-form">
               <input type="hidden" name="_csrf" value="{{ session.csrf }}">
               <button type="submit" class="btn btn-small btn-secondary">{{ t("datasource.test") }}</button>
+            </form>
+            <form method="post" action="/admin/datasources/{{ row.id }}/{{ 'disable' if row.enabled else 'enable' }}" class="inline-form"{% if row.enabled %} data-confirm="{{ t('datasource.confirm_disable', name=row.name) }}"{% endif %}>
+              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <button type="submit" class="btn btn-small btn-secondary">{{ t("datasource.disable" if row.enabled else "datasource.enable") }}</button>
             </form>
             <form method="post" action="/admin/datasources/{{ row.id }}/delete" class="inline-form" data-confirm="{{ t('datasource.confirm_delete', name=row.name) }}">
               <input type="hidden" name="_csrf" value="{{ session.csrf }}">

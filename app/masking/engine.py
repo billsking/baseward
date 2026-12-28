@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from sqlglot import exp
@@ -116,12 +117,34 @@ def _column_rule(
     return detect_auto(column.name)
 
 
+@dataclass(frozen=True)
+class _LineageSlots:
+    """Positional output lineage plus physical ``*`` sources not enumerable without schema."""
+
+    items: list[tuple[str, tuple[_Ref, ...]]]
+    star_tables: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class _ColumnLineage:
+    """Named lineage of a CTE or derived relation, retaining physical ``*`` provenance."""
+
+    columns: dict[str, tuple[_Ref, ...]]
+    star_tables: tuple[tuple[str, str], ...] = ()
+
+    def resolve(self, name: str) -> tuple[_Ref, ...]:
+        # Star columns keep their underlying names unless explicitly declared; merging both is conservative.
+        refs = list(self.columns.get(name, ()))
+        refs.extend((database, table, name) for database, table in self.star_tables)
+        return tuple(dict.fromkeys(refs))
+
+
 @dataclass
 class _LineageSource:
     """A FROM/JOIN source: either a real table or a derived relation with known columns."""
 
     physical: tuple[str, str] | None = None
-    refs: dict[str, tuple[_Ref, ...]] | None = None
+    refs: _ColumnLineage | None = None
 
 
 def _declared_names(alias: exp.Expression | None) -> list[str]:
@@ -136,28 +159,31 @@ def _declared_names(alias: exp.Expression | None) -> list[str]:
 
 
 def _apply_declared_columns(
-    slots: list[tuple[str, tuple[_Ref, ...]]], alias: exp.Expression | None
-) -> dict[str, tuple[_Ref, ...]]:
+    slots: _LineageSlots, alias: exp.Expression | None
+) -> _ColumnLineage:
     """Apply declared output names to positions before collapsing name duplicates."""
     declared = _declared_names(alias)
     if declared:
-        if len(declared) != len(slots):
+        if slots.star_tables or len(declared) != len(slots.items):
             raise MaskingPlanUnresolved("Masking requires resolvable declared output columns")
-        slots = [(name, refs) for name, (_, refs) in zip(declared, slots)]
+        items = [(name, refs) for name, (_, refs) in zip(declared, slots.items)]
+        star_tables: tuple[tuple[str, str], ...] = ()
+    else:
+        items = slots.items
+        star_tables = slots.star_tables
     result: dict[str, tuple[_Ref, ...]] = {}
-    for name, refs in slots:
+    for name, refs in items:
         result[name] = tuple(dict.fromkeys(result.get(name, ()) + refs))
-    return result
-
+    return _ColumnLineage(columns=result, star_tables=star_tables)
 
 
 def _lineage_query(
     node: exp.Expression,
     default_database: str,
-    ctes: dict[str, dict[str, tuple[_Ref, ...]]],
+    ctes: dict[str, _ColumnLineage],
 ) -> dict[str, tuple[_Ref, ...]]:
     lineage: dict[str, tuple[_Ref, ...]] = {}
-    for name, refs in _lineage_slots(node, default_database, ctes):
+    for name, refs in _lineage_slots(node, default_database, ctes).items:
         lineage[name] = tuple(dict.fromkeys(lineage.get(name, ()) + refs))
     return lineage
 
@@ -165,10 +191,10 @@ def _lineage_query(
 def _lineage_slots(
     node: exp.Expression,
     default_database: str,
-    ctes: dict[str, dict[str, tuple[_Ref, ...]]],
+    ctes: dict[str, _ColumnLineage],
     *,
     positional: bool = False,
-) -> list[tuple[str, tuple[_Ref, ...]]]:
+) -> _LineageSlots:
     # UNION output names are taken from the first branch, but data is aligned by position.
     # Preserve even empty lineage slots, duplicates, and literal projections.
     if isinstance(node, exp.Subquery):
@@ -184,23 +210,23 @@ def _lineage_slots(
                 )
         left = _lineage_slots(node.this, default_database, local_ctes, positional=True)
         right = _lineage_slots(node.expression, default_database, local_ctes, positional=True)
-        if len(left) != len(right):
+        if len(left.items) != len(right.items):
             raise MaskingPlanUnresolved("UNION masking requires resolvable output positions")
-        return [
+        return _LineageSlots([
             (name, tuple(dict.fromkeys(refs + other_refs)))
-            for (name, refs), (_, other_refs) in zip(left, right)
-        ]
+            for (name, refs), (_, other_refs) in zip(left.items, right.items)
+        ])
     if isinstance(node, exp.Select):
         return _lineage_select_slots(node, default_database, ctes, positional=positional)
     if positional:
         raise MaskingPlanUnresolved("UNION masking requires resolvable SELECT projections")
-    return []
+    return _LineageSlots([])
 
 
 def _add_lineage_source(
     node: exp.Expression,
     default_database: str,
-    ctes: dict[str, dict[str, tuple[_Ref, ...]]],
+    ctes: dict[str, _ColumnLineage],
     sources: dict[str, _LineageSource],
 ) -> None:
     if isinstance(node, (exp.Paren, exp.Lateral)):
@@ -237,20 +263,22 @@ def _resolve_refs(
         if source.physical is not None:
             database, table = source.physical
             return ((database, table, name),)
-        return (source.refs or {}).get(name, ())
+        return source.refs.resolve(name) if source.refs is not None else ()
     found: list[_Ref] = []
     for source in sources.values():
         if source.physical is not None:
             database, table = source.physical
             found.append((database, table, name))
-        else:
-            found.extend((source.refs or {}).get(name, ()))
+        elif source.refs is not None:
+            found.extend(source.refs.resolve(name))
     return tuple(dict.fromkeys(found))
 
 
 def _expression_refs(
     expression: exp.Expression,
     sources: dict[str, _LineageSource],
+    default_database: str,
+    ctes: dict[str, _ColumnLineage],
 ) -> tuple[_Ref, ...]:
     if isinstance(expression, (exp.Count, exp.Sum, exp.Avg)):
         return ()
@@ -259,20 +287,27 @@ def _expression_refs(
         if isinstance(column.this, exp.Star):
             continue
         refs.extend(_resolve_refs(column, sources))
+    # A scalar subquery contributes to its containing projection, including through CTE aliases.
+    for node in expression.walk(prune=lambda item: isinstance(item, exp.Subquery)):
+        if isinstance(node, exp.Subquery):
+            for _, nested_refs in _lineage_slots(node, default_database, ctes).items:
+                refs.extend(nested_refs)
     return tuple(dict.fromkeys(refs))
 
 
 def _lineage_select_slots(
     select: exp.Select,
     default_database: str,
-    ctes: dict[str, dict[str, tuple[_Ref, ...]]],
+    ctes: dict[str, _ColumnLineage],
     *,
     positional: bool = False,
-) -> list[tuple[str, tuple[_Ref, ...]]]:
+) -> _LineageSlots:
     """Map each output column to the real columns it derives from.
 
     Derived tables and CTEs are resolved recursively so that ``SELECT * FROM
     (SELECT phone AS p FROM users) x`` still knows that ``p`` carries ``users.phone``.
+    Physical ``*`` projections whose column list is unknown retain their source tables
+    in ``star_tables`` so later column references still resolve to the real table.
     """
     local_ctes = dict(ctes)
     with_ = select.args.get("with_")
@@ -289,25 +324,35 @@ def _lineage_select_slots(
         _add_lineage_source(join.this, default_database, local_ctes, sources)
 
     lineage: list[tuple[str, tuple[_Ref, ...]]] = []
+    star_tables: set[tuple[str, str]] = set()
+
+    def expand_star(source: _LineageSource | None) -> None:
+        if source is None:
+            return
+        if source.physical is not None:
+            star_tables.add(source.physical)
+        elif source.refs is not None:
+            lineage.extend(source.refs.columns.items())
+            star_tables.update(source.refs.star_tables)
+
     for projection in select.expressions:
         if isinstance(projection, exp.Star):
             if positional:
                 raise MaskingPlanUnresolved("UNION masking requires explicit projection columns")
             for source in sources.values():
-                lineage.extend((source.refs or {}).items())
+                expand_star(source)
             continue
         if isinstance(projection, exp.Column) and isinstance(projection.this, exp.Star):
             source = sources.get(projection.table.lower())
             if positional:
                 raise MaskingPlanUnresolved("UNION masking requires explicit projection columns")
-            if source is not None:
-                lineage.extend((source.refs or {}).items())
+            expand_star(source)
             continue
         name = (projection.alias_or_name or projection.output_name or projection.sql(dialect="mysql")).lower()
         expression = projection.this if isinstance(projection, exp.Alias) else projection
-        refs = _expression_refs(expression, sources)
+        refs = _expression_refs(expression, sources, default_database, local_ctes)
         lineage.append((name, refs))
-    return lineage
+    return _LineageSlots(lineage, tuple(sorted(star_tables)))
 
 
 def _rule_for_ref(
@@ -384,8 +429,8 @@ def _plan_select(
 
     if not wildcard:
         slots = _lineage_slots(select, default_database, {})
-        if len(slots) == len(select.expressions):
-            for index, (_, refs) in enumerate(slots):
+        if len(slots.items) == len(select.expressions):
+            for index, (_, refs) in enumerate(slots.items):
                 real_rule = strictest([
                     rule for ref in refs
                     if (rule := _rule_for_ref(ref, manual_rules, datasource_id, query_tables)) is not None
@@ -410,6 +455,19 @@ def _plan_select(
     )
 
 
+def _union_branches(node: exp.Expression) -> Iterator[exp.Select]:
+    """Only the leaves of the set operation contribute result positions."""
+    if isinstance(node, exp.Subquery):
+        yield from _union_branches(node.this)
+    elif isinstance(node, exp.Union):
+        yield from _union_branches(node.this)
+        yield from _union_branches(node.expression)
+    elif isinstance(node, exp.Select):
+        yield node
+    else:
+        raise MaskingPlanUnresolved("UNION masking requires resolvable SELECT projections")
+
+
 def build_plan(
     ast: exp.Expression | None,
     datasource_id: int,
@@ -420,47 +478,28 @@ def build_plan(
     if ast is None:
         return EMPTY_PLAN
     if isinstance(ast, exp.Union):
-        position_rules: dict[int, Rule] = {}
-        name_rules: dict[str, Rule] = {}
-        wildcard = False
-        tables: set[tuple[str, str]] = set()
-        for branch in ast.find_all(exp.Select):
+        slots = _lineage_slots(ast, default_database, {})
+        query_tables = tuple(sorted(set(_collect_tables(ast, default_database).values())))
+        candidates: list[list[Rule]] = [[] for _ in slots.items]
+        for branch in _union_branches(ast):
             branch_plan = _plan_select(branch, datasource_id, default_database, manual_rules)
-            wildcard = wildcard or branch_plan.wildcard
-            tables.update(branch_plan.tables)
-            for index in sorted(branch_plan.position_rules):
-                merged = strictest(
-                    [rule for rule in (position_rules.get(index), branch_plan.position_rules[index]) if rule]
-                )
-                if merged is not None:
-                    position_rules[index] = merged
-            for name, rule in branch_plan.name_rules.items():
-                existing = name_rules.get(name)
-                name_rules[name] = rule if existing is None else strictest([existing, rule]) or rule
-        query_tables = tuple(sorted(tables))
-        for index, (_, refs) in enumerate(_lineage_slots(ast, default_database, {})):
-            merged = strictest([
-                rule for rule in (
-                    position_rules.get(index),
-                    *(_rule_for_ref(ref, manual_rules, datasource_id, query_tables) for ref in refs),
-                ) if rule is not None
-            ])
+            for index, rule in branch_plan.position_rules.items():
+                candidates[index].append(rule)
+        position_rules: dict[int, Rule] = {}
+        for index, (_, refs) in enumerate(slots.items):
+            for ref in refs:
+                rule = _rule_for_ref(ref, manual_rules, datasource_id, query_tables)
+                if rule is not None:
+                    candidates[index].append(rule)
+            merged = strictest(candidates[index])
             if merged is not None:
                 position_rules[index] = merged
         return MaskPlan(
             position_rules=position_rules,
-            wildcard=wildcard,
             is_union=True,
             tables=query_tables,
             manual_rules=tuple(manual_rules),
             datasource_id=datasource_id,
-            name_rules=name_rules,
-            wildcard_rules=_rules_for_lineage(
-                _lineage_query(ast, default_database, {}),
-                manual_rules,
-                datasource_id,
-                query_tables,
-            ),
         )
     if isinstance(ast, exp.Select):
         return _plan_select(ast, datasource_id, default_database, manual_rules)

@@ -25,6 +25,7 @@ COOKIE_NAME = "gw_admin_session"
 SESSION_MAX_AGE = 28800
 SESSION_SALT = "dbgw-admin-session"
 CSRF_TOKEN_BYTES = 32
+PASSWORD_MIN_LENGTH = 8
 # Refresh the signed cookie at most this often; without it every admin page view would re-sign.
 SESSION_REFRESH_SECONDS = 60
 
@@ -40,6 +41,7 @@ class AdminSession:
     version: int
     csrf: str
     last: int
+    role: str = "super_admin"
 
 
 def _serializer(services) -> URLSafeTimedSerializer:
@@ -65,17 +67,21 @@ def serialize_session(session: AdminSession, services) -> str:
         "ver": session.version,
         "csrf": session.csrf,
         "last": session.last,
+        "role": session.role,
     }
     return _serializer(services).dumps(payload)
 
 
 def create_session(response: Response, admin: AdminUser, services) -> AdminSession:
+    from app.security.admin_rbac import normalize_role
+
     session = AdminSession(
         admin_id=admin.id,
         username=admin.username,
         version=admin.session_version,
         csrf=secrets.token_hex(CSRF_TOKEN_BYTES),
         last=_now(),
+        role=normalize_role(getattr(admin, "role", None)),
     )
     _set_cookie(response, serialize_session(session, services), services)
     return session
@@ -103,12 +109,16 @@ def read_session_token(token: str, services) -> AdminSession | None:
     idle_seconds = services.settings.admin_session_idle_minutes * 60
     if _now() - last > idle_seconds:
         return None
+    from app.security.admin_rbac import normalize_role
+
+    role = payload.get("role")
     return AdminSession(
         admin_id=admin_id,
         username=username,
         version=version,
         csrf=csrf,
         last=last,
+        role=normalize_role(role if isinstance(role, str) else None),
     )
 
 
@@ -142,6 +152,8 @@ def deletion_cookie_header() -> str | None:
 
 
 async def require_admin(request: Request, services) -> AdminSession:
+    from app.security.admin_rbac import normalize_role
+
     session = read_session(request, services)
     if session is None:
         raise AdminUnauthorized("未登录或会话已过期")
@@ -149,8 +161,12 @@ async def require_admin(request: Request, services) -> AdminSession:
         admin = await db.get(AdminUser, session.admin_id)
     if admin is None or admin.username != session.username:
         raise AdminUnauthorized("会话无效")
+    if not getattr(admin, "enabled", 1):
+        raise AdminUnauthorized("账号已停用，请联系超级管理员")
     if admin.session_version != session.version:
         raise AdminUnauthorized("会话已失效，请重新登录")
+    if normalize_role(getattr(admin, "role", None)) != session.role:
+        raise AdminUnauthorized("账号权限已变更，请重新登录")
     return session
 
 
@@ -169,13 +185,17 @@ async def authenticate_admin(services, username: str, password: str) -> AdminUse
         return None
     async with services.session_factory() as db:
         admin = await db.scalar(select(AdminUser).where(AdminUser.username == username))
-    if admin is None or not verify_password(password, admin.password_hash):
+    if (
+        admin is None
+        or not getattr(admin, "enabled", 1)
+        or not verify_password(password, admin.password_hash)
+    ):
         return None
     return admin
 
 
 async def change_password(services, admin_id: int, old_password: str, new_password: str) -> None:
-    if len(new_password or "") < 8:
+    if len(new_password or "") < PASSWORD_MIN_LENGTH:
         raise ValidationError("新密码至少 8 字符")
     async with services.session_factory() as db:
         admin = await db.get(AdminUser, admin_id)

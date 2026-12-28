@@ -331,6 +331,39 @@ async def test_default_database_and_masking_receive_effective_database(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH a AS (SELECT * FROM users) SELECT a.secret_token AS safe_name FROM a",
+        "WITH a AS (SELECT * FROM users) "
+        "SELECT a.secret_token AS safe_name FROM a UNION ALL SELECT a.secret_token AS safe_name FROM a",
+    ],
+)
+async def test_cte_star_manual_masking_applies_through_prepare_read(monkeypatch, sql) -> None:
+    from app.masking.rules import ManualRule
+
+    install_db_config(monkeypatch, ["demo"])
+    services, _, _ = make_database_services()
+
+    async def _rules(datasource_id: int):
+        assert datasource_id == 1
+        return [ManualRule(
+            id=1, datasource_id=1, database="demo", table="users",
+            column="secret_token", strategy="null",
+        )]
+
+    services.masking = SimpleNamespace(list_rules=_rules)
+    prepared = await _prepare(services, sql=sql)
+    assert prepared.exec_sql  # policy, scope enforcement and real build_plan all ran
+
+    rows, masked = query_pipeline.masking.apply(
+        prepared.plan, ["safe_name"], [("tok_live_secret",)], services.mask_key
+    )
+    assert rows == [[None]]
+    assert masked == ["safe_name"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad", ["a" * 129, "bad`name", "bad\x00name"])
 async def test_invalid_database_name_is_denied_before_audit_intent(
     monkeypatch, bad

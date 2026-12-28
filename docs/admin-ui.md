@@ -3,17 +3,25 @@
 [English](admin-ui.md) | [简体中文](admin-ui.zh-CN.md)
 
 - **Dashboard**: datasource count / enabled count, enabled token count, today's calls and denials, the 10 most recent audit records.
-- **Datasources**: create / edit / delete, connection test; the connection must succeed before saving. **(v1.8)** Fill in the default database, then "Load databases" and check the accessible databases among the non-system schemas actually visible upstream (5.2).
+- **Datasources**: create / edit / delete, connection test; the connection must succeed before saving. **(v1.8)** Fill in the default database, then "Load databases" and check the accessible databases among the non-system schemas actually visible upstream (5.2). **(0.1.0)** Upstream TLS mode and custom CA certificate are configurable per datasource (5.8).
 - **Policy and masking**: datasource master switch plus per-database read/write switches (5.3); manual rules (database / table / column + `mask/hash/null/off`), where the database is a dropdown of that datasource's accessible databases and the table and column inputs support dropdown autocomplete and fuzzy search; notes on the automatic keywords.
 - **Tokens**: create (kind: access or exchange; optional expiry; can be narrowed to datasource / database / table / column, plaintext shown only once), inspect expiry and last use, edit the granted scope (no plaintext rotation, effective immediately), grant or revoke the "plaintext export capability", disable (effective immediately), delete. Expired tokens and their derived credentials are rejected.
 - **Short credentials**: inspect the short credentials minted by exchange tokens (actor, source IP, expiry, last use) and revoke them early (5.4).
 - **Export credentials**: issue and revoke MySQL-protocol accounts. Pick the kind when issuing: short-term (random username/password, lifetime fixed by `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES`) or long-term (custom username, random password, lifetime in days is required and capped by `GATEWAY_LONG_CREDENTIAL_MAX_DAYS`); the list distinguishes them with a kind badge. When `GATEWAY_ALLOW_UNMASKED_EXPORT` is enabled, an admin can check "plaintext export" for one credential; it only affects that credential's MySQL connections (6.9).
 - **Audit**: filter by time (entered in Asia/Shanghai), user, datasource, status and keyword, 50 entries per page; the list and the detail view carry a "Database" and a "Client IP" column (`—` when nothing was recorded), and the keyword also matches the client IP and the denial reason (denial codes such as `MULTI_STATEMENT` included), so a denied source can be located and added to the allowlist; the detail view carries the full SQL, the error, the denial reason and the masking mode (`mask_mode=off` means that query was not masked).
 - **AI reports**: after configuring an OpenAI-compatible endpoint, generate audit reports on a cron schedule or on demand; reports focus on bulk exports, dangerous statements and access to masked tables, and can be viewed and downloaded as Markdown (5.6).
-- **Settings**: change the password (all old sessions are invalidated immediately), audit retention days, datasource health-check interval (5.5), AI reports (5.6), purge expired audit records now, source IP allowlist (5.1).
+- **Admins** (visible and accessible only to `super_admin`): create admin accounts, assign the three roles, reset passwords, enable/disable accounts (5.7).
+- **Settings**: every role can change its own password and manage its own TOTP MFA and trusted devices here (password changes invalidate all old sessions). Audit retention days, datasource health-check interval (5.5), AI reports (5.6), manual audit purge and source IP allowlists (5.1) are visible and editable only by `super_admin`.
 - **Language**: Chinese and English. The first visit selects a language from the browser's `Accept-Language`; the "中文 / EN" switch in the top right remembers the choice (cookie `gw_admin_lang`), and `?lang=en` switches explicitly. The MCP-side language is decided by `GATEWAY_MCP_LANGUAGE`.
 
 Every logged-in POST is CSRF-checked; the session cookie is `HttpOnly`, `SameSite=Lax`, `Path=/admin`, valid for 8 hours.
+
+Token forms become available after the scope picker loads. Choose “All datasources” explicitly
+for full access. Revalidate an edited import list. Only the latest result is merged into the
+selection you had when the dialog opened. Exchange snapshots the scope after locking the parent token.
+
+Complete authenticator setup in the session that started it within five minutes. Start a new
+setup if you had an unfinished enrollment before upgrading.
 
 - **Administrator sign-in and recovery codes.** Revoke individual trusted devices in Settings. Sign-ins recorded before the upgrade cannot skip MFA. Password changes and authenticator removal or replacement invalidate trust and pending sign-ins. The issuing session can view recovery codes once within five minutes. The browser cookie holds a random identifier, and the server encrypts the temporary copy. Select recovery mode on the verification page to type a recovery code.
 - **Lists and filters.** Tokens, export credentials and short credentials support pagination, search and status filters. Credential status indicates a disabled or expired parent token. Export credentials also show disabled datasources. Changing the token or datasource refreshes database choices while preserving other form entries.
@@ -91,3 +99,38 @@ A datasource still corresponds to one host plus one connection account, but it c
   **Raw SQL and database exception text stay out of the model prompt.** The digest includes aggregates and risk-event metadata such as account, time, datasource/database, statement type and row counts. Only known denial codes are included. Other reasons appear as `UNKNOWN`.
 - **Reliability**: a scheduled run writes a unique `slot_key` into `ai_report`, so with several replicas only one instance generates per slot; a new slot is skipped while the previous scheduled report is still running; runs stuck in "generating" for more than 30 minutes after a restart are marked failed so they cannot block later triggers forever. Slots missed while the process was down are not backfilled; the report language follows the effective prompt (the built-in defaults switch as described above, while a custom prompt decides its own language).
 - **Auditing**: every generation (scheduled or manual) writes one `event_type=ai_report` audit row (success/failure, duration, requester); configuration changes write one `setting_change` row per key, and the API key only records masked diffs such as "configured ⇒ not configured".
+
+## 5.7 Admin accounts and roles (RBAC, v0.1.0)
+
+Permission boundaries for the three roles (enforced both in the UI and server-side on every `/admin` request; new unclassified non-GET paths default to `super_admin` only):
+
+| Capability | `super_admin` | `operator` | `auditor` |
+|---|---|---|---|
+| Dashboard, lists (datasources/tokens/credentials/short credentials), audit search & detail, report list/detail/download | Yes | Yes | Yes (read-only) |
+| Create/edit/delete/test/enable/disable datasources, database policies and masking rules | Yes | Yes | Denied |
+| Create/edit scope/change policy/enable/disable/delete tokens | Yes (including `allow_unmasked_export`) | Yes (cannot change `allow_unmasked_export`) | Denied |
+| Issue/renew/rebind IP/revoke export credentials, revoke short credentials | Yes (including plaintext `unmask`) | Yes (no plaintext `unmask` checkbox) | Denied (also denied credential issue & one-time secret pages) |
+| Trigger AI report manually | Yes | Yes | Denied |
+| Change own password, bind/unbind own TOTP, view/revoke own trusted devices | Yes | Yes | Yes |
+| `/admin/admins` account management, global settings (retention, health interval, allowlists, AI report settings), manual audit cleanup | Yes | Denied (403) | Denied (403) |
+
+- **Account safeguards**: there is no delete button — hard-deleting an admin would cascade-delete their `admin_login_event` rows via foreign key. Use "disable" instead. Role changes, password resets and enable/disable changes bump `session_version`, immediately invalidating every existing session cookie (401 on next request); password resets and disabling also revoke trusted devices. To prevent lockout you cannot change your own role or disable yourself here, nor disable/demote the last enabled `super_admin`.
+- **Plaintext export restriction**: both token-level `allow_unmasked_export` and the credential issue form's `unmask` checkbox are restricted to `super_admin`. When an operator edits a token's actor policy, any existing plaintext-export flag is preserved (hiding the checkbox never clears it). The existing `GATEWAY_ALLOW_UNMASKED_EXPORT` plus token flag checks on the MCP side are unchanged.
+- **Upgrade compatibility**: admins existing before 0.1.0 default to `super_admin`, so existing logins and automation keep working. Create separate `operator` and `auditor` accounts for the team instead of sharing the super-admin login.
+- **Auditing**: account creation, role change, password reset, enable/disable (`tool` = `admin_create` / `admin_role` / `admin_password` / `admin_enable` / `admin_disable`) and RBAC denials (`tool=rbac_denied`) are written as `event_type=admin_account` audit rows.
+
+## 5.8 Datasource upstream TLS (v0.1.0)
+
+The datasource create/edit form provides "Upstream TLS mode" and "Custom CA certificate (PEM, optional)". They govern **every gateway-to-database connection path**: the MCP execution pool, the upstream pool used by the MySQL export proxy, connection tests, periodic health checks and "Load databases" probes.
+
+| `tls_mode` | Behavior | Typical use |
+|---|---|---|
+| `disable` (default) | Never request TLS (preserves 0.0.1 behavior) | Loopback or fully isolated trusted networks |
+| `preferred` | Use TLS when the server advertises SSL, otherwise fall back to plaintext | Transitioning legacy instances that do not enable SSL yet |
+| `require` | Require TLS encryption without verifying the certificate chain | Prevent passive sniffing across subnets with self-signed/no internal CA |
+| `verify_ca` | Require TLS and verify the server certificate chain (custom `tls_ca` if set, otherwise system roots) | Internal CA or pinned root CA where hostname does not match SAN/CN |
+| `verify_identity` | `verify_ca` plus hostname verification against certificate SAN/CN | Cloud endpoints by DNS name (e.g. RDS/Aurora/TiDB Cloud) and highest-assurance internal links |
+
+- **No silent plaintext fallback**: `aiomysql` continues in plaintext even when given an `SSLContext` if the server handshake does not advertise SSL. Strict modes (`require`, `verify_ca`, `verify_identity`) check actual driver TLS state on every pool checkout and after opening test/probe connections — refusing the session before `SELECT 1` runs, never sending SQL over plaintext first.
+- **Validation rules**: a custom `tls_ca` is accepted only with `verify_ca` or `verify_identity` (entering one in other modes fails validation so you never assume verification that is off); minimum TLS version is 1.2; PEM text is parsed before saving. TLS settings participate in pool signatures, so saving rebuilds old pools with the new TLS parameters.
+- **Scope boundary**: upstream TLS protects the "gateway → business database" leg only. Browser/MCP traffic to the gateway still needs HTTPS terminated at a reverse proxy (with `GATEWAY_COOKIE_SECURE=true`), and client-to-gateway traffic on `:3307` still has no TLS — bind it to a private NIC behind an allowlist.

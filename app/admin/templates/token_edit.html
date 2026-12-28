@@ -20,7 +20,7 @@
     {% set scope_default_mode = 'all' %}
     {% include "_scope_picker.html" %}
     <div class="form-actions">
-      <button type="submit" class="btn btn-primary">{{ t("token.save_scope") }}</button>
+      <button type="submit" class="btn btn-primary" data-scope-submit disabled>{{ t("token.save_scope") }}</button>
       <a class="btn btn-secondary" href="/admin/tokens">{{ t("common.cancel") }}</a>
     </div>
   </form>
@@ -43,6 +43,7 @@
         <button type="submit" class="btn btn-primary">{{ t("common.save") }}</button>
       </div>
     </div>
+    {% if session.role|default('super_admin') == 'super_admin' %}
     <div class="field">
       <span>{{ t("token.unmasked_label") }}<em class="hint">{{ t("token.unmasked_hint") }}</em></span>
       <label class="check">
@@ -50,9 +51,10 @@
         {{ t("token.unmasked_confirm") }}
       </label>
     </div>
+    {% endif %}
   </form>
 </section>
 {% endblock %}
 {% block scripts %}
-<script type="module" src="/admin/static/token_scope.js?v=20261228"></script>
+<script type="module" src="/admin/static/token_scope.js?v=20261228.1"></script>
 {% endblock %}

@@ -41,6 +41,27 @@ def _services(request: Request) -> Services:
     return request.app.state.services
 
 
+def safe_next_path(value: str | None, fallback: str = "/admin") -> str:
+    """Only allow same-site admin paths as post-login destinations."""
+    if not value:
+        return fallback
+    candidate = value.strip()
+    if (
+        not (
+            candidate == "/admin"
+            or candidate.startswith("/admin/")
+            or candidate.startswith("/admin?")
+        )
+        or candidate.startswith("//")
+        or "\\" in candidate
+        or any(ord(ch) < 32 for ch in candidate)
+    ):
+        return fallback
+    if candidate.startswith("/admin/login") or candidate.startswith("/admin/logout"):
+        return fallback
+    return candidate
+
+
 async def _current(request: Request) -> AdminSession:
     return await require_admin(request, _services(request))
 

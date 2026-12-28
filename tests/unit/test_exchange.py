@@ -327,8 +327,7 @@ async def test_short_credential_parent_expired(env) -> None:
     assert exc.value.code == "PARENT_TOKEN_DISABLED"
 
 
-async def test_short_credential_inherits_scope_snapshot(env) -> None:
-    services, client = env
+async def _create_datasource_scope(services):
     async with services.session_factory() as session:
         from app.db.models import DataSource
 
@@ -347,7 +346,32 @@ async def test_short_credential_inherits_scope_snapshot(env) -> None:
         session.add(datasource)
         await session.commit()
         datasource_id = datasource.id
-    scope = TokenScope(datasources=frozenset({datasource_id}))
+    return TokenScope(datasources=frozenset({datasource_id}))
+
+
+async def test_exchange_snapshots_scope_after_authentication(env, monkeypatch):
+    services, client = env
+    token, parent = await _exchange_token(services)
+    narrowed = await _create_datasource_scope(services)
+    authenticate = services.tokens.authenticate
+
+    async def authenticate_then_narrow(plaintext):
+        principal = await authenticate(plaintext)
+        assert not principal.scope.restricted
+        await services.tokens.update_scope(parent.id, narrowed)
+        return principal
+
+    monkeypatch.setattr(services.tokens, "authenticate", authenticate_then_narrow)
+    response = await _do_exchange(client, token)
+    assert response.status_code == 200
+    issued = await services.short_credentials.authenticate(response.json()["credential"], "127.0.0.1")
+    assert issued.scope == narrowed
+
+
+async def test_short_credential_inherits_scope_snapshot(env) -> None:
+    services, client = env
+    scope = await _create_datasource_scope(services)
+    datasource_id, = scope.datasources
     token, parent = await _exchange_token(services, scope=scope)
     credential = (await _do_exchange(client, token)).json()["credential"]
     principal = await services.short_credentials.authenticate(credential, "127.0.0.1")

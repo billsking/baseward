@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import utcnow
 from app.db.pagination import page_rows
-from app.tokens.service import lock_token
+from app.tokens.service import lock_token, read_token_scope
 from app.config import Settings
 from app.credentials.service import credential_status_expr
 from app.db.models import ApiToken, ShortCredential
@@ -88,13 +88,17 @@ class ShortCredentialService:
         if not (client_ip or "").strip():
             raise ValidationError(t("error.exchange.source_ip_required"))
         plaintext = generate_short_credential()
-        scope_json = parent.scope.to_json() if parent.scope.restricted else None
         async with self._session_factory() as session:
             token = await lock_token(session, parent.token_id)
             now = utcnow()
             if (token is None or token.token_kind != "exchange" or not token.enabled
                     or (token.expires_at is not None and token.expires_at <= now)):
                 raise ValidationError(t("error.exchange.invalid_parent"))
+            # Authentication can precede a scope change. Snapshot only after locking the parent.
+            try:
+                scope = await read_token_scope(session, token.id)
+            except (ValueError, ValidationError) as exc:
+                raise ValidationError(t("error.exchange.invalid_parent")) from exc
             expires_at = now + timedelta(minutes=minutes)
             superseded = (
                 await session.scalars(
@@ -116,7 +120,7 @@ class ShortCredentialService:
                 actor_provider=actor.provider,
                 actor_id=actor.actor_id,
                 actor_name=actor.name,
-                scope_json=scope_json,
+                scope_json=scope.to_json() if scope.restricted else None,
                 source_ip=client_ip.strip(),
                 expires_at=expires_at,
                 created_at=now,

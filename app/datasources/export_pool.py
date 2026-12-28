@@ -15,7 +15,13 @@ from typing import Any, AsyncIterator
 import aiomysql
 
 from app.config import Settings
-from app.errors import DataSourceConnectionError
+from app.datasources.tls import (
+    assert_aiomysql_tls,
+    build_ssl_context,
+    requires_verified_tls,
+    validate_tls_settings,
+)
+from app.errors import DataSourceConnectionError, ValidationError
 from app.i18n import t
 from app.security.crypto import decrypt_secret
 
@@ -31,7 +37,8 @@ OVERFLOW_CONNECTIONS = 2
 def _signature(datasource) -> str:
     raw = (
         f"{datasource.host}|{datasource.port}|{datasource.username}|"
-        f"{datasource.password_cipher}|{datasource.default_database}"
+        f"{datasource.password_cipher}|{datasource.default_database}|"
+        f"{getattr(datasource, 'tls_mode', 'disable')}|{getattr(datasource, 'tls_ca', None) or ''}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -70,14 +77,22 @@ class _ScopeRows:
 class _ScopeConnection:
     """Wrap an aiomysql connection in the synchronous row-fetch interface expected by `scope.load_columns`."""
 
-    def __init__(self, pool: aiomysql.Pool) -> None:
+    def __init__(self, pool: aiomysql.Pool, tls_mode: str = "disable") -> None:
         self._pool = pool
+        self._tls_mode = tls_mode
         self._conn: Any = None
         self._cursor: Any = None
 
     async def __aenter__(self) -> "_ScopeConnection":
         self._conn = await self._pool.acquire()
-        self._cursor = await self._conn.cursor()
+        try:
+            assert_aiomysql_tls(self._conn, self._tls_mode)
+            self._cursor = await self._conn.cursor()
+        except BaseException:
+            self._conn.close()
+            self._pool.release(self._conn)
+            self._conn = None
+            raise
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
@@ -94,11 +109,12 @@ class _ScopeConnection:
 class ScopeEngine:
     """Pseudo-engine for read-only metadata queries; the interface matches how `scope.enforce` is used."""
 
-    def __init__(self, pool: aiomysql.Pool) -> None:
+    def __init__(self, pool: aiomysql.Pool, tls_mode: str = "disable") -> None:
         self._pool = pool
+        self._tls_mode = tls_mode
 
     def connect(self) -> _ScopeConnection:
-        return _ScopeConnection(self._pool)
+        return _ScopeConnection(self._pool, self._tls_mode)
 
 
 class ExportPool:
@@ -120,7 +136,11 @@ class ExportPool:
                 await self._close_pool(cached[1])
                 self._pools.pop(datasource.id, None)
             password = decrypt_secret(datasource.password_cipher, self._master_key)
+            tls_mode = getattr(datasource, "tls_mode", "disable") or "disable"
+            tls_ca = getattr(datasource, "tls_ca", None)
+            pool: aiomysql.Pool | None = None
             try:
+                validate_tls_settings(tls_mode, tls_ca)
                 pool = await aiomysql.create_pool(
                     host=datasource.host,
                     port=datasource.port,
@@ -133,8 +153,23 @@ class ExportPool:
                     autocommit=True,
                     connect_timeout=CONNECT_TIMEOUT_SECONDS,
                     pool_recycle=POOL_RECYCLE_SECONDS,
+                    ssl=build_ssl_context(tls_mode, tls_ca),
                 )
+                if requires_verified_tls(tls_mode):
+                    probe = await pool.acquire()
+                    try:
+                        assert_aiomysql_tls(probe, tls_mode)
+                    finally:
+                        pool.release(probe)
+            except ValidationError:
+                raise
+            except DataSourceConnectionError:
+                if pool is not None:
+                    await self._close_pool(pool)
+                raise
             except Exception as exc:  # noqa: BLE001 - normalized into a business exception
+                if pool is not None:
+                    await self._close_pool(pool)
                 logger.warning(
                     "导出连接池创建失败 datasource=%s%s",
                     datasource.id,
@@ -145,7 +180,8 @@ class ExportPool:
             return pool
 
     async def scope_engine(self, datasource) -> ScopeEngine:
-        return ScopeEngine(await self.get(datasource))
+        tls_mode = getattr(datasource, "tls_mode", "disable") or "disable"
+        return ScopeEngine(await self.get(datasource), tls_mode)
 
     @asynccontextmanager
     async def stream_cursor(
@@ -166,6 +202,11 @@ class ExportPool:
             raise _connection_error(exc) from exc
         aborted = False
         try:
+            try:
+                assert_aiomysql_tls(conn, getattr(datasource, "tls_mode", "disable") or "disable")
+            except DataSourceConnectionError:
+                aborted = True
+                raise
             try:
                 await conn.select_db(database)
             except Exception as exc:  # noqa: BLE001 - missing database / no privilege is a connection error

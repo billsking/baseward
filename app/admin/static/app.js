@@ -78,6 +78,24 @@
     });
   });
 
+  // Forms that require ticking a confirmation box before the submit button unlocks
+  // (for example, turning a database writable).
+  document.querySelectorAll("form[data-confirm-check]").forEach(function (form) {
+    var box = form.querySelector('input[type="checkbox"][name="confirm"]');
+    var button = form.querySelector('button[type="submit"]');
+    if (!box || !button) {
+      return;
+    }
+    function sync() {
+      if (button.getAttribute("data-busy") === "1") {
+        return;
+      }
+      button.disabled = !box.checked;
+    }
+    box.addEventListener("change", sync);
+    sync();
+  });
+
   function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
       return navigator.clipboard.writeText(text);
@@ -101,24 +119,61 @@
     });
   }
 
+  function copySourceText(target) {
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      return (target.value || "").trim();
+    }
+    return (target.textContent || "").trim();
+  }
+
   document.querySelectorAll("[data-copy-target]").forEach(function (button) {
     button.addEventListener("click", function () {
       var target = document.getElementById(button.getAttribute("data-copy-target"));
       if (!target) {
         return;
       }
-      copyText(target.textContent.trim()).then(
+      var text = copySourceText(target);
+      copyText(text).then(
         function () {
-          var original = button.textContent;
+          if (!button.hasAttribute("data-copy-label")) {
+            button.setAttribute("data-copy-label", button.textContent);
+          }
+          var original = button.getAttribute("data-copy-label");
+          if (button._copyTimer) {
+            window.clearTimeout(button._copyTimer);
+          }
           button.textContent = window.tr("copy_done");
-          window.setTimeout(function () {
+          button._copyTimer = window.setTimeout(function () {
             button.textContent = original;
+            button._copyTimer = null;
           }, 1500);
         },
         function () {
-          window.prompt(window.tr("copy_failed"), target.textContent.trim());
+          window.prompt(window.tr("copy_failed"), text);
         }
       );
+    });
+  });
+
+  document.querySelectorAll("[data-download-target]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var target = document.getElementById(button.getAttribute("data-download-target"));
+      if (!target) {
+        return;
+      }
+      var blob = new Blob([copySourceText(target) + "\n"], {
+        type: "text/plain;charset=utf-8",
+      });
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement("a");
+      link.href = url;
+      link.download = button.getAttribute("data-download-name") || "download.txt";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 1000);
     });
   });
 })();

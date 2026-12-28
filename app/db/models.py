@@ -32,9 +32,18 @@ class AdminUser(Base):
     id: Mapped[int] = mapped_column(AutoId, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(100), nullable=False)
+    # RBAC role (super_admin / operator / auditor); pre-0.1.0 installs default to super_admin on upgrade.
+    role: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="super_admin", server_default="super_admin"
+    )
+    enabled: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     session_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # TOTP secret encrypted with a purpose-derived subkey; a pending binding has no confirmed_at yet.
     totp_secret_cipher: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    totp_setup_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    totp_setup_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     totp_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Highest accepted TOTP time step, so a captured code cannot be replayed.
     totp_last_counter: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -85,6 +94,11 @@ class DataSource(Base):
     default_database: Mapped[str] = mapped_column(String(128), nullable=False)
     is_read_only: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Upstream TLS: disable / preferred / require / verify_ca / verify_identity; tls_ca holds optional PEM text.
+    tls_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="disable", server_default="disable"
+    )
+    tls_ca: Mapped[str | None] = mapped_column(Text, nullable=True)
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

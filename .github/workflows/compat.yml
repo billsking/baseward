@@ -1,0 +1,171 @@
+name: Engine Compatibility Matrix
+
+# Nightly and on-demand re-verification of MySQL-family engines against the full integration suite.
+# PR CI runs MySQL 8.0 only; this workflow keeps MariaDB, TiDB, MySQL 8.4 and OceanBase verified on
+# current code rather than relying on one-off manual runs. Each leg runs on its own runner and reports
+# pass/fail independently (fail-fast: false, no continue-on-error masking).
+
+on:
+  schedule:
+    - cron: "23 18 * * *" # 02:23 Asia/Shanghai daily
+  workflow_dispatch:
+    inputs:
+      engine_filter:
+        description: "Only run one matrix leg by exact name (leave blank for all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compat-${{ github.ref }}-${{ github.event.inputs.engine_filter || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: mariadb-11.8
+            image: mariadb:11.8
+            internal_port: 3306
+            boot_user: root
+            boot_password: root
+            run_user: root
+            run_password: root
+            # Flags passed to `docker run` BEFORE the image name.
+            docker_args: "-e MARIADB_ROOT_PASSWORD=root -e MYSQL_ROOT_PASSWORD=root"
+            # Arguments passed AFTER the image name to the container entrypoint.
+            image_cmd: ""
+            boot_sql: ""
+            run_sql: ""
+            wait_timeout: 180
+          - engine: mysql-8.4
+            image: mysql:8.4
+            internal_port: 3306
+            boot_user: root
+            boot_password: root
+            run_user: root
+            run_password: root
+            docker_args: "-e MYSQL_ROOT_PASSWORD=root"
+            image_cmd: ""
+            boot_sql: ""
+            run_sql: ""
+            wait_timeout: 180
+          - engine: tidb-v8.5.0
+            image: pingcap/tidb:v8.5.0
+            internal_port: 4000
+            boot_user: root
+            boot_password: ""
+            run_user: root
+            run_password: root
+            docker_args: ""
+            # tidb-server command flags belong after the image name (docker run ... image --store=unistore).
+            image_cmd: "--store=unistore"
+            # TiDB root starts with an empty password, while .env.test requires a non-empty one.
+            boot_sql: "ALTER USER USER() IDENTIFIED BY 'root'"
+            run_sql: ""
+            wait_timeout: 240
+          - engine: oceanbase-ce-4.4.2.1
+            # Docker Hub publishes versioned build tags (bare 4.4.2.1 does not exist).
+            image: oceanbase/oceanbase-ce:4.4.2.1-101000022026050611
+            internal_port: 2881
+            boot_user: root@test
+            boot_password: ""
+            run_user: root@test
+            # OceanBase password policy rejects simple passwords such as 'root' (errno 1819).
+            run_password: Root@12345
+            docker_args: "-e MODE=mini --privileged"
+            image_cmd: ""
+            # Tenant test root starts with an empty password; OceanBase requires a literal user name in ALTER USER.
+            boot_sql: "ALTER USER root IDENTIFIED BY 'Root@12345'"
+            run_sql: "SET GLOBAL ob_query_timeout = 600000000"
+            wait_timeout: 600
+
+    name: compat (${{ matrix.engine }})
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Skip non-selected leg on manual filter
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.engine_filter != '' && inputs.engine_filter != matrix.engine }}
+        run: exit 0
+
+      - uses: actions/setup-python@v7
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        run: pip install -r requirements-dev.txt
+
+      - name: Start target engine container
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        env:
+          IMAGE: ${{ matrix.image }}
+          INTERNAL_PORT: ${{ matrix.internal_port }}
+          EXTRA_ARGS: ${{ matrix.docker_args }}
+        run: |
+          # shellcheck disable=SC2086
+          docker run -d --name baseward-engine -p 3306:${INTERNAL_PORT} ${EXTRA_ARGS} "${IMAGE}"
+          docker ps --filter name=baseward-engine
+
+      - name: Wait for engine and apply test credentials/session prerequisites
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        env:
+          BOOT_USER: ${{ matrix.boot_user }}
+          BOOT_PASSWORD: ${{ matrix.boot_password }}
+          RUN_USER: ${{ matrix.run_user }}
+          RUN_PASSWORD: ${{ matrix.run_password }}
+          BOOT_SQL: ${{ matrix.boot_sql }}
+          RUN_SQL: ${{ matrix.run_sql }}
+          WAIT_TIMEOUT: ${{ matrix.wait_timeout }}
+        run: |
+          set -euo pipefail
+          BOOT_ARGS=()
+          if [ -n "${BOOT_SQL}" ]; then BOOT_ARGS+=(--exec-sql "${BOOT_SQL}"); fi
+          python scripts/wait_mysql.py --user "${BOOT_USER}" --password "${BOOT_PASSWORD}" --timeout "${WAIT_TIMEOUT}" "${BOOT_ARGS[@]}"
+          RUN_ARGS=()
+          if [ -n "${RUN_SQL}" ]; then RUN_ARGS+=(--exec-sql "${RUN_SQL}"); fi
+          python scripts/wait_mysql.py --user "${RUN_USER}" --password "${RUN_PASSWORD}" --timeout 60 "${RUN_ARGS[@]}"
+          cat > .env.test <<EOF
+          TEST_DB_HOST=127.0.0.1
+          TEST_DB_PORT=3306
+          TEST_DB_USER=${RUN_USER}
+          TEST_DB_PASSWORD=${RUN_PASSWORD}
+          TEST_DB_PREFIX=dbgw_test
+          TEST_ADMIN_USER=admin
+          TEST_ADMIN_PASSWORD=admin-test-123
+          EOF
+
+      - name: Run full integration suite on target engine
+        id: pytest_run
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        run: pytest -q -m integration
+
+      - name: Record run summary
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine)
+        env:
+          OUTCOME: ${{ steps.pytest_run.outcome }}
+          ENGINE: ${{ matrix.engine }}
+          IMAGE: ${{ matrix.image }}
+          SHA: ${{ github.sha }}
+        run: |
+          {
+            echo "### Engine compatibility run: ${ENGINE}"
+            echo "- Image: \`${IMAGE}\`"
+            echo "- Commit: \`${SHA}\`"
+            echo "- Result: **${OUTCOME}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dump container logs on failure and clean up
+        if: always()
+        run: |
+          docker logs --tail 200 baseward-engine || true
+          docker rm -f baseward-engine || true

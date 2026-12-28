@@ -309,10 +309,12 @@ async def test_mfa_upgrade_adds_nullable_fields_and_trust_index(sqlite_settings)
             await conn.exec_driver_sql("DROP INDEX idx_admin_login_trust")
             await conn.exec_driver_sql("ALTER TABLE admin_login_event DROP COLUMN trust_hash")
             await conn.exec_driver_sql("ALTER TABLE admin_user DROP COLUMN mfa_display_hash")
+            await conn.exec_driver_sql("ALTER TABLE admin_user DROP COLUMN totp_setup_owner")
+            await conn.exec_driver_sql("ALTER TABLE admin_user DROP COLUMN totp_setup_until")
         await ensure_schema(engine)
         await ensure_schema(engine)
         async with engine.connect() as conn:
-            await conn.exec_driver_sql("SELECT mfa_display_hash FROM admin_user")
+            await conn.exec_driver_sql("SELECT mfa_display_hash, totp_setup_owner, totp_setup_until FROM admin_user")
             await conn.exec_driver_sql("SELECT trust_hash FROM admin_login_event")
             rows = await conn.exec_driver_sql("PRAGMA index_list(admin_login_event)")
             assert "idx_admin_login_trust" in {row[1] for row in rows}

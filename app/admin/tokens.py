@@ -30,11 +30,18 @@ from app.admin.common import (
     _secured_form,
     _services,
 )
+from app.admin.onetime import (
+    TOKEN_ONCE_COOKIE,
+    clear_once_cookie,
+    set_once_cookie,
+    take_once_cookie,
+)
 from app.admin.rendering import (
     message_context,
 )
 from app.clock import utcnow
 from app.datasources import databases as databases_module
+from app.security.admin_rbac import can_grant_unmasked_export
 from app.errors import (
     AdminUnauthorized,
     CSRFError,
@@ -56,17 +63,18 @@ router = APIRouter()
 def _parse_scope(form) -> TokenScope:
     raw = str(form.get("scope_payload") or "").strip()
     if not raw:
-        return UNRESTRICTED
+        raise ValidationError("授权范围格式不正确，请重新选择")
     if len(raw) > SCOPE_PAYLOAD_LIMIT:
         raise ValidationError("授权范围过大，请减少选择")
     try:
-        return TokenScope.from_json(raw)
+        scope = TokenScope.from_json(raw)
     except ValueError as exc:
         raise ValidationError("授权范围格式不正确，请重新选择") from exc
-
-
-def _scope_payload(form) -> str:
-    return str(form.get("scope_payload") or "").strip()[:SCOPE_PAYLOAD_LIMIT]
+    # Older forms can submit a concrete allowlist without the mode radio.
+    mode = form.get("scope_ds_mode", "specified")
+    if mode != ("specified" if scope.restricted else "all"):
+        raise ValidationError("授权范围格式不正确，请重新选择")
+    return scope
 
 
 def _scope_info_summary(scope: TokenScope) -> dict:
@@ -109,17 +117,23 @@ async def tokens_page(request: Request) -> Response:
     services = _services(request)
     session = await _current(request)
     context = await _tokens_page_context(services, request.query_params)
-    return _page(
+    once = take_once_cookie(request, TOKEN_ONCE_COOKIE, services)
+    new_token = once.get("token") if once and isinstance(once.get("token"), str) else None
+    response = _page(
         request,
         "tokens.html",
         {
             "session": session,
-            "page_title": "Token",
+            "page_title": t("page.tokens"),
             "scope_json": "",
+            "new_token": new_token,
             **context,
             **message_context(request),
         },
     )
+    if request.cookies.get(TOKEN_ONCE_COOKIE):
+        clear_once_cookie(response, TOKEN_ONCE_COOKIE)
+    return response
 
 
 @router.post("/tokens/new")
@@ -132,31 +146,41 @@ async def token_create(request: Request) -> Response:
     token_kind = str(form.get("token_kind") or "access")
     raw_expires_at = str(form.get("expires_at") or "").strip()
     allow_unmasked_export = form.get("allow_unmasked_export") in {"1", "on", "true"}
-    raw_scope = _scope_payload(form)
     error = None
+    if allow_unmasked_export and not can_grant_unmasked_export(session.role):
+        error = t("error.admin.unmask_super_only")
     plaintext = None
-    try:
-        expires_at = _parse_local_datetime(raw_expires_at)
-        if raw_expires_at and expires_at is None:
-            raise ValidationError(t("error.token.expiry_invalid"))
-        plaintext, _ = await services.tokens.create(
-            user_name,
-            _parse_scope(form),
-            actor_policy,
-            token_kind,
-            expires_at,
-            allow_unmasked_export=allow_unmasked_export,
-        )
-    except ValidationError as exc:
-        error = str(exc)
-    context = await _tokens_page_context(services)
+    scope = None
+    if error is None:
+        try:
+            scope = _parse_scope(form)
+            expires_at = _parse_local_datetime(raw_expires_at)
+            if raw_expires_at and expires_at is None:
+                raise ValidationError(t("error.token.expiry_invalid"))
+            plaintext, _ = await services.tokens.create(
+                user_name,
+                scope,
+                actor_policy,
+                token_kind,
+                expires_at,
+                allow_unmasked_export=allow_unmasked_export,
+            )
+        except ValidationError as exc:
+            error = str(exc)
+    if error is None and plaintext is not None:
+        response = RedirectResponse("/admin/tokens", status_code=303)
+        set_once_cookie(response, TOKEN_ONCE_COOKIE, {"token": plaintext}, services)
+        return response
+    context = await _tokens_page_context(services, request.query_params)
+    # Re-render only a normalized, parsed scope; a truncated or invalid payload would be
+    # discarded by the browser module and reset the admin's selection.
     return _page(
         request,
         "tokens.html",
         {
             "session": session,
-            "page_title": "Token",
-            "new_token": plaintext,
+            "page_title": t("page.tokens"),
+            "new_token": None,
             "values": {
                 "user_name": user_name,
                 "actor_policy": actor_policy,
@@ -164,10 +188,15 @@ async def token_create(request: Request) -> Response:
                 "expires_at": raw_expires_at,
                 "allow_unmasked_export": allow_unmasked_export,
             },
-            "scope_json": raw_scope,
+            "scope_json": scope.to_json() if scope is not None else "",
+            "scope_default_mode": (
+                "specified" if scope is None or scope.restricted else "all"
+            ),
             "error": error,
             **context,
+            **message_context(request),
         },
+        status_code=400 if error is not None else 200,
     )
 
 
@@ -610,14 +639,17 @@ async def token_scope_update(request: Request, token_id: int) -> Response:
     services = _services(request)
     session = await _current(request)
     form = await _secured_form(request, session)
-    raw_scope = _scope_payload(form)
+    scope = None
     try:
-        await services.tokens.update_scope(token_id, _parse_scope(form))
+        scope = _parse_scope(form)
+        await services.tokens.update_scope(token_id, scope)
     except NotFound as exc:
         return _not_found(request, exc)
     except ValidationError as exc:
         try:
             token = await services.tokens.get(token_id)
+            if scope is None:
+                scope = await services.tokens.scope_for(token_id)
         except NotFound as not_found:
             return _not_found(request, not_found)
         return _page(
@@ -628,7 +660,7 @@ async def token_scope_update(request: Request, token_id: int) -> Response:
                 "page_title": t("page.token_edit"),
                 "token": token,
                 "now": utcnow(),
-                "scope_json": raw_scope,
+                "scope_json": scope.to_json(),
                 "datasources": await services.datasources.list_all(),
                 "error": str(exc),
             },
@@ -648,6 +680,25 @@ async def token_policy_update(request: Request, token_id: int) -> Response:
         token = await services.tokens.get(token_id)
     except NotFound as exc:
         return _not_found(request, exc)
+    if not can_grant_unmasked_export(session.role):
+        if allow_unmasked_export and not token.allow_unmasked_export:
+            scope = await services.tokens.scope_for(token_id)
+            return _page(
+                request,
+                "token_edit.html",
+                {
+                    "session": session,
+                    "page_title": t("page.token_edit"),
+                    "token": token,
+                    "now": utcnow(),
+                    "scope_json": scope.to_json(),
+                    "datasources": await services.datasources.list_all(),
+                    "error": t("error.admin.unmask_super_only"),
+                },
+                status_code=400,
+            )
+        # Non-super-admins do not see the checkbox; keep any existing grant unchanged.
+        allow_unmasked_export = bool(token.allow_unmasked_export)
     try:
         await services.tokens.update_policy(
             token_id, actor_policy, allow_unmasked_export, session.username, _client_ip(request)
@@ -683,6 +734,20 @@ async def token_disable(request: Request, token_id: int) -> Response:
     except NotFound as exc:
         return _not_found(request, exc)
     return RedirectResponse("/admin/tokens?msg=token_disabled", status_code=302)
+
+
+@router.post("/tokens/{token_id}/enable")
+async def token_enable(request: Request, token_id: int) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    await _secured_form(request, session)
+    try:
+        await services.tokens.enable(token_id)
+    except NotFound as exc:
+        return _not_found(request, exc)
+    except ValidationError:
+        return RedirectResponse("/admin/tokens?msg=token_enable_denied", status_code=302)
+    return RedirectResponse("/admin/tokens?msg=token_enabled", status_code=302)
 
 
 @router.post("/tokens/{token_id}/delete")

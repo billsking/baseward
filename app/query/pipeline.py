@@ -28,6 +28,7 @@ from app.policy import scope as scope_policy
 from app.sanitize import error_detail
 from app.sanitize import map_db_error as sanitize_db_error
 from app.security.principal import Principal
+from app.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -92,14 +93,14 @@ def candidate_label(datasource) -> str:
     label = datasource.name
     remark = getattr(datasource, "remark", None)
     if remark:
-        label += f"（{remark}）"
+        label = t("label.name_remark", name=label, remark=remark)
     if not getattr(datasource, "enabled", 1):
-        label += "[已停用]"
+        label += t("label.disabled_tag")
     return label
 
 
 def candidate_labels(datasources) -> str:
-    return "、".join(candidate_label(item) for item in datasources[:CANDIDATE_LIMIT])
+    return t("label.list_sep").join(candidate_label(item) for item in datasources[:CANDIDATE_LIMIT])
 
 
 def write_denied_message(
@@ -117,24 +118,24 @@ def write_denied_message(
     }.get(database, True)
     if force_read_only:
         if configured_read_only:
-            state = f"数据源 {datasource.name} 的库 {database} 本身也配置为只读"
+            state = t("error.query.write_denied_readonly_state", datasource=datasource.name, database=database)
         else:
-            state = (
-                f"数据源 {datasource.name} 的库 {database} 配置为可写，"
-                "本次拒绝来自导出通道而非库级策略"
+            state = t(
+                "error.query.write_denied_export_state",
+                datasource=datasource.name,
+                database=database,
             )
         if channel == "mcp_export":
-            return (
-                f"导出凭证只接受只读语句，不执行写操作：{state}；"
-                "如需写入请由管理员手动签发凭证，或改用 MCP execute_sql"
+            return t(
+                "error.query.write_denied_export_cred", state=state
             )
-        return (
-            "agent 自动签发的导出凭证恒为只读，不执行写操作："
-            f"{state}；如需写入，请由管理员在后台手动签发凭证，或使用 MCP execute_sql"
+        return t(
+            "error.query.write_denied_auto_cred", state=state
         )
-    return (
-        f"数据源 {datasource.name} 的库 {database} 为只读，禁止写操作；"
-        "跨库写语句的任一目标库只读即拒绝"
+    return t(
+        "error.query.write_denied_db_readonly",
+        datasource=datasource.name,
+        database=database,
     )
 
 
@@ -150,11 +151,11 @@ def map_exception(exc: BaseException, request_id: str) -> tuple[str, str]:
     if isinstance(exc, SQLAlchemyError):
         return sanitize_db_error(exc)
     if isinstance(exc, DataSourceConnectionError):
-        return "DB_UNAVAILABLE", "数据库连接失败，详情见审计日志"
+        return "DB_UNAVAILABLE", t("error.query.db_unavailable_audit")
     if _is_driver_error(exc):
         return sanitize_db_error(exc)
     logger.exception("执行未预期异常 request_id=%s", request_id)
-    return "INTERNAL_ERROR", f"网关内部错误，请联系管理员（{request_id}）"
+    return "INTERNAL_ERROR", t("error.query.internal_error", request_id=request_id)
 
 
 def map_db_error(exc: BaseException, request_id: str = "") -> GatewayError:
@@ -168,7 +169,7 @@ async def resolve_datasource(services, principal: Principal, datasource_name: st
     """Resolve a datasource by name/description; raises GatewayError (no audit written) on failure."""
     name = (datasource_name or "").strip()
     if not name:
-        raise GatewayError("INVALID_ARGUMENT", "datasource 参数不能为空")
+        raise GatewayError("INVALID_ARGUMENT", t("error.query.datasource_param_required"))
 
     datasource = await services.datasources.get_by_name(name)
     if datasource is None:
@@ -184,26 +185,25 @@ async def resolve_datasource(services, principal: Principal, datasource_name: st
         if ambiguous:
             raise GatewayError(
                 "DATASOURCE_AMBIGUOUS",
-                f"数据源名称有歧义：{name}；候选：{candidate_labels(ambiguous)}"
-                "。请改用精确名称",
+                t("error.query.datasource_ambiguous", name=name, candidates=candidate_labels(ambiguous)),
             )
         if datasource is None:
             available = candidate_labels(candidates)
-            message = f"数据源不存在：{name}"
+            message = t("error.query.datasource_not_found", name=name)
             if available:
-                message += f"；可用数据源：{available}"
+                message += t("error.query.available_datasources_suffix", datasources=available)
             raise GatewayError("DATASOURCE_NOT_FOUND", message)
 
     if not datasource.enabled:
         raise GatewayError(
             "DATASOURCE_DISABLED",
-            f"数据源已停用：{datasource.name}",
+            t("error.query.datasource_disabled", name=datasource.name),
             datasource=datasource,
         )
     if not principal.scope.allows_datasource(datasource.id):
         raise GatewayError(
             "DATASOURCE_DENIED",
-            f"当前 Token 无权访问数据源：{datasource.name}",
+            t("error.query.datasource_denied", name=datasource.name),
             datasource=datasource,
         )
     return datasource
@@ -247,7 +247,7 @@ async def prepare_read(
     """Run the pre-execution orchestration of the read path; on failure the audit is already persisted and the GatewayError maps directly."""
     meta = CHANNEL_META.get(channel)
     if meta is None:
-        raise ValueError(f"未知通道：{channel}")
+        raise ValueError(t("error.query.unknown_channel", channel=channel))
     event_type, tool = meta
     request_id = request_id or str(uuid4())
     started = started_at if started_at is not None else time.perf_counter()
@@ -278,11 +278,11 @@ async def prepare_read(
 
     if mask_mode == MASK_MODE_OFF:
         if channel != "mysql_export":
-            message = "非脱敏导出仅适用于 MySQL 导出通道"
+            message = t("error.query.unmask_export_channel_only")
         elif not getattr(services.settings, "allow_unmasked_export", False):
-            message = "非脱敏导出未启用，查询已阻断"
+            message = t("error.query.unmask_not_enabled")
         elif not unmask_allowed:
-            message = "该导出凭证未获得非脱敏导出能力，查询已阻断"
+            message = t("error.query.unmask_credential_denied")
         else:
             message = ""
         if message:
@@ -295,7 +295,7 @@ async def prepare_read(
             )
 
     if not sql or not sql.strip():
-        message = "SQL 不能为空"
+        message = t("error.policy.empty_sql")
         await deny("INVALID_ARGUMENT", message)
         raise GatewayError(
             "INVALID_ARGUMENT", message, request_id=request_id, audited=True
@@ -326,7 +326,7 @@ async def prepare_read(
         or "`" in effective_database
         or "\x00" in effective_database
     ):
-        message = "库名不合法：长度不能超过 128，且不能包含反引号或空字符"
+        message = t("error.query.database_invalid")
         await deny("INVALID_ARGUMENT", message, datasource)
         raise GatewayError(
             "INVALID_ARGUMENT",
@@ -336,9 +336,9 @@ async def prepare_read(
             audited=True,
         )
     if effective_database not in exposed:
-        message = f"库 {effective_database} 未在数据源 {datasource.name} 的可访问库中"
+        message = t("error.query.database_not_exposed", database=effective_database, datasource=datasource.name)
         if available_names:
-            message += f"；可用库：{'、'.join(available_names)}"
+            message += t("error.query.available_dbs_suffix", databases=t("label.list_sep").join(available_names))
         await deny(
             "DATABASE_NOT_EXPOSED",
             message,
@@ -353,7 +353,7 @@ async def prepare_read(
             audited=True,
         )
     if effective_database not in available_names:
-        message = f"当前 Token 无权访问库：{effective_database}"
+        message = t("error.scope.db_denied", database=effective_database)
         await deny(
             "DATABASE_DENIED",
             message,
@@ -417,7 +417,7 @@ async def prepare_read(
     except AuditUnavailableError as exc:
         raise GatewayError(
             "AUDIT_UNAVAILABLE",
-            "审计服务不可用，查询已阻断",
+            t("error.query.audit_unavailable_block"),
             audit_status="error",
             request_id=request_id,
             datasource=datasource,
@@ -585,11 +585,11 @@ async def conclude_success(services, prepared: PreparedRead, row_count: int) -> 
         await services.audit.mark_success(prepared.request_id, duration, row_count)
     except AuditUnavailableError as exc:
         await services.audit.mark_error_best_effort(
-            prepared.request_id, "AUDIT_UNAVAILABLE", "审计结果更新失败", duration
+            prepared.request_id, "AUDIT_UNAVAILABLE", t("error.audit.update_failed"), duration
         )
         raise GatewayError(
             "AUDIT_UNAVAILABLE",
-            "审计服务不可用，查询已阻断",
+            t("error.query.audit_unavailable_block"),
             audit_status="error",
             request_id=prepared.request_id,
             datasource=prepared.datasource,

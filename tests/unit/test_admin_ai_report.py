@@ -410,3 +410,33 @@ async def test_late_result_cannot_overwrite_timed_out_report(env, monkeypatch):
     assert stored.status == "failed"
     assert "超时" in stored.error_message
     assert stored.content is None
+
+
+async def test_service_close_cancels_tracked_report_tasks() -> None:
+    import asyncio
+
+    from app.aireport.service import AiReportService
+
+    reporter = AiReportService(None, None, b"k" * 32)
+    started = asyncio.Event()
+    cancelled = False
+
+    async def slow_run(_report_id, _language=None):
+        nonlocal cancelled
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    reporter._run = slow_run  # type: ignore[method-assign]
+    reporter._spawn(1, "zh-CN")
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert len(reporter._tasks) == 1
+
+    await asyncio.wait_for(reporter.close(), timeout=2)
+    assert cancelled is True
+    assert reporter._tasks == set()
+    # close() is idempotent.
+    await reporter.close()

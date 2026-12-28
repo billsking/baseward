@@ -9,17 +9,18 @@ BaseWard 说的是 **MySQL 线协议和 MySQL SQL 方言**。任何能按该协�
 - **协议兼容** —— BaseWard 能连接、读取元数据并流式返回结果。
 - **策略验证** —— 默认拒绝、四级 Token 作用域、脱敏与 fail-closed 审计确实在该引擎上执行过，并在测试中做了断言。
 
-MySQL 8.0、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 今天同时满足这两点，各自都有一次完整集成套件的留档运行作为依据。OceanBase 需要先调高一项会话设置（`ob_query_timeout`，见实测发现）；其余引擎预期可用，但未验证。
+MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 今天同时满足这两点：在 `0.1.0` 当前代码上各有 288/288 全量通过的留档运行（见下表）。OceanBase 需要先调高一项设置（`ob_query_timeout`，见实测发现）；其余引擎（MySQL 5.7、PolarDB 等）预期可用，但未验证。
 
 ## 状态
 
 | 引擎 | 协议 | 策略已验证 | 状态 |
 |---|---|---|---|
-| MySQL 8.0 | 是 | **是**（8.0.46） | 参考引擎。集成套件在其上全绿通过。 |
-| MariaDB 10.6+ / 11.x | 是（分支） | **是**（11.8.9） | `information_schema` 和 `SHOW` 与 MySQL 保持接近。10.x 未执行。 |
-| TiDB（MySQL 模式） | 是 | **是**（v8.5.0，单节点） | 通过套件，存在下文所列差异项。不覆盖集群拓扑。 |
-| OceanBase（MySQL 模式） | 是 | **是**（4.4.2.1） | 把 `ob_query_timeout` 调高到超过其 10 s 默认值后即通过套件。连接池在建连时强制执行 `SET autocommit=0`，该引擎的审计回滚保证需要这一点。见下文记录。 |
-| MySQL 5.7, 8.4 | 是 | 否 | 预期可用。未执行。 |
+| MySQL 8.0 | 是 | **是**（8.0.46，288/288） | 参考引擎。集成套件在其上全绿通过。 |
+| MySQL 8.4 | 是 | **是**（8.4.13，288/288） | 默认 `caching_sha2_password` 认证下直接通过全量套件。 |
+| MariaDB 10.6+ / 11.x | 是（分支） | **是**（11.8.10 / 11.8.9，288/288 与 243/243） | `information_schema` 和 `SHOW` 与 MySQL 保持接近。10.x 未执行。 |
+| TiDB（MySQL 模式） | 是 | **是**（v8.5.0，单节点，288/288） | 通过套件，存在下文所列差异项。不覆盖集群拓扑。 |
+| OceanBase（MySQL 模式） | 是 | **是**（4.4.2.1，288/288） | 把 `ob_query_timeout` 调高到超过其 10 s 默认值后即通过套件。连接池与 MySQL 管理库连接在建连时执行 `SET autocommit=0`，该引擎需要这一步才能保证审计回滚与事务/保存点语义。见下文记录。 |
+| MySQL 5.7 | 是 | 否 | 预期可用。未执行。 |
 | Amazon Aurora MySQL, RDS MySQL | 是 | 否 | 预期可用。托管 MySQL，方言相同。 |
 | Percona Server for MySQL | 是 | 否 | 预期可用。未执行。 |
 | PolarDB MySQL, PolarDB-X | 是 | 否 | 预期可用，存在下文所列差异项。没有可执行验证的镜像。 |
@@ -39,8 +40,17 @@ MySQL 8.0、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 今天同时满足这�
 | 2026-11-09 | MariaDB 11.8.9 | 243 passed | `mariadb:11` 容器 |
 | 2026-11-09 | TiDB v8.5.0 | 243 passed | `pingcap/tidb` 容器，`--store unistore` 单节点 |
 | 2026-11-09 | OceanBase CE 4.4.2.1 | 243 passed | `oceanbase/oceanbase-ce` 容器，单 zone，MySQL 模式，租户 `test`；本次运行把 `ob_query_timeout` 从其 10 s 默认值调高到 600 s，`ob_trx_timeout` 保持默认 |
+| 2026-12-28 | MySQL 8.0.46 | **288 passed**（918 deselected） | `docker.io/library/mysql:8.0` 容器，Podman 4.9.3（rootful）于 WSL2 Ubuntu 24.04，命令 `pytest -q -m integration` |
+| 2026-12-28 | MySQL 8.4.13 | **288 passed**（918 deselected） | `docker.io/library/mysql:8.4` 容器，默认 `caching_sha2_password` 认证，同一环境同一快照，`pytest -q -m integration` |
+| 2026-12-28 | MariaDB 11.8.10 | **288 passed**（918 deselected） | `docker.io/library/mariadb:11.8` 容器，同一环境同一快照，`pytest -q -m integration` |
+| 2026-12-28 | TiDB v8.5.0 | **288 passed**（918 deselected） | `docker.io/pingcap/tidb:v8.5.0` 容器（`--store=unistore` 单节点），同一环境同一快照，`pytest -q -m integration` |
+| 2026-12-28 | OceanBase CE 4.4.2.1 | **288 passed**（918 deselected） | `docker.io/oceanbase/oceanbase-ce:4.4.2.1-101000022026050611` 容器（`MODE=mini`，单 zone MySQL 模式，租户 `test`），`ob_query_timeout` 全局设为 `600000000`（600 s），同一环境同一快照，`pytest -q -m integration` |
 
-四次运行是同一 commit 上的同一套件，在一台其余负载空闲的主机上逐引擎执行。套件共 243 个测试；在下文的建连时修复落地时新增了 `test_pool_session_has_autocommit_off`，套件从 242 增长而来。同一天更早的运行中 OceanBase 得分 240/242 —— 两个失败分别是 autocommit 缺口（现已修复）和 10 s 语句配额掐断了 200 000 行的造数夹具（本次运行已调高，且这仍是一个值得了解的真实默认值）。留档的 commit 早于下文描述的系统库排除修复；自那次改动以来，套件尚未在这四个引擎上重跑。
+上面 2026-11-09 的四次运行是同一 commit 上的 243 测试套件；套件后来随 `test_pool_session_has_autocommit_off` 等用例增长到了 **288 个集成测试**，且 2026-11-09 的 commit 早于系统库排除修复、写入管线与 0.1.0 的多项改动，因此原先「尚未重跑」的结论已过期。
+
+2026-12-28 的五次运行全部在同一个 `0.1.0` 最终代码快照上执行（反选数同为 `918` 可佐证是同一套件），各自针对全新拉起的容器独立运行 `pytest -q -m integration` 并 **288/288 全绿**，把 MySQL 8.4 新纳入了「已验证」，也覆盖了下文建连 `init_command`、系统库排除等 0.1.0 前的全部改动。过程中取证并修复了两处管理库/引导问题：管理库 MySQL 连接显式执行 `init_command="SET autocommit=0"`（与业务池一致，使 OceanBase 会话的 `SAVEPOINT`/`RELEASE` 正常），以及演示初始化 SQL 首行 `SET NAMES utf8mb4`（避免非 UTF-8 locale 下 MySQL 客户端双重编码中文）。
+
+同日 OceanBase 复测首跑曾出现 281 通过 / 7 失败：失败全部来自集成套件把**管理库**也放在被测引擎上时，OceanBase 会话 `@@autocommit=1` 导致凭证签发保存点 `RELEASE SAVEPOINT` 报 `1305`；给管理库连接加 `init_command="SET autocommit=0"` 后先复测原失败与交接用例（16/16 通过），随后干净全量重跑取得 288/288。这**不改变**上文「管理库已测试后端仅为 SQLite、MySQL 8.0、PostgreSQL 16」的支持边界。
 
 一次全绿运行不覆盖的覆盖边界：
 
@@ -57,7 +67,7 @@ MySQL 8.0、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 今天同时满足这�
 
 **OceanBase 的默认语句配额会掐断长任务。** `ob_query_timeout` 默认 10 s（`10000000` µs），超时以错误 `4012` 中止，因此一条 BaseWard 本会乐意完整跑完的语句会被引擎叫停：它掐断了流式测试中 200 000 行的造数夹具。在把大导出或重元数据读取指向 OceanBase 之前，请在数据源账号或会话上设置 `ob_query_timeout`（并检查 `ob_trx_timeout`），同时记住 BaseWard 自身的 `GATEWAY_MYSQL_EXPORT_MAX_SECONDS` 是另一个独立的限制。
 
-**系统库排除曾大小写敏感、且不感知引擎**，正如下文差异项 1 所预测：真实代码路径在 TiDB v8.5.0 上返回了 `INFORMATION_SCHEMA`、`METRICS_SCHEMA`、`PERFORMANCE_SCHEMA` 和 `test`，在 OceanBase CE 4.4.2.1 上返回了 `oceanbase` 加 `test`，在 MySQL 8.0.46 或 MariaDB 11.8.9 上则一无所返。这是元数据噪音，不是访问问题：Token 作用域对其中列出的任何对象仍然生效。此后已修复 —— 一份包含 `metrics_schema` 和 `oceanbase` 的小写清单，按大小写不敏感比较 —— 但该修复只有单元测试断言。上文四次引擎运行早于该修复，所以「噪音在 TiDB 和 OceanBase 上消失」还不是实测结论。
+**系统库排除曾大小写敏感、且不感知引擎**，正如下文差异项 1 所预测：真实代码路径在 TiDB v8.5.0 上返回了 `INFORMATION_SCHEMA`、`METRICS_SCHEMA`、`PERFORMANCE_SCHEMA` 和 `test`，在 OceanBase CE 4.4.2.1 上返回了 `oceanbase` 加 `test`，在 MySQL 8.0.46 或 MariaDB 11.8.9 上则一无所返。这是元数据噪音，不是访问问题：Token 作用域对其中列出的任何对象仍然生效。此后已修复 —— 一份包含 `metrics_schema` 和 `oceanbase` 的小写清单，按大小写不敏感比较。2026-12-28 的 288 测试全量套件已经包含该修复并在 TiDB、OceanBase 等五个引擎上全量通过；针对清单与谓词的直接断言在 `tests/unit/test_system_schemas.py`（「特定内部库名称不再出现」的逐引擎断言仍在单测层，接入前仍可按差异项 1 自行核对）。
 
 ## 为什么「未验证」不等于「不安全」
 
@@ -87,6 +97,8 @@ MySQL 8.0、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 今天同时满足这�
 ## 如何验证一个引擎
 
 验证就是把现有套件对着引擎跑一遍，而不是编写新的断言：
+
+> **CI 自动化（0.1.0 起）**：`.github/workflows/compat.yml`（GitHub Actions「Engine Compatibility Matrix」）在 nightly 定时和手动 `workflow_dispatch` 下，在独立 runner 上用 `scripts/wait_mysql.py` 拉起并完成初始化后，对 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0 与 OceanBase CE 4.4.2.1 运行下面同一条 `pytest -q -m integration` 全量命令，并在 Job Summary 里记录镜像、commit 与结果。该工作流只报告「本次 CI 容器环境运行通过」，不外推到集群拓扑、故障切换或托管服务特有配置；下文 2026-11-09 的手工留档历史保留原样，新的可复现结果以该工作流的运行记录或按同样口径补录的实测行为准。PolarDB 等没有公开可运行镜像的引擎仍需按本节命令在自有云实例上自证。
 
 ```bash
 cp .env.test.example .env.test      # TEST_DB_HOST/PORT/USER/PASSWORD against the target engine

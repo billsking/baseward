@@ -106,6 +106,7 @@ class Services:
         return ExportSession(self, self.settings, self.export_context, self.limiter)
 
     async def close(self) -> None:
+        await self.ai_reports.close()
         await self.pool.close_all()
         await self.export_pool.close_all()
         await self.engine.dispose()

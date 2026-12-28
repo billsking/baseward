@@ -36,6 +36,15 @@ async def _credential_count(env) -> int:
         )
 
 
+async def _issued(env, response):
+    """Follow the PRG redirect to the one-time credential page."""
+    assert response.status_code == 303, response.text
+    assert response.headers["location"] == "/admin/credentials/issued"
+    page = await env.client.get(response.headers["location"])
+    assert page.status_code == 200
+    return page
+
+
 async def test_credentials_require_admin(env):
     page = await env.client.get("/admin/credentials")
     assert page.status_code == 401
@@ -57,7 +66,7 @@ async def test_issue_short_credential_uses_configured_ttl(env):
             "kind": "short",
         },
     )
-    assert response.status_code == 200, response.text
+    await _issued(env, response)
     rows = [
         row
         for row in await env.services.credentials.list_all()
@@ -85,8 +94,8 @@ async def test_issue_long_credential_with_custom_username_and_days(env):
             "ttl_days": "7",
         },
     )
-    assert response.status_code == 200, response.text
-    assert "report_reader" in response.text
+    page = await _issued(env, response)
+    assert "report_reader" in page.text
     row = next(
         item
         for item in await env.services.credentials.list_all()
@@ -136,17 +145,21 @@ async def test_issue_shows_plaintext_once_and_list_hides_it(env):
             "default_database": env.biz_db,
         },
     )
-    assert response.status_code == 200
-    assert "凭证已签发" in response.text
-    assert "密码仅本次展示" in response.text
-    match = PASSWORD_RE.search(response.text)
+    issued = await _issued(env, response)
+    assert "凭证已签发" in issued.text
+    assert "密码仅本次展示" in issued.text
+    match = PASSWORD_RE.search(issued.text)
     assert match is not None, "结果页缺少一次性明文密码"
     password = match.group(1)
     assert len(password) == 32
-    assert "mysql -h" in response.text
-    assert "pandas" in response.text
-    assert "SQLAlchemy" in response.text
-    assert "jdbc:mysql://" in response.text
+    assert "mysql -h" in issued.text
+    assert "pandas" in issued.text
+    assert "SQLAlchemy" in issued.text
+    assert "jdbc:mysql://" in issued.text
+    # The one-time payload is consumed: reloading the result page no longer shows the password.
+    replay = await env.client.get("/admin/credentials/issued")
+    assert replay.status_code == 303
+    assert replay.headers["location"] == "/admin/credentials"
 
     rows = await env.services.credentials.list_all()
     account = rows[0].account_name
@@ -238,11 +251,11 @@ async def test_issue_uses_selected_target_database(env):
                     "default_database": target_db,
                 },
             )
-            assert response.status_code == 200
-            assert f"本凭证的默认落点已固定为库 {target_db}" in response.text
-            assert f"/{target_db}" in response.text
-            assert "mysql -h" in response.text
-            assert f" {target_db}" in response.text
+            issued = await _issued(env, response)
+            assert f"本凭证的默认落点已固定为库 {target_db}" in issued.text
+            assert f"/{target_db}" in issued.text
+            assert "mysql -h" in issued.text
+            assert f" {target_db}" in issued.text
 
             row = next(iter(await env.services.credentials.list_all()))
             assert row.default_database == target_db
@@ -377,7 +390,7 @@ async def test_issue_long_term_duplicate_username_rejected(env):
         "ttl_days": "1",
     }
     first = await env.client.post("/admin/credentials/new", data=payload)
-    assert first.status_code == 200, first.text
+    await _issued(env, first)
     before = await _credential_count(env)
     second = await env.client.post("/admin/credentials/new", data=payload)
     assert second.status_code == 400
@@ -444,8 +457,8 @@ async def test_issue_binds_form_source_ip(env):
             "source_ip": "::ffff:172.16.0.9",
         },
     )
-    assert response.status_code == 200
-    assert "172.16.0.9" in response.text
+    issued = await _issued(env, response)
+    assert "172.16.0.9" in issued.text
     row = next(iter(await env.services.credentials.list_all()))
     assert row.source_ip == "172.16.0.9"
     listing = await env.client.get("/admin/credentials")
@@ -465,7 +478,7 @@ async def test_issue_defaults_to_request_ip(env):
             "default_database": env.biz_db,
         },
     )
-    assert response.status_code == 200
+    await _issued(env, response)
     row = next(iter(await env.services.credentials.list_all()))
     assert row.source_ip == "127.0.0.1"
 
@@ -504,7 +517,7 @@ async def _issue_long(env, csrf: str, username: str = "lifecycle_reader", days: 
             "ttl_days": days,
         },
     )
-    assert response.status_code == 200, response.text
+    await _issued(env, response)
     return next(
         item
         for item in await env.services.credentials.list_all()
@@ -524,7 +537,7 @@ async def _issue_short(env, csrf: str):
             "default_database": env.biz_db,
         },
     )
-    assert response.status_code == 200, response.text
+    await _issued(env, response)
     return next(
         item
         for item in await env.services.credentials.list_all()
@@ -578,8 +591,8 @@ async def test_issue_binds_multiple_source_ips(env):
             "source_ip": "172.16.0.9\n::ffff:10.1.1.1",
         },
     )
-    assert response.status_code == 200, response.text
-    assert "172.16.0.9, 10.1.1.1" in response.text
+    issued = await _issued(env, response)
+    assert "172.16.0.9, 10.1.1.1" in issued.text
     row = next(
         item
         for item in await env.services.credentials.list_all()

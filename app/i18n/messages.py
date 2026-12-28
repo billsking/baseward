@@ -72,6 +72,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Verification or recovery code",
     },
     "login.mfa_submit": {"zh-CN": "验证", "en": "Verify"},
+    "login.back": {"zh-CN": "使用其他账号登录", "en": "Sign in as another account"},
     # Pages
     "page.dashboard": {"zh-CN": "仪表盘", "en": "Dashboard"},
     "page.datasources": {"zh-CN": "数据源", "en": "Datasources"},
@@ -97,6 +98,8 @@ MESSAGES: dict[str, dict[str, str]] = {
     "flash.datasource_created": {"zh-CN": "数据源已创建", "en": "Datasource created"},
     "flash.datasource_updated": {"zh-CN": "数据源已保存", "en": "Datasource saved"},
     "flash.datasource_deleted": {"zh-CN": "数据源已删除", "en": "Datasource deleted"},
+    "flash.datasource_enabled": {"zh-CN": "数据源已启用", "en": "Datasource enabled"},
+    "flash.datasource_disabled": {"zh-CN": "数据源已停用", "en": "Datasource disabled"},
     "flash.connection_ok": {"zh-CN": "连接测试成功", "en": "Connection test succeeded"},
     "flash.policy_saved": {"zh-CN": "读写策略已保存", "en": "Read/write policy saved"},
     "flash.rule_added": {"zh-CN": "脱敏规则已添加", "en": "Masking rule added"},
@@ -139,6 +142,11 @@ MESSAGES: dict[str, dict[str, str]] = {
     "audit.actor_title": {"zh-CN": "行为人", "en": "Actor"},
     "audit.trust.asserted": {"zh-CN": "自报", "en": "Self-asserted"},
     "flash.token_disabled": {"zh-CN": "Token 已停用", "en": "Token disabled"},
+    "flash.token_enabled": {"zh-CN": "Token 已启用", "en": "Token enabled"},
+    "flash.token_enable_denied": {
+        "zh-CN": "无法启用：Token 已过期，或该用户已有其他启用中的 Token",
+        "en": "Cannot enable: the token has expired or the user already has another enabled token",
+    },
     "flash.token_deleted": {"zh-CN": "Token 已删除", "en": "Token deleted"},
     "flash.credential_revoked": {"zh-CN": "凭证已撤销", "en": "Credential revoked"},
     "flash.credential_renewed": {"zh-CN": "凭证已续期", "en": "Credential renewed"},
@@ -167,6 +175,14 @@ MESSAGES: dict[str, dict[str, str]] = {
     "flash.mfa_setup_missing": {
         "zh-CN": "没有待完成的认证器绑定，请重新发起",
         "en": "No pending authenticator binding; please start again",
+    },
+    "flash.device_revoked": {
+        "zh-CN": "已撤销该设备的信任",
+        "en": "Device trust revoked",
+    },
+    "flash.device_revoke_missing": {
+        "zh-CN": "该设备的信任已不存在或已撤销",
+        "en": "That device is no longer trusted",
     },
     "flash.unbound_device_change": {
         "zh-CN": "检测到新设备或 IP 登录，当前账号尚未绑定认证器，建议尽快在设置页绑定 MFA",
@@ -238,6 +254,12 @@ MESSAGES: dict[str, dict[str, str]] = {
     "datasource.edit": {"zh-CN": "编辑", "en": "Edit"},
     "datasource.policy": {"zh-CN": "策略", "en": "Policy"},
     "datasource.test": {"zh-CN": "测试", "en": "Test"},
+    "datasource.enable": {"zh-CN": "启用", "en": "Enable"},
+    "datasource.disable": {"zh-CN": "停用", "en": "Disable"},
+    "datasource.confirm_disable": {
+        "zh-CN": "停用 {name} 后，通过该数据源的查询与导出将不可用。确认继续？",
+        "en": "Disabling {name} makes its queries and exports unavailable. Continue?",
+    },
     "datasource.confirm_delete": {
         "zh-CN": "确认删除数据源 {name}？其脱敏规则会一并删除。",
         "en": "Delete datasource {name}? Its masking rules will also be removed.",
@@ -286,6 +308,10 @@ MESSAGES: dict[str, dict[str, str]] = {
     "datasource.password_keep_hint": {
         "zh-CN": "（留空沿用原密码）",
         "en": "(leave blank to keep the current password)",
+    },
+    "datasource.password_reenter_hint": {
+        "zh-CN": "出于安全考虑，密码不会回填；如需修改密码请重新输入",
+        "en": "For security the password is not echoed back; enter it again if you want to change it",
     },
     "datasource.databases_title": {"zh-CN": "可访问库", "en": "Accessible databases"},
     "datasource.databases_hint": {
@@ -440,6 +466,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "停用后该 Token 立即失效，确认？",
         "en": "Disabling makes this token invalid immediately. Continue?",
     },
+    "token.disable_action": {"zh-CN": "停用", "en": "Disable"},
+    "token.enable_action": {"zh-CN": "启用", "en": "Enable"},
+    "token.confirm_enable": {
+        "zh-CN": "重新启用后该 Token 立即恢复访问能力，确认？",
+        "en": "Re-enabling restores access for this token immediately. Continue?",
+    },
     "token.confirm_delete": {"zh-CN": "确认删除该 Token 记录？", "en": "Delete this token record?"},
     "token.empty": {"zh-CN": "还没有 Token。", "en": "No tokens yet."},
     "token.scope_no_rotate": {
@@ -457,6 +489,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
     },
     "scope.copy": {"zh-CN": "复制范围", "en": "Copy scope"},
+    "scope.noscript": {
+        "zh-CN": "授权范围编辑器需要启用 JavaScript；当前浏览器未执行脚本，提交按钮保持禁用。",
+        "en": "The scope editor requires JavaScript. Scripts are not running in this browser, so the submit button stays disabled.",
+    },
+    "scope.database_filter": {"zh-CN": "按数据库筛选", "en": "Filter by database"},
+    "scope.match_filter": {"zh-CN": "匹配方式", "en": "Match by"},
     "scope.template": {"zh-CN": "模板", "en": "Templates"},
     "scope.preview": {"zh-CN": "查看预览", "en": "Preview"},
     "scope.reset": {"zh-CN": "重置为全部", "en": "Reset to all"},
@@ -745,6 +783,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "No AI reports yet. Enable scheduled generation or trigger one above.",
     },
     "reports.refresh_stopped": {"zh-CN": "已停止自动刷新，请稍后手动刷新查看任务状态。", "en": "Automatic refresh has stopped. Reload later for an update."},
+    "reports.refresh": {"zh-CN": "刷新状态", "en": "Refresh status"},
+    "reports.go_settings": {"zh-CN": "前往设置", "en": "Open settings"},
     "reports.running_hint": {
         "zh-CN": "报告生成中，页面会自动刷新。",
         "en": "Report is generating; this page refreshes automatically.",
@@ -766,11 +806,26 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "settings.change_password_submit": {"zh-CN": "修改密码", "en": "Change password"},
     "settings.mfa_title": {"zh-CN": "双因素认证（MFA）", "en": "Two-factor authentication (MFA)"},
+    "settings.mfa_copy_secret": {"zh-CN": "复制密钥", "en": "Copy secret"},
+    "settings.mfa_copy_uri": {"zh-CN": "复制配置 URI", "en": "Copy setup URI"},
+    "settings.mfa_download_codes": {"zh-CN": "下载恢复码", "en": "Download recovery codes"},
     "login.use_recovery": {"zh-CN": "使用恢复码登录", "en": "Use a recovery code"},
     "login.use_totp": {"zh-CN": "使用动态验证码登录", "en": "Use an authenticator code"},
     "settings.devices": {"zh-CN": "受信任的设备", "en": "Trusted devices"},
     "settings.device_expiry": {"zh-CN": "信任至 {time}", "en": "Trusted until {time}"},
     "settings.forget_device": {"zh-CN": "撤销信任", "en": "Revoke trust"},
+    "settings.confirm_revoke_device": {
+        "zh-CN": "撤销 {ip} 的信任后，该浏览器下次登录需重新验证。确认继续？",
+        "en": "Revoking trust for {ip} means that browser must verify again at the next sign-in. Continue?",
+    },
+    "settings.confirm_regenerate_recovery": {
+        "zh-CN": "重新生成恢复码后，旧恢复码将全部失效。确认继续？",
+        "en": "Regenerating recovery codes invalidates all previous codes. Continue?",
+    },
+    "settings.confirm_disable_mfa": {
+        "zh-CN": "关闭双因素认证会降低账号安全性，并使其他已登录会话失效。确认继续？",
+        "en": "Disabling two-factor authentication lowers account security and signs out other sessions. Continue?",
+    },
     "settings.mfa_hint": {
         "zh-CN": "在设备变化验证模式下，通过二次验证的浏览器最多受信任 30 天。浏览器指纹或 IP 改变、清除 Cookie 或撤销信任后，下次登录需重新验证。",
         "en": "In change mode, a verified browser is trusted for up to 30 days. A fingerprint or IP change, cleared cookies or revoked trust requires verification at the next login.",
@@ -788,6 +843,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Recovery codes left: {count}",
     },
     "settings.mfa_bind": {"zh-CN": "绑定认证器", "en": "Bind authenticator"},
+    "settings.mfa_bind_hint": {
+        "zh-CN": "开始绑定前需再次输入当前密码确认身份。",
+        "en": "Confirm your identity with the current password before starting setup.",
+    },
     "settings.mfa_rebind_hint": {
         "zh-CN": "如需更换认证器，请先关闭双因素认证再重新绑定。",
         "en": "To replace the authenticator, disable two-factor authentication first, then bind again.",
@@ -806,8 +865,8 @@ MESSAGES: dict[str, dict[str, str]] = {
     "settings.mfa_submit_recovery": {"zh-CN": "生成新恢复码", "en": "Generate new codes"},
     "settings.mfa_submit_disable": {"zh-CN": "确认关闭", "en": "Confirm disable"},
     "settings.mfa_setup_hint": {
-        "zh-CN": "使用认证器 App 扫描下方二维码，然后输入 App 显示的 6 位验证码完成绑定。",
-        "en": "Scan the QR code below with your authenticator app, then enter the 6-digit code it shows to finish binding.",
+        "zh-CN": "请在当前会话中于 5 分钟内完成绑定。使用认证器 App 扫描下方二维码，然后输入 App 显示的 6 位验证码。",
+        "en": "Complete setup in this session within 5 minutes. Scan the QR code with your authenticator app and enter the 6-digit code.",
     },
     "settings.mfa_manual_toggle": {
         "zh-CN": "无法扫码？手动输入密钥",
@@ -916,6 +975,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Configured; leave blank to keep it",
     },
     "settings.ai_report_api_key_unset": {"zh-CN": "未配置", "en": "Not configured"},
+    "settings.ai_report_api_key_reenter": {
+        "zh-CN": "出于安全考虑，API Key 不会回填，请重新输入",
+        "en": "For security the API key is not echoed back; enter it again",
+    },
     "settings.ai_report_clear_key": {
         "zh-CN": "清除已保存的 API Key",
         "en": "Clear the stored API key",
@@ -1172,6 +1235,63 @@ MESSAGES: dict[str, dict[str, str]] = {
     "error.allowlist.more_items": {
         "zh-CN": "等 {n} 项",
         "en": "and {n} more",
+    },
+    # AI audit reports
+    "error.aireport.cron_invalid": {
+        "zh-CN": "Cron 表达式不合法：{error}",
+        "en": "Invalid cron expression: {error}",
+    },
+    "error.aireport.cron_never_fires": {
+        "zh-CN": "Cron 表达式在未来一年内不会触发，请检查日期/月份组合",
+        "en": "The cron expression will not fire within the next year; check the date and month fields",
+    },
+    "error.aireport.lookback_range": {
+        "zh-CN": "回看窗口必须为 1-{max} 小时",
+        "en": "Lookback window must be between 1 and {max} hours",
+    },
+    "error.aireport.base_url_too_long": {
+        "zh-CN": "接口地址不能超过 {limit} 字符",
+        "en": "API base URL cannot exceed {limit} characters",
+    },
+    "error.aireport.base_url_invalid": {
+        "zh-CN": "接口地址必须是 http(s) URL",
+        "en": "API base URL must be an http(s) URL",
+    },
+    "error.aireport.model_too_long": {
+        "zh-CN": "模型名称不能超过 {limit} 字符",
+        "en": "Model name cannot exceed {limit} characters",
+    },
+    "error.aireport.api_key_too_long": {
+        "zh-CN": "API Key 不能超过 {limit} 字符",
+        "en": "API key cannot exceed {limit} characters",
+    },
+    "error.aireport.prompt_too_long": {
+        "zh-CN": "自定义提示词不能超过 {limit} 字符",
+        "en": "Custom prompt cannot exceed {limit} characters",
+    },
+    "error.aireport.incomplete": {
+        "zh-CN": "启用定时生成前，请先完整填写接口地址、模型与 API Key",
+        "en": "Fill in the API base URL, model, and API key before enabling scheduled generation",
+    },
+    "error.aireport.period_order": {
+        "zh-CN": "开始时间必须早于结束时间",
+        "en": "The start time must be earlier than the end time",
+    },
+    "error.aireport.period_range": {
+        "zh-CN": "手动报告的统计窗口最长 {days} 天",
+        "en": "Manual report windows are limited to {days} days",
+    },
+    "error.aireport.not_configured": {
+        "zh-CN": "AI 报告尚未配置完成，请先在设置页填写接口地址、模型与 API Key",
+        "en": "AI reports are not configured yet; fill in the API base URL, model, and API key on the settings page first",
+    },
+    "error.aireport.not_found": {
+        "zh-CN": "报告不存在",
+        "en": "Report not found",
+    },
+    "error.aireport.content_missing": {
+        "zh-CN": "报告内容不存在",
+        "en": "Report content not found",
     },
     # Scope summaries (also consumed by MCP responses)
     "scope.summary.broken": {
@@ -1754,4 +1874,667 @@ MESSAGES: dict[str, dict[str, str]] = {
             "all queries on them will be denied. Save anyway?"
         ),
     },
+    # Admin RBAC and account management
+    "nav.admins": {"zh-CN": "管理员", "en": "Admins"},
+    "page.admins": {"zh-CN": "管理员", "en": "Administrators"},
+    "admin.role.super_admin": {"zh-CN": "超级管理员", "en": "Super admin"},
+    "admin.role.operator": {"zh-CN": "操作员", "en": "Operator"},
+    "admin.role.auditor": {"zh-CN": "审计员", "en": "Auditor"},
+    "admin.create_title": {"zh-CN": "新建管理员", "en": "Create administrator"},
+    "admin.create_hint": {
+        "zh-CN": "超级管理员拥有全部权限并可授权明文导出；操作员管理数据源、Token、凭证、脱敏与手动报告；审计员只读查看列表、审计与报表，并可自助改密和绑定 MFA。",
+        "en": "Super admins have full access and can grant plaintext export. Operators manage datasources, tokens, credentials, masking and manual reports. Auditors have read-only access to lists, audit logs and reports, plus self-service password and MFA.",
+    },
+    "admin.username": {"zh-CN": "用户名", "en": "Username"},
+    "admin.role": {"zh-CN": "角色", "en": "Role"},
+    "admin.initial_password": {"zh-CN": "初始密码", "en": "Initial password"},
+    "admin.confirm_password": {"zh-CN": "确认密码", "en": "Confirm password"},
+    "admin.new_password": {"zh-CN": "新密码", "en": "New password"},
+    "admin.list_title": {"zh-CN": "账号列表", "en": "Accounts"},
+    "admin.lifecycle_hint": {
+        "zh-CN": "停用账号立即吊销其全部会话并保留登录与审计记录（不提供删除，避免级联抹去登录痕迹）。角色、密码与启停变更都会使旧会话立即失效。",
+        "en": "Disabling an account ends its sessions immediately while keeping login and audit records (no hard delete, which would erase login history). Role, password and status changes invalidate existing sessions.",
+    },
+    "admin.self_badge": {"zh-CN": "当前账号", "en": "You"},
+    "admin.reset_password": {"zh-CN": "重置密码", "en": "Reset password"},
+    "admin.reset_password_hint": {
+        "zh-CN": "重置后该账号所有会话与已信任设备立即失效，需重新登录；已绑定的认证器保留。",
+        "en": "All sessions and trusted devices of this account are revoked immediately. Bound authenticators are kept.",
+    },
+    "admin.self_change_hint": {
+        "zh-CN": "为避免误锁，不能在管理页修改自己的角色或停用自己，也不能移除最后一个启用的超级管理员；请由另一名超级管理员操作。",
+        "en": "To prevent lockout, you cannot change your own role or disable yourself here, nor remove the last enabled super admin. Ask another super administrator.",
+    },
+    "admin.confirm_disable": {
+        "zh-CN": "确定停用管理员「{username}」？其当前会话将立即失效。",
+        "en": 'Disable administrator "{username}"? Active sessions will end immediately.',
+    },
+    "flash.admin_created": {"zh-CN": "管理员已创建", "en": "Administrator created"},
+    "flash.admin_role_updated": {
+        "zh-CN": "管理员角色已更新",
+        "en": "Administrator role updated",
+    },
+    "flash.admin_password_reset": {
+        "zh-CN": "管理员密码已重置",
+        "en": "Administrator password reset",
+    },
+    "flash.admin_status_updated": {
+        "zh-CN": "管理员状态已更新",
+        "en": "Administrator status updated",
+    },
+    "audit.event.admin_account": {
+        "zh-CN": "管理员与权限",
+        "en": "Admin accounts & access",
+    },
+    "error.admin_forbidden": {
+        "zh-CN": "当前角色无权执行此操作",
+        "en": "Your role cannot perform this action",
+    },
+    "error.forbidden_title": {"zh-CN": "无权限", "en": "Forbidden"},
+    "error.admin.username_length": {
+        "zh-CN": "用户名长度必须为 1-{limit} 个字符",
+        "en": "Username must be 1-{limit} characters",
+    },
+    "error.admin.username_invalid": {
+        "zh-CN": "用户名不能包含控制字符",
+        "en": "Username must not contain control characters",
+    },
+    "error.admin.username_taken": {
+        "zh-CN": "管理员用户名已存在",
+        "en": "An administrator with this username already exists",
+    },
+    "error.admin.role_invalid": {
+        "zh-CN": "管理员角色不合法",
+        "en": "Invalid administrator role",
+    },
+    "error.admin.password_length": {
+        "zh-CN": "密码至少 {min} 个字符",
+        "en": "Password must be at least {min} characters",
+    },
+    "error.admin.password_placeholder": {
+        "zh-CN": "不能使用模板占位密码，请设置真实密码",
+        "en": "Placeholder password is not allowed; choose a real password",
+    },
+    "error.admin.password_mismatch": {
+        "zh-CN": "两次输入的密码不一致",
+        "en": "The two passwords do not match",
+    },
+    "error.admin.last_super_admin": {
+        "zh-CN": "必须至少保留一个启用的超级管理员",
+        "en": "At least one enabled super administrator must remain",
+    },
+    "error.admin.self_role_change": {
+        "zh-CN": "不能修改自己的角色，请由另一名超级管理员操作",
+        "en": "You cannot change your own role; ask another super administrator",
+    },
+    "error.admin.self_disable": {
+        "zh-CN": "不能停用自己的账号，请由另一名超级管理员操作",
+        "en": "You cannot disable your own account; ask another super administrator",
+    },
+    "error.admin.unmask_super_only": {
+        "zh-CN": "仅超级管理员可授予或签发非脱敏（明文）导出权限",
+        "en": "Only super administrators can grant or issue plaintext export",
+    },
+    # Upstream datasource TLS
+    "datasource.tls_mode": {
+        "zh-CN": "上游 TLS 加密",
+        "en": "Upstream TLS mode",
+    },
+    "datasource.tls_mode_hint": {
+        "zh-CN": "作用于网关到业务库的连接（含健康检查、库列表与导出）。require 及以上模式在服务端不支持 SSL 时直接拒绝连接，不会退回明文。",
+        "en": "Applies to gateway-to-database connections (pools, health checks, database lists and exports). require and above refuse plaintext fallback.",
+    },
+    "datasource.tls_mode.disable": {
+        "zh-CN": "关闭（默认，明文连接）",
+        "en": "Disabled (default, plaintext)",
+    },
+    "datasource.tls_mode.preferred": {
+        "zh-CN": "优先（服务端支持则用 TLS）",
+        "en": "Preferred (TLS when supported)",
+    },
+    "datasource.tls_mode.require": {
+        "zh-CN": "强制加密（不校验证书链）",
+        "en": "Require encryption (no CA check)",
+    },
+    "datasource.tls_mode.verify_ca": {
+        "zh-CN": "校验 CA 证书",
+        "en": "Verify CA certificate",
+    },
+    "datasource.tls_mode.verify_identity": {
+        "zh-CN": "校验 CA 与主机名",
+        "en": "Verify CA and hostname",
+    },
+    "datasource.tls_ca": {
+        "zh-CN": "自定义 CA 证书（PEM，可选）",
+        "en": "Custom CA certificate (PEM, optional)",
+    },
+    "datasource.tls_ca_hint": {
+        "zh-CN": "仅在校验 CA / 校验 CA 与主机名模式下使用；留空则使用系统信任根证书。CA 证书属于公开信息，不是密码。",
+        "en": "Used only in verify CA / verify identity modes. Leave blank to use system trust roots. A CA certificate is public, not a password.",
+    },
+    "error.datasource.tls_mode_invalid": {
+        "zh-CN": "上游 TLS 模式不合法",
+        "en": "Invalid upstream TLS mode",
+    },
+    "error.datasource.tls_ca_invalid": {
+        "zh-CN": "CA 证书内容无效，请填写 PEM 格式的证书",
+        "en": "Invalid CA certificate; provide PEM-encoded text",
+    },
+    "error.datasource.tls_ca_mode_mismatch": {
+        "zh-CN": "自定义 CA 证书仅在「校验 CA 证书」或「校验 CA 与主机名」模式下生效",
+        "en": "A custom CA certificate requires a verify CA or verify identity TLS mode",
+    },
+    "error.datasource.tls_not_established": {
+        "zh-CN": "上游未建立 TLS 加密会话：服务端可能不支持 SSL，或证书握手失败；已按 TLS 模式拒绝明文连接",
+        "en": "Upstream TLS session was not established (server may not support SSL or certificate handshake failed); plaintext refused by TLS mode",
+    },
 }
+
+
+# Policy, scope, MCP, query, export and LLM error/hint messages (locale-aware via t()).
+MESSAGES.update({
+    "error.policy.ddl_blocked": {
+        "zh-CN": "禁止执行 DDL 语句（CREATE/ALTER/DROP/TRUNCATE/RENAME）",
+        "en": "DDL statements (CREATE/ALTER/DROP/TRUNCATE/RENAME) are not allowed",
+    },
+    "error.policy.unsupported_statement": {
+        "zh-CN": "不支持的 SQL 语句类型",
+        "en": "Unsupported SQL statement type",
+    },
+    "error.policy.into_outfile": {
+        "zh-CN": "禁止 SELECT ... INTO OUTFILE/DUMPFILE",
+        "en": "SELECT ... INTO OUTFILE/DUMPFILE is not allowed",
+    },
+    "error.policy.locking_read": {
+        "zh-CN": "禁止锁定读（FOR UPDATE / LOCK IN SHARE MODE）",
+        "en": "Locking reads (FOR UPDATE / LOCK IN SHARE MODE) are not allowed",
+    },
+    "error.policy.replace_reparse_failed": {
+        "zh-CN": "REPLACE 语句无法安全重解析",
+        "en": "REPLACE statement cannot be safely re-parsed",
+    },
+    "error.policy.replace_semicolon": {
+        "zh-CN": "REPLACE 语句包含无法校验的分号",
+        "en": "REPLACE statement contains an unverifiable semicolon",
+    },
+    "error.policy.empty_sql": {
+        "zh-CN": "SQL 不能为空",
+        "en": "SQL must not be empty",
+    },
+    "error.policy.executable_comment": {
+        "zh-CN": "禁止使用可执行注释（/*! ... */）",
+        "en": "Executable comments (/*! ... */) are not allowed",
+    },
+    "error.policy.sql_parse_failed": {
+        "zh-CN": "SQL 解析失败：{detail}",
+        "en": "SQL parse failed: {detail}",
+    },
+    "error.policy.multi_statement": {
+        "zh-CN": "仅允许单条 SQL 语句",
+        "en": "Only a single SQL statement is allowed",
+    },
+    "error.policy.write_on_readonly_db": {
+        "zh-CN": "库 {database} 为只读，禁止写操作；跨库写语句的任一目标库只读即拒绝",
+        "en": "Database {database} is read-only and writes are not allowed; a cross-database write is rejected if any target database is read-only",
+    },
+    "error.policy.no_where": {
+        "zh-CN": "禁止执行无 WHERE 条件的 UPDATE/DELETE",
+        "en": "UPDATE/DELETE without a WHERE clause is not allowed",
+    },
+    "error.policy.no_where_const": {
+        "zh-CN": "禁止执行条件恒真的 UPDATE/DELETE：WHERE 必须引用至少一个列",
+        "en": "UPDATE/DELETE with an always-true condition is not allowed: WHERE must reference at least one column",
+    },
+    "error.scope.db_outside_datasource": {
+        "zh-CN": "数据库 {database} 未在数据源 {datasource} 的可访问范围内",
+        "en": "Database {database} is not in the accessible databases of datasource {datasource}",
+    },
+    "error.scope.db_outside_accessible": {
+        "zh-CN": "数据库 {database} 未在可访问范围内",
+        "en": "Database {database} is not in the accessible range",
+    },
+    "error.scope.db_denied": {
+        "zh-CN": "当前 Token 无权访问库：{database}",
+        "en": "Current token cannot access database: {database}",
+    },
+    "error.scope.table_denied": {
+        "zh-CN": "当前 Token 无权访问表：{table}",
+        "en": "Current token cannot access table: {table}",
+    },
+    "error.scope.field_owner_unknown": {
+        "zh-CN": "无法确定字段所属表：{column}",
+        "en": "Cannot determine which table a column belongs to: {column}",
+    },
+    "error.scope.subquery_fields_unknown": {
+        "zh-CN": "无法确定子查询的输出字段，查询已阻断",
+        "en": "Cannot determine output columns of a subquery; query blocked",
+    },
+    "error.scope.wildcard_position": {
+        "zh-CN": "该语句位置禁止使用通配符",
+        "en": "Wildcard is not allowed at this position in the statement",
+    },
+    "error.scope.field_metadata_failed": {
+        "zh-CN": "无法读取表结构，字段 {field} 的授权无法校验",
+        "en": "Cannot read table schema to verify column grant for field {field}",
+    },
+    "error.scope.field_denied": {
+        "zh-CN": "当前 Token 无权访问字段：{field}",
+        "en": "Current token cannot access column: {field}",
+    },
+    "error.scope.insert_target_unknown": {
+        "zh-CN": "无法解析 INSERT 目标表",
+        "en": "Cannot resolve INSERT target table",
+    },
+    "error.scope.insert_fields_required": {
+        "zh-CN": "表 {table} 的字段授权不完整，INSERT 必须显式指定允许字段",
+        "en": "Column grants for table {table} are incomplete; INSERT must explicitly list allowed columns",
+    },
+    "error.scope.field_write_denied": {
+        "zh-CN": "当前 Token 无权写入字段：{field}",
+        "en": "Current token cannot write column: {field}",
+    },
+    "error.scope.describe_fields_required": {
+        "zh-CN": "DESCRIBE 需要表 {table} 的全部字段权限",
+        "en": "DESCRIBE requires full column permissions on table {table}",
+    },
+    "error.scope.table_metadata_failed": {
+        "zh-CN": "无法读取表结构，查询已按字段授权阻断",
+        "en": "Cannot read table schema; query blocked by column authorization",
+    },
+    "error.query.datasource_param_required": {
+        "zh-CN": "datasource 参数不能为空",
+        "en": "datasource parameter must not be empty",
+    },
+    "error.query.unknown_channel": {
+        "zh-CN": "未知通道：{channel}",
+        "en": "Unknown channel: {channel}",
+    },
+    "error.query.database_invalid": {
+        "zh-CN": "库名不合法：长度不能超过 128，且不能包含反引号或空字符",
+        "en": "Invalid database name: maximum 128 characters, and must not contain backticks or null bytes",
+    },
+    "error.query.database_not_exposed": {
+        "zh-CN": "库 {database} 未在数据源 {datasource} 的可访问库中",
+        "en": "Database {database} is not among the accessible databases of datasource {datasource}",
+    },
+    "error.query.available_dbs_suffix": {
+        "zh-CN": "；可用库：{databases}",
+        "en": "; available databases: {databases}",
+    },
+    "error.query.datasource_not_found": {
+        "zh-CN": "数据源不存在：{name}",
+        "en": "Datasource not found: {name}",
+    },
+    "error.query.available_datasources_suffix": {
+        "zh-CN": "；可用数据源：{datasources}",
+        "en": "; available datasources: {datasources}",
+    },
+    "error.query.datasource_ambiguous": {
+        "zh-CN": "数据源名称有歧义：{name}；候选：{candidates}。请改用精确名称",
+        "en": "Ambiguous datasource name: {name}; candidates: {candidates}. Please use an exact name",
+    },
+    "error.query.datasource_disabled": {
+        "zh-CN": "数据源已停用：{name}",
+        "en": "Datasource is disabled: {name}",
+    },
+    "error.query.datasource_denied": {
+        "zh-CN": "当前 Token 无权访问数据源：{name}",
+        "en": "Current token cannot access datasource: {name}",
+    },
+    "label.name_remark": {
+        "zh-CN": "{name}（{remark}）",
+        "en": "{name} ({remark})",
+    },
+    "label.disabled_tag": {
+        "zh-CN": "[已停用]",
+        "en": "[disabled]",
+    },
+    "label.list_sep": {
+        "zh-CN": "、",
+        "en": ", ",
+    },
+    "label.comma_sep": {
+        "zh-CN": ", ",
+        "en": ", ",
+    },
+    "label.none_short": {
+        "zh-CN": "无",
+        "en": "none",
+    },
+    "error.query.unmask_export_channel_only": {
+        "zh-CN": "非脱敏导出仅适用于 MySQL 导出通道",
+        "en": "Plaintext export is only supported on the MySQL export channel",
+    },
+    "error.query.unmask_not_enabled": {
+        "zh-CN": "非脱敏导出未启用，查询已阻断",
+        "en": "Plaintext export is disabled; query blocked",
+    },
+    "error.query.unmask_credential_denied": {
+        "zh-CN": "该导出凭证未获得非脱敏导出能力，查询已阻断",
+        "en": "This export credential is not authorized for plaintext export; query blocked",
+    },
+    "error.query.audit_unavailable_block": {
+        "zh-CN": "审计服务不可用，查询已阻断",
+        "en": "Audit service is unavailable; query blocked",
+    },
+    "error.audit.update_failed": {
+        "zh-CN": "审计结果更新失败",
+        "en": "Failed to update audit result",
+    },
+    "error.query.db_unavailable_audit": {
+        "zh-CN": "数据库连接失败，详情见审计日志",
+        "en": "Database connection failed; see audit log for details",
+    },
+    "error.query.internal_error": {
+        "zh-CN": "网关内部错误，请联系管理员（{request_id}）",
+        "en": "Gateway internal error; please contact an administrator ({request_id})",
+    },
+    "error.query.write_denied_readonly_state": {
+        "zh-CN": "数据源 {datasource} 的库 {database} 本身也配置为只读",
+        "en": "Database {database} of datasource {datasource} is itself configured as read-only",
+    },
+    "error.query.write_denied_export_state": {
+        "zh-CN": "数据源 {datasource} 的库 {database} 配置为可写，本次拒绝来自导出通道而非库级策略",
+        "en": "Database {database} of datasource {datasource} is configured writable; this rejection comes from the export channel rather than database policy",
+    },
+    "error.query.write_denied_export_cred": {
+        "zh-CN": "导出凭证只接受只读语句，不执行写操作：{state}；如需写入请由管理员手动签发凭证，或改用 MCP execute_sql",
+        "en": "Export credentials only allow read-only statements and do not execute writes: {state}; for writes, ask an administrator to issue a credential manually or use MCP execute_sql",
+    },
+    "error.query.write_denied_auto_cred": {
+        "zh-CN": "agent 自动签发的导出凭证恒为只读，不执行写操作：{state}；如需写入，请由管理员在后台手动签发凭证，或使用 MCP execute_sql",
+        "en": "Agent-issued export credentials are strictly read-only and do not execute writes: {state}; for writes, ask an administrator to issue a credential manually in the admin console or use MCP execute_sql",
+    },
+    "error.query.write_denied_db_readonly": {
+        "zh-CN": "数据源 {datasource} 的库 {database} 为只读，禁止写操作；跨库写语句的任一目标库只读即拒绝",
+        "en": "Database {database} of datasource {datasource} is read-only and writes are not allowed; a cross-database write is rejected if any target database is read-only",
+    },
+    "mcp.handoff_hint_issued": {
+        "zh-CN": "结果已截断，请用下方 export 凭证通过 MySQL 协议取全量数据。",
+        "en": "Result truncated; fetch the full data via the MySQL protocol using the export credential below.",
+    },
+    "mcp.handoff_notice": {
+        "zh-CN": "该凭证仅用于本次导出，请勿写入代码仓库或配置文件；凭证绑定 source_ip（本次 MCP 请求被网关看到的来源 IP），取数脚本要从同一来源地址连接，否则握手会被拒绝；取数完成后可忽略，到期自动失效。",
+        "en": "This credential is for this export only; do not write it into code repositories or configuration files. It is bound to source_ip (the source IP the gateway saw for this MCP request); fetch scripts must connect from the same source address or the handshake will be rejected. You can ignore it once fetching is done; it expires automatically.",
+    },
+    "mcp.unmasked_notice": {
+        "zh-CN": "本次凭证获准导出非脱敏数据，返回值为明文，请仅在明确授权下使用；凭证同样绑定 source_ip 且到期自动失效，请勿写入代码仓库或配置文件。",
+        "en": "This credential is allowed to export plaintext data without masking; use it only under explicit authorization. It is also bound to source_ip, expires automatically, and must not be written into code repositories or configuration files.",
+    },
+    "mcp.truncation_no_auto_issue": {
+        "zh-CN": "结果已截断（{limit}）。如需全量数据，请联系管理员签发临时导出凭证，或缩小查询范围（加 WHERE / 调小 LIMIT）。",
+        "en": "Result truncated ({limit}). For full data, ask an administrator to issue an export credential, or narrow the query (add WHERE / reduce LIMIT).",
+    },
+    "mcp.truncation_export_disabled": {
+        "zh-CN": "结果已截断。导出通道未启用，请缩小查询范围后重试，或联系管理员。",
+        "en": "Result truncated. Export channel is disabled; narrow the query and retry, or contact an administrator.",
+    },
+    "mcp.truncation_no_advertise_host": {
+        "zh-CN": "结果已截断。导出通道地址未配置，请缩小查询范围后重试，或联系管理员。",
+        "en": "Result truncated. Export channel address is not configured; narrow the query and retry, or contact an administrator.",
+    },
+    "mcp.truncation_issue_failed": {
+        "zh-CN": "结果已截断。自动签发导出凭证失败（{reason}），请缩小查询范围后重试，或联系管理员。",
+        "en": "Result truncated. Automatic export credential issuance failed ({reason}); narrow the query and retry, or contact an administrator.",
+    },
+    "unit.row_count": {
+        "zh-CN": "{count} 行",
+        "en": "{count} rows",
+    },
+    "unit.byte_count": {
+        "zh-CN": "{count} 字节",
+        "en": "{count} bytes",
+    },
+    "mcp.arg_pattern_required": {
+        "zh-CN": "pattern 不能为空且长度不超过 {limit}",
+        "en": "pattern must not be empty and must be at most {limit} characters",
+    },
+    "mcp.arg_object_type": {
+        "zh-CN": "object_type 必须是 all/table/column 之一",
+        "en": "object_type must be one of all, table, or column",
+    },
+    "mcp.arg_database_length": {
+        "zh-CN": "database 长度不能超过 {limit}",
+        "en": "database must not exceed {limit} characters",
+    },
+    "mcp.arg_pattern_length": {
+        "zh-CN": "pattern 长度不能超过 {limit}",
+        "en": "pattern must not exceed {limit} characters",
+    },
+    "mcp.arg_limit_range": {
+        "zh-CN": "limit 必须在 1-{max} 之间",
+        "en": "limit must be between 1 and {max}",
+    },
+    "mcp.arg_reason_required": {
+        "zh-CN": "reason 不能为空",
+        "en": "reason must not be empty",
+    },
+    "mcp.arg_reason_length": {
+        "zh-CN": "reason 不能超过 {limit} 字符",
+        "en": "reason must not exceed {limit} characters",
+    },
+    "mcp.arg_reason_too_long": {
+        "zh-CN": "reason 过长",
+        "en": "reason is too long",
+    },
+    "mcp.export_disabled_short": {
+        "zh-CN": "导出通道未启用",
+        "en": "Export channel is disabled",
+    },
+    "mcp.export_no_host_short": {
+        "zh-CN": "导出通道地址未配置",
+        "en": "Export channel address is not configured",
+    },
+    "mcp.export_disabled": {
+        "zh-CN": "导出通道未启用，无法签发临时凭证",
+        "en": "Export channel is disabled; cannot issue a temporary credential",
+    },
+    "mcp.export_no_host": {
+        "zh-CN": "导出通道地址未配置，无法签发临时凭证",
+        "en": "Export channel address is not configured; cannot issue a temporary credential",
+    },
+    "mcp.unmask_disabled_reason": {
+        "zh-CN": "非脱敏导出未启用",
+        "en": "Plaintext export is disabled",
+    },
+    "mcp.unmask_export_disabled": {
+        "zh-CN": "非脱敏导出未启用，无法签发该凭证",
+        "en": "Plaintext export is disabled; cannot issue this credential",
+    },
+    "mcp.unmask_not_granted_reason": {
+        "zh-CN": "当前 Token 未授予非脱敏导出能力",
+        "en": "Current token is not granted plaintext export",
+    },
+    "mcp.unmask_not_granted": {
+        "zh-CN": "当前 Token 未授予非脱敏导出能力，请联系管理员授权",
+        "en": "Current token is not granted plaintext export; please ask an administrator to grant it",
+    },
+    "mcp.credential_denied_generic": {
+        "zh-CN": "导出凭证签发被拒：数据源或授权范围不满足",
+        "en": "Export credential issuance denied: datasource or authorization scope not satisfied",
+    },
+    "mcp.credential_issue_failed": {
+        "zh-CN": "导出凭证签发失败，详情见审计日志",
+        "en": "Export credential issuance failed; see audit log for details",
+    },
+    "mcp.table_not_found_suggestion": {
+        "zh-CN": "；表 `{table}` 不在库 `{database}`；已授权的其他库中存在同名表：{candidates}",
+        "en": "; table `{table}` is not in database `{database}`; the same table name exists in other authorized databases: {candidates}",
+    },
+    "error.db.exec_failed_errno": {
+        "zh-CN": "数据库执行失败（错误码 {errno}），详情见审计日志",
+        "en": "Database execution failed (error code {errno}); see audit log for details",
+    },
+    "error.db.exec_failed_generic": {
+        "zh-CN": "数据库执行失败，详情见审计日志",
+        "en": "Database execution failed; see audit log for details",
+    },
+    "export.db_not_exposed": {
+        "zh-CN": "库 {database} 未在数据源 {datasource} 的可访问库中；可用库：{databases}",
+        "en": "Database {database} is not among the accessible databases of datasource {datasource}; available databases: {databases}",
+    },
+    "export.multi_statement": {
+        "zh-CN": "导出通道不支持多语句",
+        "en": "Multi-statement queries are not supported by the export channel",
+    },
+    "export.sql_unparseable": {
+        "zh-CN": "SQL 无法解析",
+        "en": "SQL could not be parsed",
+    },
+    "export.concurrent_busy": {
+        "zh-CN": "导出通道并发已满，请稍后重试",
+        "en": "Export channel concurrency limit reached; please retry later",
+    },
+    "export.auth_expired": {
+        "zh-CN": "认证已失效",
+        "en": "Authentication expired",
+    },
+    "export.auth_expired_retry": {
+        "zh-CN": "认证已失效，请重新获取凭证",
+        "en": "Authentication expired; please obtain a new credential",
+    },
+    "export.limit_rows_reached": {
+        "zh-CN": "导出结果行数达到上限",
+        "en": "Export row limit reached",
+    },
+    "export.limit_time_reached": {
+        "zh-CN": "导出耗时达到上限",
+        "en": "Export time limit reached",
+    },
+    "export.client_disconnected": {
+        "zh-CN": "客户端已断开",
+        "en": "Client disconnected",
+    },
+    "export.limit_sent": {
+        "zh-CN": "{reason}（已发送 {sent} 行）",
+        "en": "{reason} ({sent} rows sent)",
+    },
+    "cron.field.minute": {
+        "zh-CN": "分钟",
+        "en": "minute",
+    },
+    "cron.field.hour": {
+        "zh-CN": "小时",
+        "en": "hour",
+    },
+    "cron.field.day": {
+        "zh-CN": "日",
+        "en": "day",
+    },
+    "cron.field.month": {
+        "zh-CN": "月",
+        "en": "month",
+    },
+    "cron.field.week": {
+        "zh-CN": "周",
+        "en": "week",
+    },
+    "error.cron.field_empty": {
+        "zh-CN": "{field}字段不能为空",
+        "en": "{field} field must not be empty",
+    },
+    "error.cron.field_empty_item": {
+        "zh-CN": "{field}字段含空项",
+        "en": "{field} field contains an empty item",
+    },
+    "error.cron.field_step_invalid": {
+        "zh-CN": "{field}字段步长必须为正整数：{part}",
+        "en": "{field} field step must be a positive integer: {part}",
+    },
+    "error.cron.field_range_invalid": {
+        "zh-CN": "{field}字段范围不合法：{part}",
+        "en": "{field} field range is invalid: {part}",
+    },
+    "error.cron.field_not_number": {
+        "zh-CN": "{field}字段不是合法数字：{part}",
+        "en": "{field} field is not a valid number: {part}",
+    },
+    "error.cron.field_out_of_range": {
+        "zh-CN": "{field}字段超出范围 {low}-{high}：{part}",
+        "en": "{field} field out of range {low}-{high}: {part}",
+    },
+    "error.cron.invalid_length": {
+        "zh-CN": "Cron 表达式必须是 5 段：分 时 日 月 周",
+        "en": "Cron expression must have 5 fields: minute hour day month weekday",
+    },
+    "error.aireport.api_key_decrypt_failed": {
+        "zh-CN": "API Key 解密失败，请在设置页重新保存",
+        "en": "Failed to decrypt API key; re-save it on the settings page",
+    },
+    "error.aireport.missing_llm_config": {
+        "zh-CN": "AI 报告配置不完整：缺少接口地址、模型或 API Key",
+        "en": "AI report configuration is incomplete: missing endpoint URL, model, or API key",
+    },
+    "error.aireport.stale_interrupted": {
+        "zh-CN": "任务超时或进程重启中断",
+        "en": "Task timed out or was interrupted by a process restart",
+    },
+    "error.aireport.unknown_error": {
+        "zh-CN": "未知错误",
+        "en": "Unknown error",
+    },
+    "aireport.audit_default": {
+        "zh-CN": "默认",
+        "en": "default",
+    },
+    "aireport.audit_custom": {
+        "zh-CN": "自定义（{count} 字符）",
+        "en": "custom ({count} chars)",
+    },
+    "aireport.audit_configured": {
+        "zh-CN": "已配置",
+        "en": "configured",
+    },
+    "aireport.audit_not_configured": {
+        "zh-CN": "未配置",
+        "en": "not configured",
+    },
+    "error.llm.timeout": {
+        "zh-CN": "大模型接口请求超时",
+        "en": "LLM endpoint request timed out",
+    },
+    "error.llm.connect_failed": {
+        "zh-CN": "无法连接大模型接口：{error_type}",
+        "en": "Cannot connect to LLM endpoint: {error_type}",
+    },
+    "error.llm.retry_exhausted": {
+        "zh-CN": "{failure}（已重试 {count} 次）",
+        "en": "{failure} (retried {count} times)",
+    },
+    "error.llm.http_status": {
+        "zh-CN": "大模型接口返回 HTTP {status}：{detail}",
+        "en": "LLM endpoint returned HTTP {status}: {detail}",
+    },
+    "error.llm.invalid_json": {
+        "zh-CN": "大模型接口响应不是合法 JSON",
+        "en": "LLM endpoint response is not valid JSON",
+    },
+    "error.llm.invalid_shape": {
+        "zh-CN": "大模型接口响应格式异常",
+        "en": "LLM endpoint response has an unexpected format",
+    },
+    "error.llm.api_error": {
+        "zh-CN": "大模型接口返回错误：{detail}",
+        "en": "LLM endpoint returned an error: {detail}",
+    },
+    "error.llm.missing_choices": {
+        "zh-CN": "大模型接口响应缺少 choices",
+        "en": "LLM endpoint response is missing choices",
+    },
+    "error.llm.empty_content": {
+        "zh-CN": "大模型返回了空内容",
+        "en": "LLM returned empty content",
+    },
+    "error.llm.budget_exhausted": {
+        "zh-CN": "大模型输出预算耗尽（finish_reason=length）且未返回正文，请缩短回看窗口或自定义提示词后重试",
+        "en": "LLM output budget exhausted (finish_reason=length) without a final response; shorten the lookback window or customize the prompt and retry",
+    },
+    "error.llm.only_reasoning": {
+        "zh-CN": "大模型只返回了推理过程，未返回报告正文",
+        "en": "LLM returned reasoning only without report content",
+    },
+    "error.retention_days_range": {
+        "zh-CN": "审计保留天数必须在 1-3650 之间",
+        "en": "Audit retention days must be between 1 and 3650",
+    },
+})

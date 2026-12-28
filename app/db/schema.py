@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import DDL, event, func, inspect, insert, select
+from sqlalchemy import DDL, UniqueConstraint, event, func, inspect, insert, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
@@ -37,12 +37,18 @@ SQLITE_BUSY_TIMEOUT_MS = 30_000
 def create_management_engine(settings: Settings) -> AsyncEngine:
     url = settings.management_url
     if url.get_backend_name() != "sqlite":
+        connect_args: dict[str, Any] = {}
+        if url.get_backend_name() == "mysql":
+            # Some MySQL-protocol engines (notably OceanBase) ignore the handshake autocommit=0
+            # flag, which silently breaks ORM transactions and SAVEPOINTs on the management store.
+            connect_args["init_command"] = "SET autocommit=0"
         return create_async_engine(
             url,
             pool_size=5,
             max_overflow=5,
             pool_pre_ping=True,
             pool_recycle=3600,
+            **({"connect_args": connect_args} if connect_args else {}),
         )
 
     database = url.database
@@ -139,14 +145,112 @@ async def _create_schema_from_models(engine: AsyncEngine) -> None:
         await conn.run_sync(Base.metadata.create_all)
         added = await conn.run_sync(_add_missing_columns)
         added_indexes = await conn.run_sync(_add_missing_indexes)
+        widened = await conn.run_sync(_widen_string_columns)
+        added_uniques = await conn.run_sync(_add_missing_unique_constraints)
         seeded = await _seed_retention_default(conn)
     logger.info(
-        "管理库表结构检查完成（%s）：缺失列 %s，缺失索引 %s，保留期默认值%s",
+        "管理库表结构检查完成（%s）：缺失列 %s，缺失索引 %s，扩宽列 %s，补齐唯一约束 %s，保留期默认值%s",
         engine.dialect.name,
         ", ".join(added) or "无",
         ", ".join(added_indexes) or "无",
+        ", ".join(widened) or "无",
+        ", ".join(added_uniques) or "无",
         "已写入" if seeded else "已存在",
     )
+
+
+def _widen_string_columns(conn: Connection) -> list[str]:
+    """Widen VARCHAR columns on PostgreSQL when the ORM allows more characters than the live column.
+
+    SQLite ignores VARCHAR(n) length limits, so altering types there would only rebuild tables for
+    no runtime effect. Narrowing or type changes beyond length widening are never automatic.
+    """
+    if conn.dialect.name != "postgresql":
+        return []
+    inspector = inspect(conn)
+    existing_tables = set(inspector.get_table_names())
+    preparer = conn.dialect.identifier_preparer
+    widened: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        reflected = {col["name"]: col["type"] for col in inspector.get_columns(table.name)}
+        for column in table.columns:
+            target_length = getattr(column.type, "length", None)
+            if target_length is None:
+                continue
+            existing_type = reflected.get(column.name)
+            existing_length = getattr(existing_type, "length", None)
+            if existing_length is None or existing_length >= target_length:
+                continue
+            type_sql = column.type.compile(dialect=conn.dialect)
+            table_sql = preparer.quote(table.name)
+            column_sql = preparer.quote(column.name)
+            conn.execute(
+                DDL(f"ALTER TABLE {table_sql} ALTER COLUMN {column_sql} TYPE {type_sql}")
+            )
+            widened.append(f"{table.name}.{column.name}({existing_length}->{target_length})")
+    return widened
+
+
+def _add_missing_unique_constraints(conn: Connection) -> list[str]:
+    """Create named UniqueConstraints missing from existing non-MySQL tables via UNIQUE INDEX.
+
+    Both SQLite and PostgreSQL support CREATE UNIQUE INDEX without rebuilding the table, and a
+    deterministic index name keeps re-runs idempotent. NULL semantics match UNIQUE constraints
+    on both backends. Rows violating a newly required constraint raise and fail startup visibly.
+    """
+    inspector = inspect(conn)
+    existing_tables = set(inspector.get_table_names())
+    added: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        existing_columns_sets: set[tuple[str, ...]] = set()
+        existing_names: set[str] = set()
+        for index in inspector.get_indexes(table.name):
+            if index.get("name"):
+                existing_names.add(index["name"])
+            if index.get("unique") and index.get("column_names") and all(
+                index["column_names"]
+            ):
+                existing_columns_sets.add(
+                    tuple(name.lower() for name in index["column_names"])
+                )
+        try:
+            unique_constraints = inspector.get_unique_constraints(table.name)
+        except (NotImplementedError, AttributeError):
+            unique_constraints = []
+        for constraint_info in unique_constraints:
+            if constraint_info.get("name"):
+                existing_names.add(constraint_info["name"])
+            names = constraint_info.get("column_names") or []
+            if names and all(names):
+                existing_columns_sets.add(tuple(name.lower() for name in names))
+
+        for constraint in table.constraints:
+            if not isinstance(constraint, UniqueConstraint) or not constraint.name:
+                continue
+            columns = list(constraint.columns)
+            if not columns:
+                continue
+            key = tuple(col.name.lower() for col in columns)
+            if key in existing_columns_sets or constraint.name in existing_names:
+                continue
+            # Emit DDL text directly rather than Index(name, table.c...) so Base.metadata
+            # is never mutated in place (constructing an Index with bound columns attaches
+            # it to table.indexes and would break subsequent create_all() calls in-process).
+            preparer = conn.dialect.identifier_preparer
+            index_sql = preparer.quote(constraint.name)
+            table_sql = preparer.quote(table.name)
+            cols_sql = ", ".join(preparer.quote(col.name) for col in columns)
+            conn.execute(
+                DDL(f"CREATE UNIQUE INDEX {index_sql} ON {table_sql} ({cols_sql})")
+            )
+            existing_columns_sets.add(key)
+            existing_names.add(constraint.name)
+            added.append(f"{table.name}.{constraint.name}")
+    return added
 
 
 def _add_missing_columns(conn: Connection) -> list[str]:
@@ -232,6 +336,8 @@ async def seed_admin(session: AsyncSession, settings: Settings) -> None:
         AdminUser(
             username=username,
             password_hash=hash_password(password),
+            role="super_admin",
+            enabled=1,
             session_version=0,
             created_at=now,
             updated_at=now,

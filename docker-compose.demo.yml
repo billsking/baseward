@@ -1,0 +1,82 @@
+# Zero-config one-click demo (isolated compose project "baseward-demo").
+# Usage:
+#   docker compose -f docker-compose.demo.yml up -d --build
+#   docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard"
+#
+# Not for production: credentials are printed to container logs and stored in the demo volume.
+name: baseward-demo
+
+services:
+  demo-db:
+    image: mysql:8.0
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: demo-root-local-only
+      MYSQL_DATABASE: db_gateway
+      TZ: Asia/Shanghai
+    volumes:
+      - demo-db-data:/var/lib/mysql
+      - ./scripts/demo_init.sql:/docker-entrypoint-initdb.d/01_baseward_demo.sql:ro
+    expose:
+      - "3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pdemo-root-local-only"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  gateway:
+    image: ${APP_IMAGE:-baseward-demo}:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      target: runtime
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple/}
+    depends_on:
+      demo-db:
+        condition: service_healthy
+    environment:
+      # All secrets except the management DB password are generated and persisted by demo_bootstrap.py in /data.
+      GATEWAY_DB_HOST: demo-db
+      GATEWAY_DB_PORT: "3306"
+      GATEWAY_DB_NAME: db_gateway
+      GATEWAY_DB_USER: dbgw
+      GATEWAY_DB_PASSWORD: dbgw-demo-local-pw
+      GATEWAY_ADMIN_USER: admin
+      GATEWAY_DB_PATH: /data/unused-demo.db
+      GATEWAY_COOKIE_SECURE: ${GATEWAY_COOKIE_SECURE:-false}
+      GATEWAY_ADMIN_MFA_MODE: ${GATEWAY_ADMIN_MFA_MODE:-change}
+      GATEWAY_MCP_LANGUAGE: ${GATEWAY_MCP_LANGUAGE:-zh}
+      # Enable the MySQL export channel bound to host loopback so users can try short-lived export credentials.
+      GATEWAY_MYSQL_EXPORT_ENABLED: "true"
+      GATEWAY_MYSQL_EXPORT_HOST: 0.0.0.0
+      GATEWAY_MYSQL_EXPORT_PORT: "3307"
+      GATEWAY_MYSQL_EXPORT_ADVERTISE_HOST: 127.0.0.1
+      GATEWAY_MYSQL_EXPORT_ADVERTISE_PORT: "${DEMO_EXPORT_PORT:-13307}"
+      GATEWAY_MYSQL_EXPORT_ALLOW_CIDRS: 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      DEMO_BIND: ${DEMO_BIND:-127.0.0.1}
+      DEMO_HTTP_PORT: ${DEMO_HTTP_PORT:-8080}
+      TZ: Asia/Shanghai
+    ports:
+      - "${DEMO_BIND:-127.0.0.1}:${DEMO_HTTP_PORT:-8080}:8080"
+      - "${DEMO_BIND:-127.0.0.1}:${DEMO_EXPORT_PORT:-13307}:3307"
+    volumes:
+      - demo-gateway-data:/data
+    command: ["python", "scripts/demo_bootstrap.py"]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
+
+volumes:
+  demo-db-data:
+  demo-gateway-data:

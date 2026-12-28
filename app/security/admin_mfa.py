@@ -10,6 +10,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlalchemy import or_, select, update
@@ -30,10 +31,14 @@ from app.security.totp import (
     verify_totp,
 )
 
+if TYPE_CHECKING:
+    from app.security.admin_auth import AdminSession
+
 logger = logging.getLogger(__name__)
 
 MFA_PENDING_COOKIE = "gw_admin_mfa"
 MFA_PENDING_MAX_AGE = 300
+MFA_SETUP_MAX_AGE = timedelta(minutes=5)
 MFA_PENDING_SALT = "dbgw-admin-mfa-pending"
 MFA_CODES_COOKIE = "gw_admin_mfa_codes"
 MFA_CODES_MAX_AGE = 300
@@ -304,42 +309,62 @@ async def verify_second_factor(
         return True
 
 
-async def start_binding(services, admin_id: int) -> tuple[str, str]:
-    """Create a pending secret and return (secret, provisioning URI)."""
+async def start_binding(services, session: AdminSession, password: str) -> tuple[str, str]:
+    """Re-check the current password, create a pending secret and return (secret, provisioning URI)."""
     async with services.session_factory() as db:
-        admin = await db.get(AdminUser, admin_id)
+        admin = await db.get(AdminUser, session.admin_id)
         if admin is None:
             raise ValidationError("管理员不存在")
+        if not verify_password(password or "", admin.password_hash):
+            raise ValidationError("当前密码不正确")
         if mfa_enabled(admin):
             raise ValidationError("当前账号已绑定认证器，请先关闭再重新绑定")
         secret = generate_secret()
+        now = utcnow()
+        owner = hash_token(session.csrf)
         result = await db.execute(
             update(AdminUser)
             .where(
                 AdminUser.id == admin.id,
-                AdminUser.session_version == admin.session_version,
+                AdminUser.session_version == session.version,
                 AdminUser.totp_secret_cipher == admin.totp_secret_cipher,
                 AdminUser.totp_confirmed_at.is_(None),
+                or_(
+                    AdminUser.totp_setup_owner.is_(None),
+                    AdminUser.totp_setup_owner == owner,
+                    AdminUser.totp_setup_until <= now,
+                ),
             )
             .values(
                 totp_secret_cipher=encrypt_secret(secret, services.mfa_key),
+                totp_setup_owner=owner,
+                totp_setup_until=now + MFA_SETUP_MAX_AGE,
                 totp_last_counter=None,
                 mfa_recovery_hashes=None,
-                updated_at=utcnow(),
+                updated_at=now,
             )
             .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
-            raise ValidationError("认证器绑定尚未开始，请重新发起绑定")
+            raise ValidationError("认证器绑定状态已变化，请在发起绑定的会话中继续或 5 分钟后重试")
         await db.commit()
         return secret, provisioning_uri(secret, admin.username)
 
 
-async def pending_binding(services, admin_id: int) -> tuple[str, str] | None:
+def _owns_setup(admin: AdminUser, session: AdminSession) -> bool:
+    return (
+        admin.session_version == session.version
+        and admin.totp_setup_owner == hash_token(session.csrf)
+        and admin.totp_setup_until is not None
+        and admin.totp_setup_until > utcnow()
+    )
+
+
+async def pending_binding(services, session: AdminSession) -> tuple[str, str] | None:
     """The in-progress secret and URI, or None when no binding is pending."""
     async with services.session_factory() as db:
-        admin = await db.get(AdminUser, admin_id)
-        if admin is None or mfa_enabled(admin):
+        admin = await db.get(AdminUser, session.admin_id)
+        if admin is None or mfa_enabled(admin) or not _owns_setup(admin, session):
             return None
         secret = _decrypt_admin_secret(admin, services)
         if secret is None:
@@ -348,18 +373,17 @@ async def pending_binding(services, admin_id: int) -> tuple[str, str] | None:
 
 
 async def confirm_binding(
-    services, admin_id: int, code: str, *, display_key: str | None = None,
-    expected_version: int | None = None,
+    services, session: AdminSession, code: str, *, display_key: str | None = None,
 ) -> list[str]:
     """Validate the first code, enable MFA, and return fresh recovery codes."""
     async with services.session_factory() as db:
-        admin = await db.get(AdminUser, admin_id)
+        admin = await db.get(AdminUser, session.admin_id)
         if admin is None:
             raise ValidationError("管理员不存在")
         if mfa_enabled(admin):
             raise ValidationError("当前账号已绑定认证器，请先关闭再重新绑定")
-        if expected_version is not None and admin.session_version != expected_version:
-            raise ValidationError("Admin session changed; sign in again")
+        if not _owns_setup(admin, session):
+            raise ValidationError("认证器绑定尚未开始，请重新发起绑定")
         secret = _decrypt_admin_secret(admin, services)
         if secret is None:
             raise ValidationError("认证器绑定尚未开始，请重新发起绑定")
@@ -375,9 +399,13 @@ async def confirm_binding(
                 AdminUser.session_version == admin.session_version,
                 AdminUser.totp_secret_cipher == admin.totp_secret_cipher,
                 AdminUser.totp_confirmed_at.is_(None),
+                AdminUser.totp_setup_owner == admin.totp_setup_owner,
+                AdminUser.totp_setup_until > now,
             )
             .values(
                 totp_confirmed_at=now,
+                totp_setup_owner=None,
+                totp_setup_until=None,
                 session_version=admin.session_version + 1,
                 totp_last_counter=counter,
                 mfa_recovery_hashes=json.dumps([hash_recovery_code(item) for item in codes]),
@@ -388,7 +416,7 @@ async def confirm_binding(
         )
         if result.rowcount != 1:
             raise ValidationError("认证器绑定尚未开始，请重新发起绑定")
-        await revoke_trust(db, admin_id)
+        await revoke_trust(db, session.admin_id)
         await db.commit()
         return codes
 
@@ -428,8 +456,11 @@ async def regenerate_recovery_codes(
         return codes
 
 
-async def disable_mfa(services, admin_id: int, password: str, code: str) -> None:
-    """Turn MFA off after verifying both the password and a current code."""
+async def disable_mfa(services, admin_id: int, password: str, code: str) -> bool:
+    """Turn MFA off after verifying both the password and a current code.
+
+    Returns True when MFA was enabled and has now been disabled; False when it was already off.
+    """
     async with services.session_factory() as db:
         admin = await db.get(AdminUser, admin_id)
         if admin is None:
@@ -437,11 +468,12 @@ async def disable_mfa(services, admin_id: int, password: str, code: str) -> None
         if not verify_password(password or "", admin.password_hash):
             raise ValidationError("当前密码不正确")
         if not mfa_enabled(admin):
-            return
+            return False
         if not await _consume_code_in_session(db, admin, code, services, disable=True):
             raise ValidationError("验证码不正确")
         await revoke_trust(db, admin_id)
         await db.commit()
+        return True
 
 
 async def _consume_code_in_session(
@@ -477,6 +509,7 @@ async def _consume_code_in_session(
             totp_confirmed_at=None,
             totp_last_counter=None,
             mfa_recovery_hashes=None,
+            session_version=admin.session_version + 1,
             updated_at=utcnow(),
         )
     result = await db.execute(stmt.execution_options(synchronize_session=False))

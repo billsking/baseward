@@ -17,11 +17,14 @@ async def test_create_require_token_via_form(env) -> None:
     csrf = await admin_login(env)
     created = await env.client.post(
         "/admin/tokens/new",
-        data={"_csrf": csrf, "user_name": "ui-agent", "actor_policy": "require"},
+        data={"_csrf": csrf, "user_name": "ui-agent", "actor_policy": "require",
+              "scope_ds_mode": "all", "scope_payload": "{}"},
     )
-    assert created.status_code == 200
-    match = re.search(r'<code id="new-token">([^<]+)</code>', created.text)
-    assert match is not None, created.text
+    assert created.status_code == 303
+    issued = await env.client.get(created.headers["location"])
+    assert issued.status_code == 200
+    match = re.search(r'<code id="new-token">([^<]+)</code>', issued.text)
+    assert match is not None, issued.text
     principal = await env.services.tokens.authenticate(match.group(1))
     assert principal is not None
     assert principal.actor_policy == "require"

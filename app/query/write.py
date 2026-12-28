@@ -126,11 +126,11 @@ async def execute_write(
         ) from exc
     except AuditUnavailableError as exc:
         await services.audit.mark_error_best_effort(
-            request_id, "AUDIT_UNAVAILABLE", "审计结果更新失败", query_pipeline.elapsed_ms(started)
+            request_id, "AUDIT_UNAVAILABLE", t("error.audit.update_failed"), query_pipeline.elapsed_ms(started)
         )
         raise query_pipeline.GatewayError(
             "AUDIT_UNAVAILABLE",
-            "审计服务不可用，查询已阻断",
+            t("error.query.audit_unavailable_block"),
             audit_status="error",
             request_id=request_id,
             audited=True,

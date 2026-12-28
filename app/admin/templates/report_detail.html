@@ -29,7 +29,10 @@
     <dd class="mono">{{ row.finished_at|dt or '—' }}</dd>
   </dl>
   {% if row.status == 'running' %}
-  <p class="muted">{{ t("reports.running_hint" if auto_refresh else "reports.refresh_stopped") }}</p>
+  <div class="form-actions">
+    <span class="muted">{{ t("reports.running_hint" if auto_refresh else "reports.refresh_stopped") }}</span>
+    <a class="btn btn-small btn-secondary" href="/admin/reports/{{ row.id }}">{{ t("reports.refresh") }}</a>
+  </div>
   {% endif %}
   {% if row.error_message %}
   <div class="alert alert-error">{{ row.error_message }}</div>

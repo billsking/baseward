@@ -3,7 +3,7 @@
 <div class="page-head">
   <h1>{{ t("page.audit_detail") }}</h1>
   <div class="page-actions">
-    <a class="btn btn-secondary" href="/admin/audit">{{ t("common.back_to_list") }}</a>
+    <a class="btn btn-secondary" href="{{ back_url or '/admin/audit' }}">{{ t("common.back_to_list") }}</a>
   </div>
 </div>
 
@@ -13,7 +13,7 @@
     <span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span>
   </div>
   <dl class="detail-grid">
-    <dt>Request ID</dt><dd class="mono">{{ row.request_id }}</dd>
+    <dt>Request ID</dt><dd class="mono"><span id="audit-request-id">{{ row.request_id }}</span> <button type="button" class="btn btn-small btn-secondary" data-copy-target="audit-request-id">{{ t("common.copy") }}</button></dd>
     <dt>{{ t("audit.detail.event_type") }}</dt><dd>{{ event_labels.get(row.event_type, row.event_type) }}</dd>
     <dt>{{ t("common.user") }}</dt><dd>{{ row.user_name }}</dd>
     <dt>{{ t("audit.actor_title") }}</dt>
@@ -35,7 +35,7 @@
     <dt>{{ t("audit.detail.finished") }}</dt><dd class="mono">{{ row.finished_at|dt or '—' }}</dd>
     <dt>{{ t("common.duration") }}</dt><dd class="mono">{% if row.duration_ms is not none %}{{ row.duration_ms }} ms{% else %}—{% endif %}</dd>
     <dt>{{ t("audit.detail.rows") }}</dt><dd class="mono">{{ row.row_count if row.row_count is not none else '—' }}</dd>
-    <dt>{{ t("audit.table.deny") }}</dt><dd class="mono">{{ row.deny_reason or '—' }}</dd>
+    <dt>{{ t("audit.table.deny") }}</dt><dd class="mono"{% if row.deny_reason %} title="{{ row.deny_reason }}"{% endif %}>{{ deny_label(row.deny_reason) if row.deny_reason else '—' }}</dd>
   </dl>
 </section>
 

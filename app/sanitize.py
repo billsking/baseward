@@ -9,6 +9,7 @@ from decimal import Decimal
 from sqlalchemy.exc import InterfaceError, OperationalError
 
 from app.errors import ValidationError
+from app.i18n import t
 
 LONG_MESSAGE_LIMIT = 4000
 
@@ -45,11 +46,11 @@ def map_db_error(exc: BaseException) -> tuple[str, str]:
     errno = _extract_mysql_errno(exc)
     if isinstance(exc, (OperationalError, InterfaceError)):
         if errno is not None:
-            return "DB_UNAVAILABLE", f"数据库执行失败（错误码 {errno}），详情见审计日志"
-        return "DB_UNAVAILABLE", "数据库连接失败，详情见审计日志"
+            return "DB_UNAVAILABLE", t("error.db.exec_failed_errno", errno=errno)
+        return "DB_UNAVAILABLE", t("error.query.db_unavailable_audit")
     if errno is not None:
-        return "DB_ERROR", f"数据库执行失败（错误码 {errno}），详情见审计日志"
-    return "DB_ERROR", "数据库执行失败，详情见审计日志"
+        return "DB_ERROR", t("error.db.exec_failed_errno", errno=errno)
+    return "DB_ERROR", t("error.db.exec_failed_generic")
 
 
 def error_detail(exc: BaseException) -> str:
@@ -59,5 +60,5 @@ def error_detail(exc: BaseException) -> str:
 
 def validate_retention_days(days: int) -> int:
     if not 1 <= days <= 3650:
-        raise ValidationError("审计保留天数必须在 1-3650 之间")
+        raise ValidationError(t("error.retention_days_range"))
     return days

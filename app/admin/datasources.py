@@ -45,30 +45,36 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/datasources")
-async def datasource_list(request: Request) -> Response:
-    services = _services(request)
-    session = await _current(request)
+async def _datasource_list_context(services) -> dict:
     rows = await services.datasources.list_all()
     policies = {row.id: await services.datasources.list_databases(row.id) for row in rows}
     summaries = {
         ds_id: databases_module.read_only_summary(items)
         for ds_id, items in policies.items()
     }
+    return {
+        "rows": rows,
+        "policies": policies,
+        "db_summaries": summaries,
+        "db_writable": {
+            ds_id: any(not policy.is_read_only for policy in items)
+            for ds_id, items in policies.items()
+        },
+        "health": services.datasource_health.snapshot(),
+    }
+
+
+@router.get("/datasources")
+async def datasource_list(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
     return _page(
         request,
         "datasources.html",
         {
             "session": session,
             "page_title": t("page.datasources"),
-            "rows": rows,
-            "policies": policies,
-            "db_summaries": summaries,
-            "db_writable": {
-                ds_id: any(not policy.is_read_only for policy in items)
-                for ds_id, items in policies.items()
-            },
-            "health": services.datasource_health.snapshot(),
+            **(await _datasource_list_context(services)),
             **message_context(request),
         },
     )
@@ -84,8 +90,8 @@ async def datasource_new_page(request: Request) -> Response:
             "session": session,
             "page_title": t("page.datasource_new"),
             "mode": "new",
-            "values": {"port": 3306, "databases": []},
-            "message_context": message_context(request),
+            "values": {"port": 3306, "databases": [], "tls_mode": "disable"},
+            **message_context(request),
         },
     )
 
@@ -111,6 +117,8 @@ async def datasource_new_submit(request: Request) -> Response:
         "username": str(form.get("username") or "").strip(),
         "default_database": str(form.get("default_database") or "").strip(),
         "remark": str(form.get("remark") or "").strip(),
+        "tls_mode": str(form.get("tls_mode") or "disable").strip(),
+        "tls_ca": str(form.get("tls_ca") or "").strip(),
     }
     database_names = _form_databases(form)
     values["databases"] = database_names or []
@@ -125,6 +133,8 @@ async def datasource_new_submit(request: Request) -> Response:
             default_database=values["default_database"],
             remark=values["remark"],
             databases=database_names,
+            tls_mode=values["tls_mode"],
+            tls_ca=values["tls_ca"],
         )
     except (ValidationError, DataSourceConnectionError) as exc:
         error = str(exc)
@@ -166,6 +176,8 @@ async def datasource_new_databases_refresh(request: Request) -> Response:
             username=username,
             password=password,
             default_database=default_database,
+            tls_mode=str(form.get("tls_mode") or "disable"),
+            tls_ca=str(form.get("tls_ca") or "") or None,
         )
     except ValidationError as exc:
         return _metadata_error("INVALID_ARGUMENT", str(exc), 400)
@@ -191,6 +203,8 @@ async def datasource_edit_page(request: Request, datasource_id: int) -> Response
         "default_database": ds.default_database,
         "remark": ds.remark or "",
         "databases": [policy.name for policy in policies],
+        "tls_mode": getattr(ds, "tls_mode", "disable") or "disable",
+        "tls_ca": getattr(ds, "tls_ca", None) or "",
     }
     return _page(
         request,
@@ -217,6 +231,8 @@ async def datasource_edit_submit(request: Request, datasource_id: int) -> Respon
         "username": str(form.get("username") or "").strip(),
         "default_database": str(form.get("default_database") or "").strip(),
         "remark": str(form.get("remark") or "").strip(),
+        "tls_mode": str(form.get("tls_mode") or "disable").strip(),
+        "tls_ca": str(form.get("tls_ca") or "").strip(),
     }
     database_names = _form_databases(form)
     try:
@@ -256,6 +272,8 @@ async def datasource_edit_submit(request: Request, datasource_id: int) -> Respon
             default_database=values["default_database"],
             remark=values["remark"],
             databases=database_names,
+            tls_mode=values["tls_mode"],
+            tls_ca=values["tls_ca"],
         )
     except NotFound as exc:
         return _not_found(request, exc)
@@ -293,7 +311,6 @@ async def datasource_test(request: Request, datasource_id: int) -> Response:
     services = _services(request)
     session = await _current(request)
     await _secured_form(request, session)
-    rows = await services.datasources.list_all()
     try:
         elapsed = await services.datasources.test_saved(datasource_id)
     except NotFound as exc:
@@ -305,12 +322,47 @@ async def datasource_test(request: Request, datasource_id: int) -> Response:
             {
                 "session": session,
                 "page_title": t("page.datasources"),
-                "rows": rows,
                 "error": str(exc),
+                **(await _datasource_list_context(services)),
                 **message_context(request),
             },
+            status_code=400,
         )
     return RedirectResponse(f"/admin/datasources?msg=connection_ok&n={elapsed}", status_code=302)
+
+
+async def _set_datasource_enabled(
+    request: Request, datasource_id: int, enabled: bool
+) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    await _secured_form(request, session)
+    try:
+        ds = await services.datasources.get(datasource_id)
+        before = bool(ds.enabled)
+        await services.datasources.set_enabled(datasource_id, enabled)
+    except NotFound as exc:
+        return _not_found(request, exc)
+    if before != enabled:
+        await services.audit.record_setting_change(
+            "datasource_enabled",
+            f"{ds.name}:{int(before)}",
+            f"{ds.name}:{int(enabled)}",
+            session.username,
+            _client_ip(request),
+        )
+    code = "datasource_enabled" if enabled else "datasource_disabled"
+    return RedirectResponse(f"/admin/datasources?msg={code}", status_code=302)
+
+
+@router.post("/datasources/{datasource_id}/enable")
+async def datasource_enable(request: Request, datasource_id: int) -> Response:
+    return await _set_datasource_enabled(request, datasource_id, True)
+
+
+@router.post("/datasources/{datasource_id}/disable")
+async def datasource_disable(request: Request, datasource_id: int) -> Response:
+    return await _set_datasource_enabled(request, datasource_id, False)
 
 
 @router.get("/datasources/{datasource_id}/databases")
@@ -354,11 +406,15 @@ async def datasource_databases_refresh(request: Request, datasource_id: int) -> 
                 port=port,
                 username=username,
                 password=str(form.get("password") or ""),
+                tls_mode=str(form.get("tls_mode") or "") or None,
+                tls_ca=str(form.get("tls_ca") or "") or None,
             )
         else:
             names = await _services(request).datasources.refresh_saved_databases(datasource_id)
     except NotFound:
         return _metadata_error("NOT_FOUND", "数据源不存在", 404)
+    except ValidationError as exc:
+        return _metadata_error("INVALID_ARGUMENT", str(exc), 400)
     except DataSourceConnectionError as exc:
         return _metadata_error("DATABASE_LIST_UNAVAILABLE", str(exc), 502)
     return JSONResponse({"databases": names})

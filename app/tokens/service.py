@@ -39,6 +39,14 @@ async def lock_token(session: AsyncSession, token_id: int) -> ApiToken | None:
     return await session.scalar(select(ApiToken).where(ApiToken.id == token_id).with_for_update())
 
 
+async def read_token_scope(session: AsyncSession, token_id: int) -> TokenScope:
+    """Read the current scope within the caller's transaction."""
+    raw = await session.scalar(
+        select(TokenScopeRow.scope_json).where(TokenScopeRow.token_id == token_id)
+    )
+    return UNRESTRICTED if raw is None else TokenScope.from_json(raw)
+
+
 class TokenService:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
@@ -186,16 +194,11 @@ class TokenService:
             )
             if row is None or (row.expires_at is not None and row.expires_at <= now):
                 return None
-            raw_scope = await session.scalar(
-                select(TokenScopeRow.scope_json).where(TokenScopeRow.token_id == row.id)
-            )
-            scope = UNRESTRICTED
-            if raw_scope is not None:
-                try:
-                    scope = TokenScope.from_json(raw_scope)
-                except (ValueError, ValidationError) as exc:
-                    logger.error("Token %s 授权范围无法解析，拒绝认证：%s", row.id, exc)
-                    return None
+            try:
+                scope = await read_token_scope(session, row.id)
+            except (ValueError, ValidationError) as exc:
+                logger.error("Token %s 授权范围无法解析，拒绝认证：%s", row.id, exc)
+                return None
             principal = Principal(
                 user_name=row.user_name,
                 token_id=row.id,
@@ -274,7 +277,7 @@ class TokenService:
 
     async def update_scope(self, token_id: int, scope: TokenScope) -> None:
         async with self._session_factory() as session:
-            row = await session.get(ApiToken, token_id)
+            row = await lock_token(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             await self._require_datasources(session, scope)
@@ -298,14 +301,9 @@ class TokenService:
             await session.commit()
 
     async def scope_for(self, token_id: int) -> TokenScope:
-        async with self._session_factory() as session:
-            raw = await session.scalar(
-                select(TokenScopeRow.scope_json).where(TokenScopeRow.token_id == token_id)
-            )
-        if raw is None:
-            return UNRESTRICTED
         try:
-            return TokenScope.from_json(raw)
+            async with self._session_factory() as session:
+                return await read_token_scope(session, token_id)
         except (ValueError, ValidationError) as exc:
             logger.error("Token %s 授权范围无法解析：%s", token_id, exc)
             return BROKEN_SCOPE
@@ -356,6 +354,30 @@ class TokenService:
                 row.enabled = 0
                 row.disabled_at = utcnow()
                 await session.commit()
+
+    async def enable(self, token_id: int) -> None:
+        async with self._session_factory() as session:
+            row = await session.get(ApiToken, token_id)
+            if row is None:
+                raise NotFound("Token 不存在")
+            if row.enabled:
+                return
+            now = utcnow()
+            if row.expires_at is not None and row.expires_at <= now:
+                raise ValidationError("Token 已过期，无法重新启用，请新建 Token")
+            existing = await session.scalar(
+                select(ApiToken.id).where(
+                    ApiToken.user_name == row.user_name,
+                    ApiToken.enabled == 1,
+                    ApiToken.id != token_id,
+                    or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > now),
+                )
+            )
+            if existing is not None:
+                raise ValidationError("该用户已有启用 Token，请先停用")
+            row.enabled = 1
+            row.disabled_at = None
+            await session.commit()
 
     async def delete(self, token_id: int) -> None:
         async with self._session_factory() as session:

@@ -60,12 +60,78 @@ jobs:
       - name: Run unit tests with coverage
         run: >-
           pytest tests/unit -q --cov=app --cov-report=term --cov-report=xml
-          --cov-fail-under=60
+          --cov-fail-under=75
       - name: Upload coverage
         uses: actions/upload-artifact@v7
         with:
           name: coverage-${{ matrix.python-version }}
           path: coverage.xml
+
+  browser-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Install Chromium and system libraries
+        run: python -m playwright install --with-deps chromium
+      - name: Run Chromium admin form tests
+        run: pytest tests/browser -q
+
+  openclaw-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: integrations/openclaw-baseward/package-lock.json
+      - name: Install bridge dependencies
+        working-directory: integrations/openclaw-baseward
+        run: npm ci
+      - name: Type-check bridge
+        working-directory: integrations/openclaw-baseward
+        run: npm run type-check
+      - name: Test bridge
+        working-directory: integrations/openclaw-baseward
+        run: npm test
+
+  pg-management-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: pg-test-123
+          POSTGRES_DB: baseward_mgmt_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d baseward_mgmt_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run PostgreSQL management-store tests
+        env:
+          TEST_PG_URL: postgresql://postgres:pg-test-123@127.0.0.1:5432/baseward_mgmt_test
+        run: pytest tests/management -q
 
   integration-tests:
     runs-on: ubuntu-latest

@@ -11,6 +11,12 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.config import Settings
+from app.datasources.tls import (
+    attach_checkout_tls_guard,
+    tls_connect_args,
+    validate_tls_settings,
+    verify_async_connection_tls,
+)
 from app.errors import DataSourceConnectionError
 from app.i18n import t
 from app.security.crypto import decrypt_secret
@@ -47,18 +53,28 @@ async def test_connection(
     username: str,
     password: str,
     database: str,
+    *,
+    tls_mode: str = "disable",
+    tls_ca: str | None = None,
 ) -> int:
     """Run SELECT 1 on a temporary connection and return elapsed milliseconds; exceptions carry no password."""
+    tls_mode, tls_ca = validate_tls_settings(tls_mode, tls_ca)
     engine = create_async_engine(
         _connection_url(host, port, username, password, database),
         pool_pre_ping=True,
-        connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+        connect_args={
+            "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+            **tls_connect_args(tls_mode, tls_ca),
+        },
     )
     started = time.perf_counter()
     try:
         async with asyncio.timeout(TEST_TIMEOUT_SECONDS):
             async with engine.connect() as conn:
+                await verify_async_connection_tls(conn, tls_mode)
                 await conn.exec_driver_sql("SELECT 1")
+    except DataSourceConnectionError:
+        raise
     except Exception as exc:  # noqa: BLE001 - normalized into a business exception
         errno = _errno_of(exc)
         detail = f"（错误码 {errno}）" if errno is not None else ""
@@ -91,7 +107,8 @@ class DataSourcePool:
     def _signature(datasource) -> str:
         raw = (
             f"{datasource.host}|{datasource.port}|{datasource.username}|"
-            f"{datasource.password_cipher}|{datasource.default_database}"
+            f"{datasource.password_cipher}|{datasource.default_database}|"
+            f"{getattr(datasource, 'tls_mode', 'disable')}|{getattr(datasource, 'tls_ca', None) or ''}"
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -104,6 +121,9 @@ class DataSourcePool:
             if cached is not None:
                 await cached[1].dispose()
             password = decrypt_secret(datasource.password_cipher, self._master_key)
+            tls_mode, tls_ca = validate_tls_settings(
+                getattr(datasource, "tls_mode", "disable"), getattr(datasource, "tls_ca", None)
+            )
             engine = create_async_engine(
                 _connection_url(
                     datasource.host,
@@ -121,8 +141,10 @@ class DataSourcePool:
                 connect_args={
                     "connect_timeout": CONNECT_TIMEOUT_SECONDS,
                     "init_command": "SET autocommit=0",
+                    **tls_connect_args(tls_mode, tls_ca),
                 },
             )
+            attach_checkout_tls_guard(engine, tls_mode)
             self._engines[datasource.id] = (signature, engine)
             return engine
 

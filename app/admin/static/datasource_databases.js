@@ -90,7 +90,7 @@
   function refresh() {
     var data = new FormData();
     data.append("_csrf", csrf);
-    var fields = ["host", "port", "username", "password"];
+    var fields = ["host", "port", "username", "password", "tls_mode", "tls_ca"];
     if (mode === "new") {
       fields.push("default_database");
     }

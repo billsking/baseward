@@ -434,6 +434,14 @@ async def test_review_derived_union_masks_second_branch(env):
     async with mcp_session(env) as session:
         failed, payload = await _exec(
             session, env,
+            "SELECT 1 AS n FROM (SELECT email FROM users LIMIT 1) d UNION ALL SELECT 2 AS n",
+        )
+        assert not failed, payload
+        assert payload["masked_columns"] == []
+        assert sorted(payload["rows"]) == [[1], [2]]
+
+        failed, payload = await _exec(
+            session, env,
             "SELECT value FROM (SELECT 'public' AS value UNION ALL SELECT phone AS p FROM users) x",
         )
         assert not failed, payload

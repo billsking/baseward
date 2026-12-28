@@ -16,6 +16,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.clock import utcnow
+from app.datasources.tls import tls_connect_args, validate_tls_settings, verify_async_connection_tls
 from app.db.models import (
     ApiToken,
     DataSource,
@@ -268,6 +269,9 @@ async def list_upstream_databases(
             raise DataSourceConnectionError("连接失败，请检查地址、账号与网络")
         password = decrypt_secret(cipher, master_key)
 
+    tls_mode, tls_ca = validate_tls_settings(
+        getattr(datasource, "tls_mode", "disable"), getattr(datasource, "tls_ca", None)
+    )
     url = URL.create(
         "mysql+aiomysql",
         username=datasource.username,
@@ -278,15 +282,24 @@ async def list_upstream_databases(
         query={"charset": "utf8mb4"},
     )
     engine = create_async_engine(
-        url, connect_args={"connect_timeout": UPSTREAM_CONNECT_TIMEOUT}
+        url,
+        connect_args={
+            "connect_timeout": UPSTREAM_CONNECT_TIMEOUT,
+            **tls_connect_args(tls_mode, tls_ca),
+        },
     )
     try:
         async with asyncio.timeout(UPSTREAM_QUERY_TIMEOUT):
             async with engine.connect() as conn:
+                await verify_async_connection_tls(conn, tls_mode)
                 result = await conn.execute(
                     text("SELECT SCHEMA_NAME FROM information_schema.schemata")
                 )
                 names = [row[0] for row in result.all()]
+    except DataSourceConnectionError:
+        raise
+    except ValidationError:
+        raise
     except Exception as exc:  # noqa: BLE001 - normalized into a business exception
         errno = _errno_of(exc)
         detail = f"（错误码 {errno}）" if errno is not None else ""

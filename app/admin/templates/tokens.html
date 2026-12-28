@@ -19,6 +19,7 @@
 </section>
 {% endif %}
 
+{% if session.role|default('super_admin') != 'auditor' %}
 <section class="card">
   <div class="card-head">
     <h2>{{ t("token.create_title") }}</h2>
@@ -49,9 +50,10 @@
         <input type="datetime-local" name="expires_at" value="{{ values.expires_at if values else '' }}">
       </label>
       <div class="form-actions align-end">
-        <button type="submit" class="btn btn-primary">{{ t("common.create") }}</button>
+        <button type="submit" class="btn btn-primary" data-scope-submit disabled>{{ t("common.create") }}</button>
       </div>
     </div>
+    {% if session.role|default('super_admin') == 'super_admin' %}
     <div class="field">
       <span>{{ t("token.unmasked_label") }}<em class="hint">{{ t("token.unmasked_hint") }}</em></span>
       <label class="check">
@@ -59,13 +61,15 @@
         {{ t("token.unmasked_confirm") }}
       </label>
     </div>
-    {% set scope_default_mode = 'specified' %}
+    {% endif %}
+    {% set scope_default_mode = scope_default_mode or 'specified' %}
     {% include "_scope_picker.html" %}
     <p class="muted">{{ t("token.one_enabled_hint") }}</p>
     <p class="muted">{{ t("token.expires_hint") }}</p>
     <p class="muted">{{ t("token.exchange_hint") }}</p>
   </form>
 </section>
+{% endif %}
 
 <section class="card">
   <div class="card-head">
@@ -124,7 +128,12 @@
             {% if row.enabled %}
             <form method="post" action="/admin/tokens/{{ row.id }}/disable" class="inline-form" data-confirm="{{ t('token.confirm_disable') }}">
               <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-              <button type="submit" class="btn btn-small btn-secondary">{{ t("common.disabled") }}</button>
+              <button type="submit" class="btn btn-small btn-secondary">{{ t("token.disable_action") }}</button>
+            </form>
+            {% elif not row.expires_at or row.expires_at > now %}
+            <form method="post" action="/admin/tokens/{{ row.id }}/enable" class="inline-form" data-confirm="{{ t('token.confirm_enable') }}">
+              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <button type="submit" class="btn btn-small btn-secondary">{{ t("token.enable_action") }}</button>
             </form>
             {% endif %}
             <form method="post" action="/admin/tokens/{{ row.id }}/delete" class="inline-form" data-confirm="{{ t('token.confirm_delete') }}">
@@ -150,5 +159,5 @@
 </section>
 {% endblock %}
 {% block scripts %}
-<script type="module" src="/admin/static/token_scope.js?v=20261228"></script>
+<script type="module" src="/admin/static/token_scope.js?v=20261228.1"></script>
 {% endblock %}

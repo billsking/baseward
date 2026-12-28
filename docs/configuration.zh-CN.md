@@ -40,7 +40,7 @@
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_HOST` | 自动签发时必填 | 空 | 客户端可达的导出地址；留空且监听为通配地址时只截断不签发（6.6） |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_PORT` | 否 | `0` | `0` = 使用 `MYSQL_EXPORT_PORT`；端口映射与监听端口不一致时（如容器 3307、宿主 13307）必须显式配置 |
 | `GATEWAY_EXPORT_BIND` | 否 | `127.0.0.1` | 仅 Compose 使用：导出端口绑定的宿主网卡 IP，必须显式填内网 IP |
-| `GATEWAY_MCP_LANGUAGE` | 否 | `zh` | MCP 指令与工具描述的语言，`zh` 或 `en`；管理端语言跟随浏览器/Cookie，不受此项影响 |
+| `GATEWAY_MCP_LANGUAGE` | 否 | `zh` | Agent 侧服务端语言（`zh` 或 `en`）：MCP 指令与工具描述、MCP 工具错误 `message`/`notice`/`hint` 文案、MySQL 导出通道（`:3307`）错误文本，以及 `/api/exchange` 未传 `?lang=`/`Accept-Language` 时的默认消息语言；管理端语言仍跟随浏览器/Cookie，不受此项影响 |
 | `GATEWAY_MCP_RESULT_MAX_ROWS` | 否 | `2000` | MCP `execute_sql` 返回给 AI 的行数软上限，`0` = 不限制（6.6） |
 | `GATEWAY_MCP_RESULT_MAX_BYTES` | 否 | `2000000` | MCP 结果的 JSON 序列化 UTF-8 字节上限，`0` = 不限制 |
 | `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` | 否 | `30` | 单条 MCP SQL 的实际执行时限（0-3600 秒，`0` = 不限制）；超时后上游语句被 KILL，连接被丢弃 |

@@ -10,8 +10,10 @@ If you are about to point the gateway at real data, read section 4 "Known limita
 
 | Version | Security updates |
 | --- | --- |
-| Latest minor release (currently `v1.8.x`) | Supported |
-| Earlier minor releases | No separate backports; upgrade |
+| Latest minor release (currently `v0.1.x`, including `0.1.0`) | Supported |
+| Earlier releases (including `0.0.1`) | No separate backports; upgrade |
+
+Before `1.0.0` the project is in early public `0.x` development: minor upgrades can carry breaking changes such as environment variable renames. Read the Upgrade notes for the target release in `CHANGELOG.md` before upgrading.
 
 The gateway is a stateful service (management database + master key). Before upgrading, read the upgrade and migration notes in the README and back up the management database.
 
@@ -61,12 +63,12 @@ The gateway is a stateful service (management database + master key). Before upg
 
 The entries below list, one by one, the capabilities the **current version genuinely does not have**, the code evidence, and workable mitigations. The basis for each judgement is the code itself, not a documentation guarantee.
 
-### L1. The gateway itself does not provide TLS
+### L1. The gateway's inbound listeners do not provide TLS
 
-- **Status**: MCP and the HTTP admin console are served by uvicorn over plaintext HTTP; the repository has no certificate or TLS listener configuration. The export channel `:3307` is likewise not configured for TLS, and the client connection example explicitly uses `ssl_disabled=True` (`app/mcp/pipeline.py:331`). Connections from the gateway to the upstream database do not enable TLS either (`app/datasources/pool.py:24` and `app/datasources/export_pool.py:121` both pass no `ssl` parameter).
-- **Impact**: Tokens, SQL, query results and admin session cookies cross the network in plaintext; anything on the same path can eavesdrop or tamper as a man in the middle.
-- **Mitigation**: Deploy only inside a controlled private network; terminate TLS in a reverse proxy in front of the gateway and set `GATEWAY_COOKIE_SECURE=true`; bind the export port to a private interface only and restrict sources.
-- **Not currently planned**: built-in TLS termination.
+- **Status**: MCP and the HTTP admin console are served by uvicorn over plaintext HTTP; there is no certificate or inbound TLS listener configuration in the repository. The export channel `:3307` likewise does not serve TLS, and client examples pass `useSSL=false` / `ssl_disabled=True`. **Upstream (gateway → business database) TLS is supported per datasource since 0.1.0**: `tls_mode` is `disable` (default), `preferred`, `require`, `verify_ca` or `verify_identity`, with optional PEM `tls_ca` (`app/datasources/tls.py`). Strict modes verify that the session actually negotiated TLS and never fall back to plaintext silently.
+- **Impact**: Inbound tokens, SQL, query results and admin session cookies still cross untrusted links in plaintext unless a proxy terminates TLS; on the upstream side, leaving the default `disable` means cross-subnet database traffic is also plaintext.
+- **Mitigation**: Terminate TLS in a reverse proxy in front of the gateway with `GATEWAY_COOKIE_SECURE=true`; bind the export port to a private interface only and restrict sources; enable `require` / `verify_ca` / `verify_identity` on datasources whose links cross untrusted network segments.
+- **Not currently planned**: built-in HTTPS termination inside the gateway process or server-side TLS on `:3307` (terminate inbound TLS at the reverse proxy and restrict export links at the network layer).
 
 ### L2. The master key cannot be rotated
 
@@ -135,16 +137,17 @@ The entries below list, one by one, the capabilities the **current version genui
 - **Impact**: A large SELECT can still make the upstream database perform substantial work before rows arrive, and write row limits are enforced only after the statement reports its affected-row count. Setting either MCP limit to `0` removes that protection.
 - **Mitigation**: Keep the MCP timeout and write cap enabled, set `max_execution_time`/`max_statement_time` on the upstream database where supported, monitor the audit fields, and retain separate export quotas.
 
-### L13. Audit records can be purged by an admin
+### L13. Audit records can be purged by a super admin
 
-- **Status**: Audit records are kept for 180 days by default and purged automatically every day; an admin can also purge them manually in the admin console.
-- **Impact**: Anyone with admin privileges can delete traces, including the records of their own actions.
-- **Mitigation**: Ship the audit store's logs to separate append-only storage; limit the number of admin accounts.
+- **Status**: Audit records are kept for 180 days by default and purged automatically every day. Since 0.1.0, manual purge and retention changes in the console are restricted to the `super_admin` role (`operator` and `auditor` are rejected by RBAC and audited as `admin_account`). Admin accounts cannot be hard-deleted from the console (disabling replaces deletion) so `admin_login_event` history is not cascade-deleted. A `super_admin` can still purge audit records from the UI or modify the management database directly.
+- **Impact**: A super administrator can still delete traces, including records of their own actions; gateway audit rows live in the management database and are not WORM storage.
+- **Mitigation**: Grant `super_admin` to very few people (use `operator` for daily operations and `auditor` for read-only review); ship audit logs to separate append-only storage and restrict direct access to the management database.
 
-### L14. No multi-factor authentication for the admin console
+### L14. MFA is optional, and unbound accounts can still sign in with password only under the default mode
 
-- **Status**: Admins log in with username + password; sessions are fixed at 8 hours, and changing the password invalidates old sessions.
-- **Mitigation**: Expose the admin console only on an internal network or behind a jump host; use a separate strong password; add a second factor through an SSO reverse proxy.
+- **Status**: Admins can bind a TOTP authenticator in Settings (QR code or manual secret) and receive 8 one-time recovery codes. Sign-ins record browser fingerprint and IP for known-device checks; `GATEWAY_ADMIN_MFA_MODE` (`off` / `change` / `always`, default `change`) controls enforcement. Under default `change`, accounts with TOTP bound must pass a second factor on unrecognized devices/IPs, but **accounts without a bound authenticator can still sign in with password alone** (with a risk note in audit); even `always` challenges only accounts that have bound TOTP. The console supports multiple admins and three RBAC roles (`super_admin` / `operator` / `auditor`). Sessions have an 8-hour absolute lifetime and 30-minute default idle timeout; password changes, role changes, disabling and password resets bump `session_version` to invalidate old sessions immediately.
+- **Impact**: If `GATEWAY_ADMIN_MFA_MODE` is left at `change` and an admin has not bound TOTP, a stolen password alone can sign in. RBAC does not protect a `super_admin` account against credential theft itself.
+- **Mitigation**: Bind TOTP for every admin in production and set `GATEWAY_ADMIN_MFA_MODE=always` as part of deployment acceptance (or enforce a second factor via an SSO reverse proxy); give each team member their own `operator` / `auditor` account rather than sharing `super_admin`.
 
 ### L15. Single process, no built-in high availability
 
@@ -154,9 +157,9 @@ The entries below list, one by one, the capabilities the **current version genui
 
 ### L16. Policy behavior across the MySQL protocol family has been measured on only some engines
 
-- **Status**: SQL parsing is pinned to the MySQL dialect (`app/policy/engine.py:134`); the system-schema exclusion list is a single lowercase set `mysql` / `information_schema` / `performance_schema` / `sys` / `metrics_schema` / `oceanbase` (`app/datasources/databases.py:34`); every information_schema read goes through `exclude_system_schemas()` for a case-insensitive comparison (`app/datasources/databases.py:51`); metadata queries depend on `information_schema` and `table_comment` / `column_comment`. Default deny is **fail-closed**: unparseable SQL (`app/policy/engine.py:135-137`) and statements that degrade into a raw command (`exp.Command` is in `_FORBIDDEN_NODES`, `app/policy/engine.py:33`) are always denied. The integration suite has passed in full on MySQL 8.0.46, MariaDB 11.8.9, TiDB v8.5.0 and OceanBase CE 4.4.2.1 (243/243 each; the per-engine environments and commands are in the verification record of [docs/compatibility.md](docs/compatibility.md)). OceanBase's two deployment prerequisites are in L17 below; MySQL 5.7 / 8.4, Percona, Aurora/RDS, PolarDB, TDSQL, GoldenDB and GaussDB(for MySQL) are still not measured.
-- **Impact**: On the engines that have been measured, the risk runs toward **narrowed functionality** (vendor-specific statements denied) and **metadata noise**, not a policy bypass. One of those deltas has been evidenced and fixed: before the fix, `list_upstream_databases()` on TiDB v8.5.0 returned uppercase `INFORMATION_SCHEMA`, `PERFORMANCE_SCHEMA` and `METRICS_SCHEMA` (the list matched case exactly at the time, so they were not filtered out), and OceanBase CE 4.4.2.1 returned `oceanbase`; those databases show up in object search, `describe_datasource` and admin console autocomplete, but token scopes still apply, so this is exposure noise rather than a privilege leak. The list now includes those two engines' own system schemas and compares case-insensitively; regression coverage is `tests/unit/test_system_schemas.py`; **the four-engine integration suite has not been re-run since that fix**, so "the noise is gone on real engines" is not yet a measured conclusion. Engine-internal schemas outside the list (such as `__recycle_bin__`) are still not excluded. The per-engine deltas on engines that have not been measured must be evidenced against the compatibility document; unverified does not mean verified.
-- **Mitigation**: Before connecting a non-reference engine, point the integration suite at the target engine and run it once (needs `CREATE/DROP DATABASE` privileges), then check every item on the checklist in [docs/compatibility.md](docs/compatibility.md); once it passes, record it in that document's status table. The system-schema noise fix has landed (case-insensitive comparison plus the engines' own system schemas, with no re-run on the engines for evidence); before connecting a new engine you should still grant least privilege according to what the datasource actually needs. Upstream accounts are still granted least privilege.
+- **Status**: SQL parsing is pinned to the MySQL dialect (`app/policy/engine.py`); the system-schema exclusion list is a single lowercase set `mysql` / `information_schema` / `performance_schema` / `sys` / `metrics_schema` / `oceanbase` (`app/datasources/databases.py`), and every information_schema read goes through `exclude_system_schemas()` for a case-insensitive comparison. Default deny is **fail-closed**: unparseable SQL and statements degrading to `exp.Command` are always denied. On current 0.1.0 code, the full integration suite passed in full on 2026-12-28 on MySQL 8.0.46, MySQL 8.4.13, MariaDB 11.8.10, TiDB v8.5.0 and OceanBase CE 4.4.2.1 (**288/288 each**; per-engine environments and commands in [docs/compatibility.md](docs/compatibility.md)). OceanBase's two deployment prerequisites are in L17 below; MySQL 5.7, Percona, Aurora/RDS, PolarDB, TDSQL, GoldenDB and GaussDB(for MySQL) are still unmeasured.
+- **Impact**: On measured engines the risk runs toward **narrowed functionality** (vendor-specific statements denied) and **metadata noise**, not policy bypass. Uppercase system schemas on TiDB (`INFORMATION_SCHEMA` etc.) and OceanBase's own schemas (`oceanbase` etc.) previously appeared in object lists as metadata noise rather than privilege leaks (token scopes still applied). The list now includes those engines' system schemas with case-insensitive comparison: direct assertions for the list and predicate live in `tests/unit/test_system_schemas.py`, and since 2026-12-28 the 288-test integration suite containing that fix has also re-run green on all five engines (assertions that `metrics_schema`/`oceanbase` names never appear remain at the unit level). Engine-internal schemas outside the list (such as `__recycle_bin__`) are still not excluded. Unmeasured engines must be checked per the compatibility document; unverified does not mean verified.
+- **Mitigation**: Before connecting a non-reference engine, point the integration suite at the target engine and run it once (needs `CREATE/DROP DATABASE` privileges; `.github/workflows/compat.yml` also provides nightly/manual runs for MariaDB, MySQL 8.4, TiDB and OceanBase), check the checklist in [docs/compatibility.md](docs/compatibility.md), and record passes in its status table. Grant upstream accounts least privilege according to what the datasource actually needs.
 
 ### L17. OceanBase ignores the autocommit-off flag in the handshake (fixed in the connection pool)
 
@@ -209,8 +212,9 @@ Breaking any of the following behaviors is treated as a security vulnerability:
 
 ## 7. Testing and scanning status
 
-- The repository currently collects 883 test cases: 625 non-integration tests (no MySQL required) and 258 integration tests (a dedicated test database required); they cover the policy engine, four-level authorization, masking, fail-closed audit, export credentials, short-credential exchange and the protocol patches.
-- CI runs `pip-audit --strict` against the runtime requirements generated from `pyproject.toml` and checks that the generated file has not drifted. There is currently **no** SAST, fuzzing or penetration test report configured; tests and dependency scanning do not amount to a completed security audit.
+- Tests are split into five parts: `tests/unit` (no external database needed, covering policy, four-level scopes, masking lineage, RBAC, schema sync and TLS settings), `tests/integration` (requires a test MySQL-family server, including MySQL management migrations and ORM column parity checks), `tests/browser` (admin form serialization and script behavior in real Chromium), `tests/management` (management-store upgrade and access tests against a disposable PostgreSQL when `TEST_PG_URL` is set), plus TypeScript type checking and `vitest` for the OpenClaw bridge plugin.
+- PR/push CI covers Ruff, `pip-audit --strict` and generated-file drift checks, Python 3.12/3.13 unit tests (75% coverage gate), Chromium browser tests, OpenClaw type-check and tests, PostgreSQL 16 management-store tests and MySQL 8.0 integration tests. `.github/workflows/compat.yml` (nightly schedule and manual dispatch) additionally runs the integration suite against MariaDB 11.8, MySQL 8.4, TiDB v8.5.0 and OceanBase CE 4.4.2.1.
+- There is currently **no** SAST, fuzzing or independent penetration test report configured; tests and dependency scanning do not amount to a completed security audit.
 - The export channel depends on `mysql-mimic==3.0.5` and carries two protocol-layer patches; the related behavior has dedicated tests (see `tests/integration/test_export_*.py`).
 
 ## 8. Disclosure policy

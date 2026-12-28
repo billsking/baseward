@@ -15,6 +15,7 @@ from sqlglot import exp
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.tokens.scope import TokenScope
+from app.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -341,18 +342,19 @@ class _Processor:
             and database not in self.exposed_databases
         ):
             if self.datasource_name:
-                message = (
-                    f"数据库 {database} 未在数据源 {self.datasource_name} "
-                    "的可访问范围内"
+                message = t(
+                    "error.scope.db_outside_datasource",
+                    database=database,
+                    datasource=self.datasource_name,
                 )
             else:
-                message = f"数据库 {database} 未在可访问范围内"
+                message = t("error.scope.db_outside_accessible", database=database)
             raise ScopeViolation(DATABASE_NOT_EXPOSED, message)
         if not self.scope.allows_database(self.datasource_id, database):
-            raise ScopeViolation(DATABASE_DENIED, f"当前 Token 无权访问库：{database}")
+            raise ScopeViolation(DATABASE_DENIED, t("error.scope.db_denied", database=database))
         if not self.scope.allows_table(self.datasource_id, database, table):
             qualified = f"{database}.{table}" if database else table
-            raise ScopeViolation(TABLE_DENIED, f"当前 Token 无权访问表：{qualified}")
+            raise ScopeViolation(TABLE_DENIED, t("error.scope.table_denied", table=qualified))
 
     # ---------- Wildcard rewriting ----------
 
@@ -389,7 +391,7 @@ class _Processor:
                 expanded.append(_qualified_star(source.key))
             else:
                 raise ScopeViolation(
-                    FIELD_SCOPE_CHECK_FAILED, "无法确定子查询的输出字段，查询已阻断"
+                    FIELD_SCOPE_CHECK_FAILED, t("error.scope.subquery_fields_unknown")
                 )
         return expanded
 
@@ -400,7 +402,7 @@ class _Processor:
         source = frame.find(qualifier) if qualifier else None
         if source is None:
             raise ScopeViolation(
-                FIELD_SCOPE_CHECK_FAILED, f"无法确定字段所属表：{column.sql(dialect='mysql')}"
+                FIELD_SCOPE_CHECK_FAILED, t("error.scope.field_owner_unknown", column=column.sql(dialect="mysql"))
             )
         if not source.physical or source.allowed is None:
             return None
@@ -463,7 +465,7 @@ class _Processor:
             return
         for column in node.find_all(exp.Column):
             if isinstance(column.this, exp.Star):
-                raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, "该语句位置禁止使用通配符")
+                raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, t("error.scope.wildcard_position"))
             if column.find_ancestor(exp.Select) is not None:
                 continue
             self._validate_column(column, frame)
@@ -477,7 +479,7 @@ class _Processor:
             source = frame.find(qualifier)
             if source is None:
                 raise ScopeViolation(
-                    FIELD_SCOPE_CHECK_FAILED, f"无法确定字段所属表：{column.sql(dialect='mysql')}"
+                    FIELD_SCOPE_CHECK_FAILED, t("error.scope.field_owner_unknown", column=column.sql(dialect="mysql"))
                 )
             self._check_source_field(source, name)
             return
@@ -502,7 +504,7 @@ class _Processor:
                 if any(source.physical and source.columns is None for source in current.sources):
                     raise ScopeViolation(
                         FIELD_SCOPE_CHECK_FAILED,
-                        f"无法读取表结构，字段 {name} 的授权无法校验",
+                        t("error.scope.field_metadata_failed", field=name),
                     )
             current = current.outer
         return None
@@ -512,7 +514,7 @@ class _Processor:
             return
         if name.lower() not in source.allowed:
             qualified = f"{source.database}.{source.table}" if source.database else source.table
-            raise ScopeViolation(FIELD_DENIED, f"当前 Token 无权访问字段：{qualified}.{name}")
+            raise ScopeViolation(FIELD_DENIED, t("error.scope.field_denied", field=f"{qualified}.{name}"))
 
     @staticmethod
     def _in_alias_context(column: exp.Column, select: exp.Select) -> bool:
@@ -531,7 +533,7 @@ class _Processor:
         schema = target if isinstance(target, exp.Schema) else None
         table = schema.this if schema is not None else target
         if not isinstance(table, exp.Table):
-            raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, "无法解析 INSERT 目标表")
+            raise ScopeViolation(FIELD_SCOPE_CHECK_FAILED, t("error.scope.insert_target_unknown"))
         self._seen_tables.add(id(table))
         database = table.db or self.default_database
         self._require_table(database, table.name)
@@ -546,14 +548,14 @@ class _Processor:
                 if actual is None or not {name.lower() for name in actual} <= set(allowed):
                     raise ScopeViolation(
                         FIELDS_REQUIRED,
-                        f"表 {table.name} 的字段授权不完整，INSERT 必须显式指定允许字段",
+                        t("error.scope.insert_fields_required", table=table.name),
                     )
             else:
                 for name in declared:
                     if name.lower() not in allowed:
                         raise ScopeViolation(
                             FIELD_DENIED,
-                            f"当前 Token 无权写入字段：{database}.{table.name}.{name}",
+                            t("error.scope.field_write_denied", field=f"{database}.{table.name}.{name}"),
                         )
 
         frame = _Frame(
@@ -596,7 +598,7 @@ class _Processor:
         actual = self.metadata.get((database.lower(), table.name.lower()))
         if actual is None or not {name.lower() for name in actual} <= set(allowed):
             raise ScopeViolation(
-                FIELDS_REQUIRED, f"DESCRIBE 需要表 {table.name} 的全部字段权限"
+                FIELDS_REQUIRED, t("error.scope.describe_fields_required", table=table.name)
             )
 
     # ---------- Subquery traversal ----------
@@ -733,7 +735,7 @@ async def enforce(
     except Exception as exc:  # noqa: BLE001 - must block when metadata is unavailable
         logger.warning("读取字段元数据失败，按字段授权阻断：%s", exc)
         raise ScopeViolation(
-            FIELD_SCOPE_CHECK_FAILED, "无法读取表结构，查询已按字段授权阻断"
+            FIELD_SCOPE_CHECK_FAILED, t("error.scope.table_metadata_failed")
         ) from exc
 
     processor = _Processor(

@@ -23,6 +23,7 @@ from app.errors import ValidationError
 from app.security.admin_auth import COOKIE_NAME, change_password, create_session, serialize_session
 from app.security.admin_mfa import (
     MFA_CODES_COOKIE,
+    MFA_SETUP_MAX_AGE,
     trusted_devices,
     confirm_binding,
     disable_mfa,
@@ -297,11 +298,13 @@ async def test_concurrent_binding_issues_one_set_of_codes(tmp_path, monkeypatch)
     async with LifespanManager(app):
         services = app.state.services
         async with services.session_factory() as db:
-            uid = await db.scalar(select(AdminUser.id))
-        secret, _ = await start_binding(services, uid)
+            admin = await db.scalar(select(AdminUser))
+        uid = admin.id
+        session = create_session(Response(), admin, services)
+        secret, _ = await start_binding(services, session, "admin-test-123")
         code = totp_at(secret)
         results = await _race_admin_updates(
-            monkeypatch, confirm_binding(services, uid, code), confirm_binding(services, uid, code)
+            monkeypatch, confirm_binding(services, session, code), confirm_binding(services, session, code)
         )
         assert sum(isinstance(result, ValidationError) for result in results) == 1
         codes, = [result for result in results if isinstance(result, list)]
@@ -366,6 +369,42 @@ async def test_unbound_account_change_is_allowed_with_audit_note(tmp_path) -> No
     ]
 
 
+async def test_pending_binding_is_private_and_expires(tmp_path, monkeypatch):
+    app = create_app(base_settings(tmp_path))
+    setup = "/admin/settings/mfa/setup"
+    confirm = "/admin/settings/mfa/confirm"
+    async with LifespanManager(app), await _client(app) as owner, await _client(app) as other:
+        async def sign_in(client):
+            await client.post("/admin/login", data={"username": "admin", "password": "admin-test-123"})
+            return CSRF_PATTERN.search((await client.get("/admin/settings")).text).group(1)
+
+        csrf = await sign_in(owner)
+        other_csrf = await sign_in(other)
+        setup_form = {"_csrf": csrf, "password": "admin-test-123"}
+        other_form = {"_csrf": other_csrf, "password": "admin-test-123"}
+        assert (await owner.post(setup, data=setup_form)).status_code == 303
+        secret = SECRET_PATTERN.search((await owner.get(setup)).text).group(1)
+        assert (await other.get(setup)).status_code == 302
+        assert (await other.post(setup, data=other_form)).status_code == 400
+        denied = await other.post(confirm, data={"_csrf": other_csrf, "code": totp_at(secret)})
+        assert denied.headers["location"].endswith("msg=mfa_setup_missing")
+        assert secret in (await owner.get(setup)).text
+
+        later = utcnow() + MFA_SETUP_MAX_AGE + timedelta(seconds=1)
+        monkeypatch.setattr("app.security.admin_mfa.utcnow", lambda: later)
+        assert (await owner.get(setup)).status_code == 302
+        expired = await owner.post(confirm, data={"_csrf": csrf, "code": totp_at(secret)})
+        assert expired.headers["location"].endswith("msg=mfa_setup_missing")
+        assert (await other.post(setup, data=other_form)).status_code == 303
+        assert SECRET_PATTERN.search((await other.get(setup)).text).group(1) != secret
+        services = app.state.services
+        await services.audit.cleanup_once(later + MFA_SETUP_MAX_AGE)
+        async with services.session_factory() as db:
+            admin = await db.scalar(select(AdminUser))
+            assert admin.totp_secret_cipher is None
+            assert admin.totp_setup_owner is None and admin.totp_setup_until is None
+
+
 async def test_binding_flow_issues_recovery_codes(tmp_path) -> None:
     app = create_app(base_settings(tmp_path))
     async with LifespanManager(app):
@@ -380,7 +419,8 @@ async def test_binding_flow_issues_recovery_codes(tmp_path) -> None:
             csrf = CSRF_PATTERN.search(settings_page.text).group(1)
 
             setup = await client.post(
-                "/admin/settings/mfa/setup", data={"_csrf": csrf}
+                "/admin/settings/mfa/setup",
+                data={"_csrf": csrf, "password": "admin-test-123"},
             )
             assert setup.status_code == 303
             assert setup.headers["location"] == "/admin/settings/mfa/setup"
@@ -434,6 +474,7 @@ async def test_binding_flow_issues_recovery_codes(tmp_path) -> None:
     async with app.state.services.session_factory() as session:
         admin = await session.scalar(select(AdminUser))
     assert admin.totp_confirmed_at is not None
+    assert admin.totp_setup_owner is None and admin.totp_setup_until is None
     assert admin.mfa_recovery_hashes
 
     assert admin.mfa_display_hash is None and admin.mfa_display_cipher is None
@@ -506,10 +547,86 @@ async def test_concurrent_recovery_rotation_and_disable_never_restore_codes(tmp_
             regenerate_recovery_codes(services, uid, password, display_key="session-handle"),
             disable_mfa(services, uid, password, totp_at(secret)),
         )
-        assert disabled is None
+        assert disabled is True
         assert isinstance(rotated, (list, ValidationError))
         async with services.session_factory() as db:
             admin = await db.get(AdminUser, uid)
             assert admin.totp_confirmed_at is None
             assert admin.mfa_recovery_hashes is None
             assert admin.mfa_display_hash is None and admin.mfa_display_cipher is None
+
+
+async def test_binding_setup_requires_current_password(tmp_path) -> None:
+    app = create_app(base_settings(tmp_path))
+    setup = "/admin/settings/mfa/setup"
+    async with LifespanManager(app), await _client(app) as client:
+        await client.post("/admin/login", data={"username": "admin", "password": "admin-test-123"})
+        page = await client.get("/admin/settings")
+        csrf = CSRF_PATTERN.search(page.text).group(1)
+        assert 'action="/admin/settings/mfa/setup"' in page.text
+        assert 'name="password"' in page.text
+
+        for data in ({"_csrf": csrf}, {"_csrf": csrf, "password": "wrong-password"}):
+            denied = await client.post(setup, data=data)
+            assert denied.status_code == 400
+            assert "当前密码不正确" in denied.text
+        async with app.state.services.session_factory() as db:
+            admin = await db.scalar(select(AdminUser))
+            assert admin.totp_secret_cipher is None
+            assert admin.totp_setup_owner is None and admin.totp_setup_until is None
+
+        allowed = await client.post(
+            setup, data={"_csrf": csrf, "password": "admin-test-123"}
+        )
+        assert allowed.status_code == 303
+        assert allowed.headers["location"] == "/admin/settings/mfa/setup"
+
+
+async def test_disable_mfa_revokes_other_sessions(tmp_path) -> None:
+    app = create_app(base_settings(tmp_path))
+    secret = generate_secret()
+    codes = generate_recovery_codes()
+    async with LifespanManager(app), await _client(app) as browser, await _client(app) as other:
+        await _bind_mfa(app, secret, recovery_codes=codes)
+        login = {"username": "admin", "password": "admin-test-123"}
+        assert (await browser.post("/admin/login", data=login)).status_code == 303
+        assert (await browser.post("/admin/login/mfa", data={"code": codes[0]})).status_code == 302
+        assert (await other.post("/admin/login", data=login)).status_code == 303
+        assert (await other.post("/admin/login/mfa", data={"code": codes[1]})).status_code == 302
+        services = app.state.services
+        page = await browser.get("/admin/settings")
+        assert page.status_code == 200
+        csrf = CSRF_PATTERN.search(page.text).group(1)
+        async with services.session_factory() as db:
+            before = await db.scalar(select(AdminUser.session_version))
+
+        disabled = await browser.post(
+            "/admin/settings/mfa/disable",
+            data={"_csrf": csrf, "password": login["password"], "code": totp_at(secret)},
+        )
+        assert disabled.status_code == 302
+        assert disabled.headers["location"].endswith("msg=mfa_disabled")
+        assert (await browser.get("/admin/settings")).status_code == 200
+        assert (await other.get("/admin/settings")).status_code == 401
+        async with services.session_factory() as db:
+            admin = await db.scalar(select(AdminUser))
+            assert admin.totp_confirmed_at is None
+            assert admin.session_version == before + 1
+
+
+async def test_cleanup_clears_legacy_pending_mfa_secret(tmp_path) -> None:
+    app = create_app(base_settings(tmp_path))
+    async with LifespanManager(app):
+        services = app.state.services
+        async with services.session_factory() as db:
+            admin = await db.scalar(select(AdminUser))
+            admin.totp_secret_cipher = encrypt_secret(generate_secret(), services.mfa_key)
+            admin.totp_confirmed_at = None
+            admin.totp_setup_owner = None
+            admin.totp_setup_until = None
+            await db.commit()
+        await services.audit.cleanup_once(utcnow())
+        async with services.session_factory() as db:
+            admin = await db.scalar(select(AdminUser))
+            assert admin.totp_secret_cipher is None
+            assert admin.totp_setup_owner is None and admin.totp_setup_until is None

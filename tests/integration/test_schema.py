@@ -79,6 +79,35 @@ async def test_ensure_schema_upgrades_v13_database(env):
     assert columns.count("credential_account") == 1
 
 
+async def test_interrupted_mfa_upgrade_resumes_without_losing_accounts(env, tmp_path, monkeypatch):
+    engine = env.services.engine
+    accounts = "SELECT id, username, password_hash, session_version FROM admin_user ORDER BY id"
+    async with engine.begin() as conn:
+        await conn.exec_driver_sql(
+            "ALTER TABLE admin_user DROP COLUMN totp_setup_owner, DROP COLUMN totp_setup_until"
+        )
+        before = (await conn.exec_driver_sql(accounts)).all()
+    # MySQL commits the first DDL even if a later statement fails.
+    (tmp_path / "017_partial.sql").write_text(
+        "ALTER TABLE admin_user ADD COLUMN totp_setup_owner VARCHAR(64) NULL;"
+        "THIS IS NOT VALID SQL", encoding="utf-8"
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr("app.db.schema.MIGRATIONS_DIR", tmp_path)
+        with pytest.raises(DBAPIError):
+            await ensure_schema(engine)
+    columns = await _column_names(env, "admin_user")
+    assert "totp_setup_owner" in columns and "totp_setup_until" not in columns
+    await ensure_schema(engine)
+    await ensure_schema(engine)
+    async with engine.connect() as conn:
+        assert before and (await conn.exec_driver_sql(accounts)).all() == before
+        assert (await conn.exec_driver_sql(
+            "SELECT totp_setup_owner, totp_setup_until FROM admin_user"
+        )).one() == (None, None)
+    assert await env.services.tokens.authenticate(env.token) is not None
+
+
 async def test_non_tolerated_schema_error_raises(env, tmp_path, monkeypatch):
     (tmp_path / "001_bad.sql").write_text("THIS IS NOT VALID SQL", encoding="utf-8")
     monkeypatch.setattr("app.db.schema.MIGRATIONS_DIR", tmp_path)
@@ -139,4 +168,32 @@ async def test_multidb_migration_backfills_and_inherits_read_only(env):
 
     columns = await _column_names(env, "audit_log")
     assert columns.count("database_name") == 1
+
+
+async def test_orm_columns_exist_in_live_engine_schema(env):
+    """Every ORM column must exist in the live schema produced by migrations/*.sql (MySQL-family replay path)."""
+    from app.db.models import Base
+
+    async with env.services.engine.connect() as conn:
+        for table in Base.metadata.sorted_tables:
+            result = await conn.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = DATABASE() AND table_name = :t"
+                ),
+                {"t": table.name},
+            )
+            live = {row[0].lower() for row in result.fetchall()}
+            assert live, f"table {table.name} missing from migrated schema"
+            expected = {col.name.lower() for col in table.columns}
+            missing = expected - live
+            assert not missing, f"{table.name} missing columns after migrations: {sorted(missing)}"
+
+        rbac_cols = await conn.execute(
+            text(
+                "SELECT role, enabled FROM admin_user LIMIT 1"
+            )
+        )
+        role, enabled = rbac_cols.one()
+        assert role == "super_admin" and int(enabled) == 1
 

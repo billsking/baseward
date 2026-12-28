@@ -6,6 +6,7 @@ import asyncio
 import gc
 import logging
 from contextlib import asynccontextmanager, suppress
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.admin.common import safe_next_path
 from app.admin.rendering import BASE_DIR, render_error, render_login
 from app.admin.routes import router as admin_router
 from app.aireport.scheduler import report_loop
@@ -21,7 +23,7 @@ from app.audit.cleanup import cleanup_loop
 from app.config import Settings, load_settings
 from app.datasources.health import health_loop
 from app.db.schema import ensure_schema, seed_admin, wait_for_db
-from app.errors import AdminUnauthorized, CSRFError, ConfigError
+from app.errors import AdminForbidden, AdminUnauthorized, CSRFError, ConfigError
 from app.exchange.routes import router as exchange_router
 from app.i18n import t, translate_error
 from app.i18n.middleware import LocaleMiddleware
@@ -29,12 +31,28 @@ from app.logging_setup import configure_logging
 from app.mcp.server import build_mcp
 from app.metrics import Metrics, MetricsMiddleware
 from app.observability import RequestContextMiddleware
+from app.security.admin_auth import read_session
+from app.security.admin_rbac import is_json_admin_path
 from app.security.admin_session import AdminSessionRefreshMiddleware
 from app.security.headers import SecurityHeadersMiddleware
 from app.security.mcp_auth import BearerAuthMiddleware
 from app.services import Services
 
 logger = logging.getLogger(__name__)
+
+
+def _admin_login_next(request: Request) -> str:
+    """Where to send the admin after signing back in: the page they were on, or the form's source page."""
+    if request.method == "GET":
+        query = request.url.query
+        return safe_next_path(request.url.path + (f"?{query}" if query else ""))
+    referer = request.headers.get("referer")
+    if referer:
+        parts = urlsplit(referer)
+        if parts.netloc == request.url.netloc:
+            path = parts.path + (f"?{parts.query}" if parts.query else "")
+            return safe_next_path(path)
+    return "/admin"
 
 
 class _McpPathNormalizer:
@@ -209,7 +227,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(AdminUnauthorized)
     async def admin_unauthorized(request: Request, exc: AdminUnauthorized):
-        return render_login(request, str(exc), status_code=401)
+        if is_json_admin_path(request.method, request.url.path):
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "UNAUTHORIZED",
+                        "message": translate_error(str(exc)),
+                    }
+                },
+                status_code=401,
+            )
+        return render_login(
+            request,
+            str(exc),
+            status_code=401,
+            next_url=_admin_login_next(request),
+        )
+
+    @app.exception_handler(AdminForbidden)
+    async def admin_forbidden(request: Request, exc: AdminForbidden):
+        if is_json_admin_path(request.method, request.url.path):
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "FORBIDDEN",
+                        "message": translate_error(str(exc)),
+                    }
+                },
+                status_code=403,
+            )
+        return render_error(
+            request,
+            403,
+            t("error.forbidden_title"),
+            str(exc),
+            session=read_session(request, request.app.state.services),
+        )
 
     @app.exception_handler(CSRFError)
     async def csrf_failed(request: Request, exc: CSRFError):

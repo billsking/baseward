@@ -1,0 +1,290 @@
+#!/usr/bin/env python
+"""Zero-config demo bootstrap for docker-compose.demo.yml.
+
+Runs inside the gateway container before uvicorn:
+1. Generates GATEWAY_MASTER_KEY and a strong admin password on first run and persists them
+   in /data/demo-secrets.env on the writable data volume (restarts reuse the same key).
+2. Waits for the management MySQL, runs migrations, and seeds the initial super admin.
+3. Waits for the demo business database (demo_shop), registers a read-only datasource and
+   a least-privilege demo Token restricted to demo_shop.
+4. Prints a banner with the admin URL, password, MCP URL and demo Token, then execs uvicorn.
+
+Never use this script in production: it prints credentials to container logs for local demo convenience.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import secrets
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import aiomysql  # noqa: E402
+from sqlalchemy import or_, select  # noqa: E402
+
+from app.clock import utcnow  # noqa: E402
+from app.config import Settings  # noqa: E402
+from app.datasources import databases as databases_module  # noqa: E402
+from app.db.models import ApiToken, DataSource, DataSourceDatabase  # noqa: E402
+from app.db.schema import (  # noqa: E402
+    create_management_engine,
+    create_session_factory,
+    ensure_schema,
+    seed_admin,
+    wait_for_db,
+)
+from app.security.crypto import encrypt_secret  # noqa: E402
+from app.tokens.scope import TokenScope  # noqa: E402
+from app.tokens.service import TokenService  # noqa: E402
+
+DEMO_DS_NAME = "demo-shop"
+DEMO_DS_REMARK = "内置演示库（客户与订单，姓名/手机号/身份证/邮箱自动脱敏）"
+DEMO_DB_NAME = "demo_shop"
+DEMO_BIZ_USER = "demo_reader"
+DEMO_BIZ_PASSWORD = "demo-reader-local-pw"
+DEMO_TOKEN_USER = "demo-agent"
+SECRETS_FILE_NAME = "demo-secrets.env"
+
+
+def generate_demo_secrets() -> dict[str, str]:
+    return {
+        "GATEWAY_MASTER_KEY": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        "GATEWAY_ADMIN_PASSWORD": secrets.token_urlsafe(18),
+    }
+
+
+def _read_kv(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if path.exists():
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                if value:
+                    values[key.strip()] = value
+    return values
+
+
+def _write_kv_atomic(path: Path, values: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(
+        "".join(f"{key}={value}\n" for key, value in sorted(values.items())),
+        encoding="utf-8",
+    )
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def load_or_create_secrets(path: Path) -> dict[str, str]:
+    """Load persisted secrets, generating and atomically saving only the missing ones."""
+    values = _read_kv(path)
+    changed = False
+    generated: dict[str, str] | None = None
+    for key in ("GATEWAY_MASTER_KEY", "GATEWAY_ADMIN_PASSWORD"):
+        if key not in values:
+            if generated is None:
+                generated = generate_demo_secrets()
+            values[key] = generated[key]
+            changed = True
+    if changed or not path.exists():
+        _write_kv_atomic(path, values)
+    return values
+
+
+def save_demo_token(path: Path, token: str) -> None:
+    values = _read_kv(path)
+    values["GATEWAY_DEMO_TOKEN"] = token
+    _write_kv_atomic(path, values)
+
+
+def build_banner(
+    *,
+    public_url: str,
+    admin_user: str,
+    password: str,
+    token: str | None,
+) -> str:
+    base = public_url.rstrip("/")
+    lines = [
+        "=" * 64,
+        "BaseWard 一键演示已就绪 / BaseWard demo is ready",
+        f"管理后台 Admin UI : {base}/admin",
+        f"管理员 Username   : {admin_user}",
+        f"密码 Password     : {password}",
+        f"MCP 地址 MCP URL  : {base}/mcp",
+    ]
+    if token:
+        lines.append(f"演示 Token        : {token}")
+    lines.extend(
+        [
+            f"示例 SQL          : SELECT * FROM {DEMO_DB_NAME}.customers LIMIT 5",
+            "查看凭证命令      : docker compose -f docker-compose.demo.yml exec gateway cat /data/demo-secrets.env",
+            "=" * 64,
+        ]
+    )
+    return "\n".join(lines)
+
+
+async def _wait_for_business_db(host: str, port: int, timeout_seconds: int = 120) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    attempt = 0
+    while True:
+        attempt += 1
+        conn = None
+        try:
+            conn = await aiomysql.connect(
+                host=host,
+                port=port,
+                user=DEMO_BIZ_USER,
+                password=DEMO_BIZ_PASSWORD,
+                db=DEMO_DB_NAME,
+                connect_timeout=5,
+            )
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT COUNT(*) FROM customers")
+                await cur.fetchone()
+            conn.close()
+            conn = None
+            return
+        except Exception as exc:  # noqa: BLE001 - MySQL initdb scripts may still be running
+            if conn is not None:
+                conn.close()
+            if asyncio.get_running_loop().time() >= deadline:
+                raise RuntimeError("演示业务库等待超时，请查看 demo-db 容器日志") from exc
+            print(f"[demo] 等待演示业务库就绪（第 {attempt} 次）：{exc}", flush=True)
+            await asyncio.sleep(2)
+
+
+async def prepare_demo_data(
+    settings: Settings,
+    mgmt_engine,
+    secrets_path: Path,
+    persisted: dict[str, str],
+) -> str | None:
+    factory = create_session_factory(mgmt_engine)
+    await ensure_schema(mgmt_engine)
+    async with factory() as session:
+        await seed_admin(session, settings)
+
+    biz_host = os.environ.get("DEMO_BUSINESS_HOST", "demo-db")
+    biz_port = int(os.environ.get("DEMO_BUSINESS_PORT", "3306"))
+    await _wait_for_business_db(biz_host, biz_port)
+
+    async with factory() as session:
+        ds_id = await session.scalar(
+            select(DataSource.id).where(DataSource.name == DEMO_DS_NAME)
+        )
+
+    if ds_id is None:
+        now = utcnow()
+        async with factory() as session:
+            row = DataSource(
+                name=DEMO_DS_NAME,
+                host=biz_host,
+                port=biz_port,
+                username=DEMO_BIZ_USER,
+                password_cipher=encrypt_secret(
+                    DEMO_BIZ_PASSWORD, settings.master_key_bytes
+                ),
+                default_database=DEMO_DB_NAME,
+                is_read_only=1,
+                enabled=1,
+                tls_mode="disable",
+                remark=DEMO_DS_REMARK,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+            await session.flush()
+            session.add(
+                DataSourceDatabase(
+                    datasource_id=row.id,
+                    name=DEMO_DB_NAME,
+                    is_read_only=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await session.commit()
+            ds_id = row.id
+        await databases_module.sync_on_save(factory, ds_id, [DEMO_DB_NAME], DEMO_DB_NAME)
+
+    token_service = TokenService(factory)
+    token_plain = persisted.get("GATEWAY_DEMO_TOKEN")
+    if token_plain and await token_service.authenticate(token_plain) is not None:
+        return token_plain
+
+    scope = TokenScope(
+        datasources=frozenset({ds_id}),
+        unrestricted_tables=frozenset(),
+        unrestricted_databases=frozenset({(ds_id, DEMO_DB_NAME)}),
+    )
+    now = utcnow()
+    async with factory() as session:
+        clash = await session.scalar(
+            select(ApiToken.id).where(
+                ApiToken.user_name == DEMO_TOKEN_USER,
+                ApiToken.enabled == 1,
+                or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > now),
+            )
+        )
+    label = DEMO_TOKEN_USER if clash is None else f"{DEMO_TOKEN_USER}-{secrets.token_hex(3)}"
+    token_plain, _ = await token_service.create(label, scope)
+    save_demo_token(secrets_path, token_plain)
+    return token_plain
+
+
+async def amain() -> None:
+    data_dir = Path(os.environ.get("GATEWAY_DATA_DIR", "/data"))
+    secrets_path = data_dir / SECRETS_FILE_NAME
+
+    os.environ.setdefault("GATEWAY_DB_HOST", "demo-db")
+    os.environ.setdefault("GATEWAY_DB_PORT", "3306")
+    os.environ.setdefault("GATEWAY_DB_NAME", "db_gateway")
+    os.environ.setdefault("GATEWAY_DB_USER", "dbgw")
+    os.environ.setdefault("GATEWAY_DB_PASSWORD", "dbgw-demo-local-pw")
+    os.environ.setdefault("GATEWAY_ADMIN_USER", "admin")
+
+    persisted = load_or_create_secrets(secrets_path)
+    os.environ["GATEWAY_MASTER_KEY"] = persisted["GATEWAY_MASTER_KEY"]
+    os.environ["GATEWAY_ADMIN_PASSWORD"] = persisted["GATEWAY_ADMIN_PASSWORD"]
+
+    settings = Settings()
+    mgmt_engine = create_management_engine(settings)
+    try:
+        await wait_for_db(mgmt_engine, attempts=60, interval=2)
+        token_plain = await prepare_demo_data(
+            settings, mgmt_engine, secrets_path, persisted
+        )
+    finally:
+        await mgmt_engine.dispose()
+
+    admin_user = os.environ.get("GATEWAY_ADMIN_USER", "admin")
+    public_url = os.environ.get(
+        "DEMO_PUBLIC_URL",
+        f"http://{os.environ.get('DEMO_BIND', '127.0.0.1')}:{os.environ.get('DEMO_HTTP_PORT', '8080')}",
+    )
+    print(
+        build_banner(
+            public_url=public_url,
+            admin_user=admin_user,
+            password=persisted["GATEWAY_ADMIN_PASSWORD"],
+            token=token_plain,
+        ),
+        flush=True,
+    )
+
+    port = os.environ.get("GATEWAY_PORT", "8080")
+    os.execvp("uvicorn", ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", port])
+
+
+if __name__ == "__main__":
+    asyncio.run(amain())

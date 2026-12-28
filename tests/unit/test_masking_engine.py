@@ -2,9 +2,10 @@
 
 from datetime import date
 
+import pytest
 from sqlglot import parse_one
 
-from app.masking.engine import apply, build_plan
+from app.masking.engine import MaskingPlanUnresolved, apply, build_plan
 from app.masking.rules import ManualRule
 from app.security.crypto import mask_hmac
 
@@ -150,6 +151,33 @@ def test_values_of_other_types_do_not_break_rows() -> None:
     assert masked == ["phone"]
 
 
+def test_union_ignores_unprojected_nested_columns() -> None:
+    plan = plan_for("SELECT 1 AS n FROM (SELECT email FROM customers) d UNION ALL SELECT 2 AS n")
+    assert apply(plan, ["n"], [(1,), (2,)], KEY) == ([[1], [2]], [])
+
+
+def test_union_tracks_nested_output_by_position_through_cte_and_parentheses() -> None:
+    plan = plan_for(
+        "WITH c AS (SELECT email AS contact FROM customers) "
+        "SELECT 1 AS n, 'x' AS value UNION ALL "
+        "(SELECT 2, contact AS n FROM c UNION ALL SELECT 3, phone FROM users)",
+        [rule("customers", "email", "null")],
+    )
+    rows, masked = apply(plan, ["n", "value"], [(2, "alice@example.com")], KEY)
+    assert rows == [[2, None]]
+    assert masked == ["value"]
+
+
+def test_union_scalar_subquery_uses_cte_lineage_at_output_position() -> None:
+    plan = plan_for(
+        "WITH c AS (SELECT phone AS contact FROM users) "
+        "SELECT 1 AS n, (SELECT contact FROM c LIMIT 1) AS value UNION ALL SELECT 2, NULL"
+    )
+    rows, masked = apply(plan, ["n", "value"], [(1, "13812341234")], KEY)
+    assert rows == [[1, "138****1234"]]
+    assert masked == ["value"]
+
+
 def test_union_is_conservatively_masked() -> None:
     plan = plan_for("SELECT phone FROM users UNION SELECT email FROM admins")
     rows, masked = apply(plan, ["phone"], [("13812341234",)], KEY)
@@ -225,3 +253,75 @@ def test_union_derived_uses_strictest_branch() -> None:
     rows, masked = apply(plan, ["p"], [("13812341234",)], KEY)
     assert rows == [[None]]
     assert masked == ["p"]
+
+
+def test_cte_physical_star_preserves_manual_rule_for_aliased_column() -> None:
+    plan = plan_for(
+        "WITH a AS (SELECT * FROM users) SELECT a.secret_token AS safe_name FROM a",
+        [rule("users", "secret_token", "null")],
+    )
+    assert apply(plan, ["safe_name"], [("tok_live_secret",)], KEY) == ([[None]], ["safe_name"])
+
+
+def test_cte_physical_star_union_branches_masked_by_position() -> None:
+    plan = plan_for(
+        "WITH a AS (SELECT * FROM users) "
+        "SELECT a.secret_token AS safe_name FROM a UNION ALL SELECT a.secret_token AS safe_name FROM a",
+        [rule("users", "secret_token", "null")],
+    )
+    assert apply(plan, ["safe_name"], [("tok_live_secret",)], KEY) == ([[None]], ["safe_name"])
+
+
+def test_derived_and_chained_cte_physical_star_lineage() -> None:
+    rules = [rule("users", "secret_token", "null")]
+    derived = plan_for(
+        "SELECT a.secret_token AS safe_name FROM (SELECT u.* FROM users u) a",
+        rules,
+    )
+    assert apply(derived, ["safe_name"], [("tok_live_secret",)], KEY) == ([[None]], ["safe_name"])
+
+    chained = plan_for(
+        "WITH a AS (SELECT * FROM users), b AS (SELECT * FROM a) "
+        "SELECT b.secret_token AS safe_name FROM b",
+        rules,
+    )
+    assert apply(chained, ["safe_name"], [("tok_live_secret",)], KEY) == ([[None]], ["safe_name"])
+
+
+def test_cte_physical_star_manual_null_not_downgraded_to_auto_mask() -> None:
+    plan = plan_for(
+        "WITH a AS (SELECT * FROM users) SELECT a.phone AS safe_name FROM a",
+        [rule("users", "phone", "null")],
+    )
+    assert apply(plan, ["safe_name"], [("13812341234",)], KEY) == ([[None]], ["safe_name"])
+
+
+def test_cte_physical_star_keeps_unrelated_columns_unmasked_and_outer_star_works() -> None:
+    rules = [rule("users", "secret_token", "null")]
+    explicit = plan_for(
+        "WITH a AS (SELECT 1 AS id, * FROM users) SELECT a.secret_token AS s, a.id AS uid FROM a",
+        rules,
+    )
+    assert apply(explicit, ["s", "uid"], [("tok_live_secret", 7)], KEY) == ([[None, 7]], ["s"])
+
+    outer_star = plan_for("WITH a AS (SELECT * FROM users) SELECT * FROM a", rules)
+    assert apply(
+        outer_star,
+        ["secret_token", "city_name"],
+        [("tok_live_secret", "Hangzhou")],
+        KEY,
+    ) == ([[None, "Hangzhou"]], ["secret_token"])
+
+
+def test_cte_physical_star_cross_database_and_scalar_subquery() -> None:
+    plan = plan_for(
+        "WITH a AS (SELECT * FROM otherdb.users) "
+        "SELECT (SELECT a.secret_token FROM a LIMIT 1) AS safe_name UNION ALL SELECT 'plain'",
+        [rule("users", "secret_token", "null", database="otherdb")],
+    )
+    assert apply(plan, ["safe_name"], [("tok_live_secret",)], KEY) == ([[None]], ["safe_name"])
+
+
+def test_declared_alias_over_physical_star_still_fails_closed() -> None:
+    with pytest.raises(MaskingPlanUnresolved):
+        plan_for("SELECT x FROM (SELECT * FROM users) a(x, y)")

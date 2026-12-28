@@ -12,6 +12,7 @@ from typing import Callable
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
+from app.i18n import t
 
 # Error codes (matching spec 6.3)
 EMPTY_SQL = "EMPTY_SQL"
@@ -31,13 +32,13 @@ PARSE_MESSAGE_LIMIT = 200
 _EXECUTABLE_COMMENT = re.compile(r"/\*(?:!|[MmTt]!)")
 
 _FORBIDDEN_NODES: tuple[tuple[type[exp.Expression], str, str], ...] = (
-    (exp.Create, DDL_BLOCKED, "禁止执行 DDL 语句（CREATE/ALTER/DROP/TRUNCATE/RENAME）"),
-    (exp.Alter, DDL_BLOCKED, "禁止执行 DDL 语句（CREATE/ALTER/DROP/TRUNCATE/RENAME）"),
-    (exp.Drop, DDL_BLOCKED, "禁止执行 DDL 语句（CREATE/ALTER/DROP/TRUNCATE/RENAME）"),
-    (exp.TruncateTable, DDL_BLOCKED, "禁止执行 DDL 语句（CREATE/ALTER/DROP/TRUNCATE/RENAME）"),
-    (exp.Command, UNSUPPORTED_STATEMENT, "不支持的 SQL 语句类型"),
-    (exp.Into, INTO_OUTFILE, "禁止 SELECT ... INTO OUTFILE/DUMPFILE"),
-    (exp.Lock, LOCKING_READ, "禁止锁定读（FOR UPDATE / LOCK IN SHARE MODE）"),
+    (exp.Create, DDL_BLOCKED, "error.policy.ddl_blocked"),
+    (exp.Alter, DDL_BLOCKED, "error.policy.ddl_blocked"),
+    (exp.Drop, DDL_BLOCKED, "error.policy.ddl_blocked"),
+    (exp.TruncateTable, DDL_BLOCKED, "error.policy.ddl_blocked"),
+    (exp.Command, UNSUPPORTED_STATEMENT, "error.policy.unsupported_statement"),
+    (exp.Into, INTO_OUTFILE, "error.policy.into_outfile"),
+    (exp.Lock, LOCKING_READ, "error.policy.locking_read"),
 )
 
 
@@ -74,16 +75,16 @@ def _reparse_replace(stmt: exp.Expression) -> tuple[exp.Expression | None, str |
     """
     expression = stmt.args.get("expression")
     if not isinstance(expression, exp.Literal) or not isinstance(expression.this, str):
-        return None, "REPLACE 语句无法安全重解析"
+        return None, t("error.policy.replace_reparse_failed")
     tail = expression.this.strip()
     if not tail or ";" in tail:
-        return None, "REPLACE 语句包含无法校验的分号"
+        return None, t("error.policy.replace_semicolon")
     try:
         reparsed = sqlglot.parse_one("INSERT " + tail, read="mysql")
     except ParseError:
-        return None, "REPLACE 语句无法安全重解析"
+        return None, t("error.policy.replace_reparse_failed")
     if not isinstance(reparsed, exp.Insert):
-        return None, "REPLACE 语句无法安全重解析"
+        return None, t("error.policy.replace_reparse_failed")
     return reparsed, None
 
 
@@ -151,19 +152,19 @@ def evaluate(
 ) -> PolicyDecision:
     """Decide whether a SQL statement may run; write permission is decided per write-target database."""
     if not sql or not sql.strip():
-        return _deny(EMPTY_SQL, "SQL 不能为空")
+        return _deny(EMPTY_SQL, t("error.policy.empty_sql"))
 
     if _EXECUTABLE_COMMENT.search(sql):
-        return _deny(UNSUPPORTED_STATEMENT, "禁止使用可执行注释（/*! ... */）")
+        return _deny(UNSUPPORTED_STATEMENT, t("error.policy.executable_comment"))
 
     try:
         statements = [stmt for stmt in sqlglot.parse(sql, read="mysql") if stmt is not None]
     except ParseError as exc:
         message = str(exc)[:PARSE_MESSAGE_LIMIT]
-        return _deny(SQL_PARSE_ERROR, f"SQL 解析失败：{message}")
+        return _deny(SQL_PARSE_ERROR, t("error.policy.sql_parse_failed", detail=message))
 
     if len(statements) != 1:
-        return _deny(MULTI_STATEMENT, "仅允许单条 SQL 语句")
+        return _deny(MULTI_STATEMENT, t("error.policy.multi_statement"))
 
     stmt = statements[0]
     statement_type = type(stmt).__name__
@@ -171,27 +172,27 @@ def evaluate(
     if isinstance(stmt, exp.Command) and str(stmt.args.get("this", "")).upper() == "REPLACE":
         reparsed, failure = _reparse_replace(stmt)
         if failure or reparsed is None:
-            return _deny(UNSUPPORTED_STATEMENT, failure or "REPLACE 语句无法安全重解析", "REPLACE")
+            return _deny(UNSUPPORTED_STATEMENT, failure or t("error.policy.replace_reparse_failed"), "REPLACE")
         stmt = reparsed
         statement_type = "REPLACE"
 
     for node in stmt.walk():
-        for node_type, code, message in _FORBIDDEN_NODES:
+        for node_type, code, message_key in _FORBIDDEN_NODES:
             if isinstance(node, node_type):
-                return _deny(code, message, statement_type)
+                return _deny(code, t(message_key), statement_type)
 
     is_read = isinstance(stmt, (exp.Select, exp.Union))
     is_describe_table = isinstance(stmt, exp.Describe) and isinstance(stmt.args.get("this"), exp.Table)
     is_write = isinstance(stmt, (exp.Insert, exp.Update, exp.Delete))
 
     if not (is_read or is_describe_table or is_write):
-        return _deny(UNSUPPORTED_STATEMENT, "不支持的 SQL 语句类型", statement_type)
+        return _deny(UNSUPPORTED_STATEMENT, t("error.policy.unsupported_statement"), statement_type)
 
     if is_read:
         if stmt.args.get("locks"):
-            return _deny(LOCKING_READ, "禁止锁定读（FOR UPDATE / LOCK IN SHARE MODE）", statement_type)
+            return _deny(LOCKING_READ, t("error.policy.locking_read"), statement_type)
         if stmt.args.get("into"):
-            return _deny(INTO_OUTFILE, "禁止 SELECT ... INTO OUTFILE/DUMPFILE", statement_type)
+            return _deny(INTO_OUTFILE, t("error.policy.into_outfile"), statement_type)
         return PolicyDecision(
             allowed=True,
             code="",
@@ -219,19 +220,19 @@ def evaluate(
         if read_only_for(database):
             return _deny(
                 WRITE_ON_READONLY,
-                f"库 {database} 为只读，禁止写操作；跨库写语句的任一目标库只读即拒绝",
+                t("error.policy.write_on_readonly_db", database=database),
                 statement_type,
                 database,
             )
     if isinstance(stmt, (exp.Update, exp.Delete)):
         where = stmt.args.get("where")
         if where is None:
-            return _deny(NO_WHERE, "禁止执行无 WHERE 条件的 UPDATE/DELETE", statement_type)
+            return _deny(NO_WHERE, t("error.policy.no_where"), statement_type)
         if not where.find(exp.Column):
             # WHERE 1=1 / WHERE TRUE and similar constant predicates cannot limit the write.
             return _deny(
                 NO_WHERE,
-                "禁止执行条件恒真的 UPDATE/DELETE：WHERE 必须引用至少一个列",
+                t("error.policy.no_where_const"),
                 statement_type,
             )
     return PolicyDecision(

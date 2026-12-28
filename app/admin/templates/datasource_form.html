@@ -45,8 +45,21 @@
       <label class="field">
         <span>{{ t("field.password") }}{% if mode == 'edit' %}<em class="hint">{{ t("datasource.password_keep_hint") }}</em>{% endif %}</span>
         <input type="password" name="password" autocomplete="new-password" {% if mode == 'new' %}required{% endif %}>
+        {% if error and mode == 'edit' %}<em class="hint">{{ t("datasource.password_reenter_hint") }}</em>{% endif %}
+      </label>
+      <label class="field">
+        <span>{{ t("datasource.tls_mode") }}<em class="hint">{{ t("datasource.tls_mode_hint") }}</em></span>
+        <select name="tls_mode">
+          {% for mode_option in ['disable', 'preferred', 'require', 'verify_ca', 'verify_identity'] %}
+          <option value="{{ mode_option }}" {% if (values.tls_mode or 'disable') == mode_option %}selected{% endif %}>{{ t('datasource.tls_mode.' ~ mode_option) }}</option>
+          {% endfor %}
+        </select>
       </label>
     </div>
+    <label class="field">
+      <span>{{ t("datasource.tls_ca") }}<em class="hint">{{ t("datasource.tls_ca_hint") }}</em></span>
+      <textarea name="tls_ca" rows="4" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----">{{ values.tls_ca or '' }}</textarea>
+    </label>
 
     <section class="db-picker"
              data-db-picker
@@ -59,7 +72,7 @@
       </div>
       <div class="db-tools">
         <button type="button" class="btn btn-small btn-secondary" data-db-refresh>{{ t("datasource.read_databases") }}</button>
-        <input type="search" class="db-filter" data-db-filter placeholder="{{ t('datasource.filter_databases') }}" autocomplete="off">
+        <input type="search" class="db-filter" data-db-filter placeholder="{{ t('datasource.filter_databases') }}" aria-label="{{ t('datasource.filter_databases') }}" autocomplete="off">
         <button type="button" class="btn btn-small btn-secondary" data-db-all>{{ t("common.select_all") }}</button>
         <button type="button" class="btn btn-small btn-secondary" data-db-clear>{{ t("common.clear") }}</button>
         <span class="db-status muted" data-db-status></span>

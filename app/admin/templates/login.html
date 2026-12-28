@@ -1,15 +1,23 @@
 {% extends "base.html" %}
+{% block alerts %}{% endblock %}
 {% block content %}
 <div class="auth-wrap">
   <div class="card auth-card">
     <h1 class="auth-title">
       <img class="auth-logo" src="/admin/static/baseward-logo.png" alt="{{ t('app.title') }}" width="1316" height="414">
     </h1>
+    {% if msg %}
+    <div class="alert alert-success" role="status">{{ msg }}{% if msg_extra %}{{ t("common.parenthesized", text=msg_extra) }}{% endif %}</div>
+    {% endif %}
+    {% if error %}
+    <div class="alert alert-error" role="alert">{{ error }}</div>
+    {% endif %}
     <p class="muted">{{ t("login.hint") }}</p>
     <form method="post" action="/admin/login" class="stack">
+      <input type="hidden" name="next" value="{{ next_url or '' }}">
       <label class="field">
         <span>{{ t("login.username") }}</span>
-        <input type="text" name="username" autocomplete="username" maxlength="64" required autofocus>
+        <input type="text" name="username" value="{{ username or '' }}" autocomplete="username" maxlength="64" required autofocus>
       </label>
       <label class="field">
         <span>{{ t("login.password") }}</span>
@@ -18,8 +26,8 @@
       <button type="submit" class="btn btn-primary btn-block">{{ t("login.submit") }}</button>
     </form>
     <div class="lang-switch auth-lang-switch" aria-label="{{ t('nav.language') }}">
-      <a href="{{ language_url(request, 'zh-CN') }}" class="{% if locale == 'zh-CN' %}active{% endif %}" hreflang="zh-CN">中文</a>
-      <a href="{{ language_url(request, 'en') }}" class="{% if locale == 'en' %}active{% endif %}" hreflang="en">EN</a>
+      <a href="{{ language_url(request, 'zh-CN') }}" class="{% if locale == 'zh-CN' %}active{% endif %}" hreflang="zh-CN" lang="zh-CN">中文</a>
+      <a href="{{ language_url(request, 'en') }}" class="{% if locale == 'en' %}active{% endif %}" hreflang="en" lang="en">EN</a>
     </div>
   </div>
 </div>

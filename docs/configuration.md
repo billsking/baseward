@@ -40,7 +40,7 @@
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_HOST` | Required for auto-issue | empty | Export address reachable by the client; if left empty while the listener is on a wildcard address, results are only truncated and no credential is issued (6.6) |
 | `GATEWAY_MYSQL_EXPORT_ADVERTISE_PORT` | No | `0` | `0` = use `MYSQL_EXPORT_PORT`; must be set explicitly when the port mapping differs from the listen port (such as container 3307, host 13307) |
 | `GATEWAY_EXPORT_BIND` | No | `127.0.0.1` | Compose only: the host NIC IP that the export port binds to; must be filled in explicitly with an internal IP |
-| `GATEWAY_MCP_LANGUAGE` | No | `zh` | Language of the MCP instructions and tool descriptions, `zh` or `en`; the admin console language follows the browser/cookie and is not affected by this setting |
+| `GATEWAY_MCP_LANGUAGE` | No | `zh` | Server-side agent channel language (`zh` or `en`): MCP instructions and tool descriptions, MCP tool error `message` / `notice` / `hint` text, MySQL export (`:3307`) error text, and the default `/api/exchange` message language (explicit `?lang=` or `Accept-Language` overrides it). The admin console language follows the browser/cookie and is not affected |
 | `GATEWAY_MCP_RESULT_MAX_ROWS` | No | `2000` | Soft cap on the rows MCP `execute_sql` returns to the AI, `0` = unlimited (6.6) |
 | `GATEWAY_MCP_RESULT_MAX_BYTES` | No | `2000000` | Cap on the JSON-serialized UTF-8 bytes of an MCP result, `0` = unlimited |
 | `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` | No | `30` | Wall-clock limit for one MCP SQL statement (0-3600, `0` = no timeout); on expiry the statement is killed upstream and the connection is discarded |

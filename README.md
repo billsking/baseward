@@ -60,8 +60,8 @@ Two claims are deliberately kept apart:
 - **Policy verification** — default-deny, token scopes, masking and fail-closed audit have been
   executed against that engine and asserted in tests.
 
-MySQL 8.0, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4 are in the verified column today, each
-backed by the same 243-test run recorded in [docs/compatibility.md](docs/compatibility.md).
+MySQL 8.0, MySQL 8.4, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4 are in the verified column today,
+each backed by a full 288-test pass on 0.1.0 code (recorded 2026-12-28; see [docs/compatibility.md](docs/compatibility.md)).
 OceanBase comes with two deployment conditions: the pool issues `SET autocommit=0` at connect time
 because the engine ignores the handshake flag, and its 10 s default `ob_query_timeout` has to be
 raised for large reads. The remaining engines are expected to work, and that document lists exactly
@@ -129,12 +129,29 @@ GRANT CREATE, ALTER, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON db_gat
 ```
 
 The DDL grants are required because `migrations/*.sql` are replayed at startup. Other backends build
-their schema from the ORM metadata and need no DDL grants.
+their schema from the ORM metadata and sync missing columns and unique constraints on upgrade (plus
+`VARCHAR` widening on PostgreSQL) instead of replaying the MySQL SQL migrations.
 
 When MySQL is on the same host, set `GATEWAY_DB_HOST=host.docker.internal` (compose already maps it;
 Docker 20.10+ is required). `127.0.0.1` inside the container points at the container itself.
 
-> A one-command demo with generated secrets is next on the roadmap.
+### Zero-config one-click demo
+
+When you do not want to edit `.env` first, or already run MySQL on host port 3306, use the standalone demo compose file:
+
+```bash
+docker compose -f docker-compose.demo.yml up -d --build
+
+# Print generated admin password, master key and demo token (persisted in the data volume across restarts)
+docker compose -f docker-compose.demo.yml exec gateway cat /data/demo-secrets.env
+
+# Or read the startup banner (URL, password, token, example SQL)
+docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard demo"
+```
+
+- Open `http://127.0.0.1:8080/admin` (host loopback by default) and sign in as `admin` with the printed password. The datasource `demo-shop` (`demo_shop.customers` / `demo_shop.orders`) and a token scoped only to that database are pre-provisioned; run `SELECT * FROM demo_shop.customers LIMIT 5` to see phone, name, ID-card and email masking immediately.
+- The bundled MySQL 8.0 container holds both the demo management database and `demo_shop`, and **does not publish port 3306 to the host**. The MySQL export port maps to `127.0.0.1:13307` for testing export credentials. Demo database accounts are reachable only inside the internal compose network; **never use this demo setup in production**.
+- To stop and wipe demo data: `docker compose -f docker-compose.demo.yml down -v` (removes only `baseward-demo` volumes, never a real deployment's `gateway-data` volume).
 
 ## Capabilities
 
@@ -145,14 +162,16 @@ Docker 20.10+ is required). `127.0.0.1` inside the container points at the conta
 | SQL policy | AST default deny: DDL, `GRANT`, `CALL`, multi-statement, locking reads, `INTO OUTFILE`, executable comments (`/*! ... */`), and writes without `WHERE` (always-true predicates included); subqueries in `UPDATE`/`DELETE` join predicates are scope-checked |
 | Multi-database | one datasource exposes several schemas; usable = exposed ∩ authorized; read/write is decided per database |
 | Datasource health | every enabled datasource is probed with `SELECT 1` on a configurable interval; the admin console shows healthy / unhealthy / not checked with the check time and latency, and a failure never gates queries |
-| Upstream engines | the MySQL protocol family: MySQL, MariaDB, Percona, Aurora/RDS MySQL, TiDB, OceanBase, PolarDB, TDSQL — policy verified on MySQL 8.0, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4, see [docs/compatibility.md](docs/compatibility.md) |
+| Upstream engines | the MySQL protocol family: MySQL, MariaDB, Percona, Aurora/RDS MySQL, TiDB, OceanBase, PolarDB, TDSQL — policy verified on MySQL 8.0, MySQL 8.4, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4 (288/288 each), see [docs/compatibility.md](docs/compatibility.md) |
 | Masking | automatic keyword detection (phone, email, ID card, name, address, password) plus manual `mask/hash/null/off` rules |
 | Audit | intent is written before execution and updated afterwards; execution is blocked when the audit store is unavailable |
 | AI audit reports | cron-scheduled or manually triggered LLM reports that highlight bulk exports, dangerous statements and access to masked tables; raw SQL never leaves the gateway ([details](#ai-audit-reports)) |
 | Export credentials | MySQL-protocol proxy bound to the source IP; short-term accounts have a fixed TTL, long-term accounts take a custom name and a day-level lifetime; agent-issued credentials are read-only, admin-issued ones follow the per-database write policy; each exported statement has a timeout; oversized MCP results hand off automatically |
 | Per-DingTalk-user credentials | OpenClaw bridge plugin exchanges the host-trusted sender id for a short-lived credential bound to that actor and source IP; the exchange token itself cannot query data |
 | Dual-identity audit | bot/agent calls record both the token owner and the real end user (`actor_provider` / `actor_id`), filterable in the admin console |
-| Admin console | datasources and health checks, policies, masking rules, token scopes, audit search, AI reports, settings; Chinese/English UI chosen from `?lang=`, a cookie or `Accept-Language`; CSRF protection and HttpOnly sessions |
+| Admin console | datasources and health checks, policies, masking rules, token scopes, audit search, AI reports, settings; Chinese/English UI chosen from `?lang=`, a cookie or `Accept-Language`; CSRF protection and HttpOnly sessions; TOTP MFA + trusted devices (`GATEWAY_ADMIN_MFA_MODE`) |
+| Multi-admin RBAC | Three roles: `super_admin` (everything, admin accounts, global settings, audit cleanup, plaintext export grants), `operator` (day-to-day datasource/token/credential/report work, no global settings or plaintext export), `auditor` (read-only views plus self-service password/MFA); accounts are disabled rather than deleted so login history is kept |
+| Upstream database TLS | Per-datasource `disable` (default) / `preferred` / `require` / `verify_ca` / `verify_identity` and custom PEM `tls_ca`; strict modes refuse plaintext fallback and apply to pools, export pool, health probes and database-list reads |
 
 ## MCP tools
 
@@ -235,15 +254,14 @@ and exchange and use must come from the **same egress IP**. Protocol, error code
 - Masking happens before results leave the gateway; the audit record keeps the SQL, status and timing.
 - Fail-closed: when the audit store is unavailable, queries are denied.
 - Application policy is not a replacement for database least privilege — grant the upstream account only what it needs.
-- The gateway itself speaks HTTP; terminate TLS in a reverse proxy in front of it.
+- Inbound listeners speak HTTP; terminate TLS in a reverse proxy in front of the gateway. Upstream connections to business databases can enable TLS per datasource.
+- The admin console isolates permissions with RBAC roles, restricts plaintext export grants/issuance and audit cleanup to `super_admin`, and supports TOTP MFA (`GATEWAY_ADMIN_MFA_MODE=always` enforces challenges for bound accounts).
 
-Known limitations — no TLS inside the gateway, the master key cannot be rotated yet, no row-level rules, one non-expired enabled token per user, and no automatic token rotation — are listed with code evidence in [SECURITY.md](SECURITY.md). Tokens can have an optional expiry, and MCP has concurrency and rate limits.
+Known limitations — no built-in TLS on inbound listeners or `:3307`, the master key cannot be rotated yet, no row-level rules, one non-expired enabled token per user, no automatic token rotation, and password-only sign-in for MFA-unbound accounts under the default mode — are listed with code evidence in [SECURITY.md](SECURITY.md). Tokens can have an optional expiry, and MCP has concurrency and rate limits.
 
 ## Roadmap
 
-- One-command demo: `docker compose up` with a bundled MySQL and generated secrets
-- Compatibility matrix executed in CI for the MySQL family (MariaDB, TiDB, OceanBase, PolarDB), so
-  rows in [docs/compatibility.md](docs/compatibility.md) move from *expected* to *verified*
+- Continuous engine compatibility runs: `.github/workflows/compat.yml` already runs nightly/manual full integration suites on MariaDB, MySQL 8.4, TiDB and OceanBase; extend verified records in [docs/compatibility.md](docs/compatibility.md) to engines without public runnable images (such as PolarDB) via reproducible cloud-instance runs
 - PostgreSQL support (and the engine abstraction it needs first)
 - Automatic token rotation and multiple tokens per user
 - Row-level rules, SSO/OIDC (enterprise)

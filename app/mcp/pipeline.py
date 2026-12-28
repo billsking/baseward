@@ -14,7 +14,7 @@ from sqlglot import exp
 from app.credentials.service import CREDENTIAL_ISSUE_DENIED
 from app.datasources import databases
 from app.errors import AuditUnavailableError, ValidationError
-from app.i18n import t
+from app.i18n import t, translate_error
 from app.masking.engine import apply as apply_masking
 from app.mcp import introspect
 from app.observability import new_request_id
@@ -60,7 +60,7 @@ KILL_TIMEOUT_SECONDS = 5.0
 
 
 def _tool_error(code: str, message: str, request_id: str) -> ToolError:
-    payload = {"error": {"code": code, "message": message, "request_id": request_id}}
+    payload = {"error": {"code": code, "message": translate_error(message), "request_id": request_id}}
     return ToolError(json.dumps(payload, ensure_ascii=False))
 
 
@@ -116,7 +116,7 @@ async def _start_audit(
             database_name=database_name,
         )
     except AuditUnavailableError as exc:
-        raise _tool_error("AUDIT_UNAVAILABLE", "审计服务不可用，查询已阻断", request_id) from exc
+        raise _tool_error("AUDIT_UNAVAILABLE", t("error.query.audit_unavailable_block"), request_id) from exc
 
 
 def _mysql_errno(exc: BaseException) -> int | None:
@@ -162,12 +162,12 @@ async def _database_denial(
         return
     available_names = [item.name for item in available]
     if database not in exposed:
-        message = f"库 {database} 未在数据源 {datasource.name} 的可访问库中"
+        message = t("error.query.database_not_exposed", database=database, datasource=datasource.name)
         if available_names:
-            message += f"；可用库：{'、'.join(available_names)}"
+            message += t("error.query.available_dbs_suffix", databases=t("label.list_sep").join(available_names))
         code = "DATABASE_NOT_EXPOSED"
     elif database not in available_names:
-        message = f"当前 Token 无权访问库：{database}"
+        message = t("error.scope.db_denied", database=database)
         code = "DATABASE_DENIED"
     else:
         return
@@ -386,7 +386,7 @@ async def _maybe_issue_export(
         "source_ip": issued.source_ip,
         "expires_at": _utc_iso(issued.expires_at),
         "sql": sql,
-        "notice": HANDOFF_NOTICE,
+        "notice": t("mcp.handoff_notice"),
         "sample_code": _sample_code(host, port, issued.account_name, database, sql),
     }
 
@@ -422,36 +422,36 @@ async def issue_export_credential(
 
     if unmask:
         if not getattr(settings, "allow_unmasked_export", False):
-            await deny("UNMASKED_EXPORT_DENIED", "非脱敏导出未启用")
+            await deny("UNMASKED_EXPORT_DENIED", t("mcp.unmask_disabled_reason"))
             raise _tool_error(
-                "UNMASKED_EXPORT_DENIED", "非脱敏导出未启用，无法签发该凭证", request_id
+                "UNMASKED_EXPORT_DENIED", t("mcp.unmask_export_disabled"), request_id
             )
         if not principal.allow_unmasked_export:
-            await deny("UNMASKED_EXPORT_DENIED", "当前 Token 未授予非脱敏导出能力")
+            await deny("UNMASKED_EXPORT_DENIED", t("mcp.unmask_not_granted_reason"))
             raise _tool_error(
                 "UNMASKED_EXPORT_DENIED",
-                "当前 Token 未授予非脱敏导出能力，请联系管理员授权",
+                t("mcp.unmask_not_granted"),
                 request_id,
             )
 
     if not settings.mysql_export_enabled:
-        await deny(EXPORT_UNAVAILABLE, "导出通道未启用")
-        raise _tool_error(EXPORT_UNAVAILABLE, "导出通道未启用，无法签发临时凭证", request_id)
+        await deny(EXPORT_UNAVAILABLE, t("mcp.export_disabled_short"))
+        raise _tool_error(EXPORT_UNAVAILABLE, t("mcp.export_disabled"), request_id)
     host = settings.export_advertise_host
     if not host:
-        await deny(EXPORT_UNAVAILABLE, "导出通道地址未配置")
+        await deny(EXPORT_UNAVAILABLE, t("mcp.export_no_host_short"))
         raise _tool_error(
-            EXPORT_UNAVAILABLE, "导出通道地址未配置，无法签发临时凭证", request_id
+            EXPORT_UNAVAILABLE, t("mcp.export_no_host"), request_id
         )
 
     normalized_reason = " ".join(reason.split())
     if not normalized_reason:
-        await deny("INVALID_ARGUMENT", "reason 不能为空")
-        raise _tool_error("INVALID_ARGUMENT", "reason 不能为空", request_id)
+        await deny("INVALID_ARGUMENT", t("mcp.arg_reason_required"))
+        raise _tool_error("INVALID_ARGUMENT", t("mcp.arg_reason_required"), request_id)
     if len(normalized_reason) > REASON_LIMIT:
-        await deny("INVALID_ARGUMENT", "reason 过长")
+        await deny("INVALID_ARGUMENT", t("mcp.arg_reason_too_long"))
         raise _tool_error(
-            "INVALID_ARGUMENT", f"reason 不能超过 {REASON_LIMIT} 字符", request_id
+            "INVALID_ARGUMENT", t("mcp.arg_reason_length", limit=REASON_LIMIT), request_id
         )
 
     try:
@@ -482,7 +482,7 @@ async def issue_export_credential(
             unmask=unmask,
         )
     except ValidationError as exc:
-        message = "导出凭证签发被拒：数据源或授权范围不满足"
+        message = t("mcp.credential_denied_generic")
         logger.warning("显式签发导出凭证被拒 request_id=%s", request_id)
         await query_pipeline.conclude_denied(
             services, prepared, CREDENTIAL_ISSUE_DENIED, message
@@ -495,7 +495,7 @@ async def issue_export_credential(
             type(exc).__name__,
         )
         await query_pipeline.conclude_error(services, prepared, exc, "INTERNAL_ERROR")
-        raise _tool_error("INTERNAL_ERROR", "导出凭证签发失败，详情见审计日志", request_id) from exc
+        raise _tool_error("INTERNAL_ERROR", t("mcp.credential_issue_failed"), request_id) from exc
 
     try:
         await query_pipeline.conclude_success(services, prepared, 0)
@@ -516,7 +516,7 @@ async def issue_export_credential(
         "expires_at": _utc_iso(issued.expires_at),
         "sql": sql,
         "mask_mode": "off" if unmask else "inherit",
-        "notice": UNMASKED_NOTICE if unmask else HANDOFF_NOTICE,
+        "notice": t("mcp.unmasked_notice") if unmask else t("mcp.handoff_notice"),
         "sample_code": _sample_code(host, port, issued.account_name, database, sql),
     }
 
@@ -525,25 +525,19 @@ def _truncation_hint(
     settings, truncated_reason: str, export: dict | None, failure: str | None
 ) -> str:
     if export is not None:
-        return HANDOFF_HINT_ISSUED
+        return t("mcp.handoff_hint_issued")
     if not settings.mcp_export_auto_issue:
         limit = (
-            f"{settings.mcp_result_max_rows} 行"
+            t("unit.row_count", count=settings.mcp_result_max_rows)
             if truncated_reason == "rows"
-            else f"{settings.mcp_result_max_bytes} 字节"
+            else t("unit.byte_count", count=settings.mcp_result_max_bytes)
         )
-        return (
-            f"结果已截断（{limit}）。如需全量数据，请联系管理员签发临时导出凭证，"
-            "或缩小查询范围（加 WHERE / 调小 LIMIT）。"
-        )
+        return t("mcp.truncation_no_auto_issue", limit=limit)
     if not settings.mysql_export_enabled:
-        return "结果已截断。导出通道未启用，请缩小查询范围后重试，或联系管理员。"
+        return t("mcp.truncation_export_disabled")
     if not settings.export_advertise_host:
-        return "结果已截断。导出通道地址未配置，请缩小查询范围后重试，或联系管理员。"
-    return (
-        f"结果已截断。自动签发导出凭证失败（{failure}），"
-        "请缩小查询范围后重试，或联系管理员。"
-    )
+        return t("mcp.truncation_no_advertise_host")
+    return t("mcp.truncation_issue_failed", reason=failure)
 
 
 async def _handoff(
@@ -616,9 +610,11 @@ async def _execute_read(
                 prepared.database,
             )
             if candidates:
-                message += (
-                    f"；表 `{table_name}` 不在库 `{prepared.database}`；"
-                    f"已授权的其他库中存在同名表：{'、'.join(candidates)}"
+                message += t(
+                    "mcp.table_not_found_suggestion",
+                    table=table_name,
+                    database=prepared.database,
+                    candidates=t("label.list_sep").join(candidates),
                 )
         raise _tool_error(code, message, request_id) from exc
 
@@ -694,21 +690,21 @@ async def search_objects(
     object_type = (object_type or "all").strip().lower()
     database = (database or "").strip() or None
     if not pattern or len(pattern) > PATTERN_LIMIT:
-        message = f"pattern 不能为空且长度不超过 {PATTERN_LIMIT}"
+        message = t("mcp.arg_pattern_required", limit=PATTERN_LIMIT)
         await services.audit.record_denied(
             request_id, "mcp_tool", principal, None, "search_objects", None, client_ip,
             "INVALID_ARGUMENT", message, query_pipeline.elapsed_ms(started),
         )
         raise _tool_error("INVALID_ARGUMENT", message, request_id)
     if object_type not in OBJECT_TYPES:
-        message = "object_type 必须是 all/table/column 之一"
+        message = t("mcp.arg_object_type")
         await services.audit.record_denied(
             request_id, "mcp_tool", principal, None, "search_objects", None, client_ip,
             "INVALID_ARGUMENT", message, query_pipeline.elapsed_ms(started),
         )
         raise _tool_error("INVALID_ARGUMENT", message, request_id)
     if database and len(database) > DATABASE_LIMIT:
-        message = f"database 长度不能超过 {DATABASE_LIMIT}"
+        message = t("mcp.arg_database_length", limit=DATABASE_LIMIT)
         await services.audit.record_denied(
             request_id, "mcp_tool", principal, None, "search_objects", None, client_ip,
             "INVALID_ARGUMENT", message, query_pipeline.elapsed_ms(started),
@@ -824,9 +820,9 @@ async def search_objects(
         await services.audit.mark_success(request_id, duration, len(objects))
     except AuditUnavailableError as exc:
         await services.audit.mark_error_best_effort(
-            request_id, "AUDIT_UNAVAILABLE", "审计结果更新失败", query_pipeline.elapsed_ms(query_started)
+            request_id, "AUDIT_UNAVAILABLE", t("error.audit.update_failed"), query_pipeline.elapsed_ms(query_started)
         )
-        raise _tool_error("AUDIT_UNAVAILABLE", "审计服务不可用，查询已阻断", request_id) from exc
+        raise _tool_error("AUDIT_UNAVAILABLE", t("error.query.audit_unavailable_block"), request_id) from exc
     except Exception as exc:  # noqa: BLE001
         code, message = query_pipeline.map_exception(exc, request_id)
         await services.audit.mark_error_best_effort(
@@ -884,9 +880,9 @@ async def list_datasources(
         await services.audit.mark_success(request_id, duration, len(items))
     except AuditUnavailableError as exc:
         await services.audit.mark_error_best_effort(
-            request_id, "AUDIT_UNAVAILABLE", "审计结果更新失败", query_pipeline.elapsed_ms(query_started)
+            request_id, "AUDIT_UNAVAILABLE", t("error.audit.update_failed"), query_pipeline.elapsed_ms(query_started)
         )
-        raise _tool_error("AUDIT_UNAVAILABLE", "审计服务不可用，查询已阻断", request_id) from exc
+        raise _tool_error("AUDIT_UNAVAILABLE", t("error.query.audit_unavailable_block"), request_id) from exc
     except Exception as exc:  # noqa: BLE001
         code, message = query_pipeline.map_exception(exc, request_id)
         await services.audit.mark_error_best_effort(
@@ -917,21 +913,21 @@ async def describe_datasource(
     pattern = (pattern or "").strip()
     database = (database or "").strip() or None
     if pattern and len(pattern) > PATTERN_LIMIT:
-        message = f"pattern 长度不能超过 {PATTERN_LIMIT}"
+        message = t("mcp.arg_pattern_length", limit=PATTERN_LIMIT)
         await services.audit.record_denied(
             request_id, "mcp_tool", principal, None, "describe_datasource", None, client_ip,
             "INVALID_ARGUMENT", message, query_pipeline.elapsed_ms(started),
         )
         raise _tool_error("INVALID_ARGUMENT", message, request_id)
     if database and len(database) > DATABASE_LIMIT:
-        message = f"database 长度不能超过 {DATABASE_LIMIT}"
+        message = t("mcp.arg_database_length", limit=DATABASE_LIMIT)
         await services.audit.record_denied(
             request_id, "mcp_tool", principal, None, "describe_datasource", None, client_ip,
             "INVALID_ARGUMENT", message, query_pipeline.elapsed_ms(started),
         )
         raise _tool_error("INVALID_ARGUMENT", message, request_id)
     if not 1 <= limit <= DESCRIBE_LIMIT_MAX:
-        message = f"limit 必须在 1-{DESCRIBE_LIMIT_MAX} 之间"
+        message = t("mcp.arg_limit_range", max=DESCRIBE_LIMIT_MAX)
         await services.audit.record_denied(
             request_id, "mcp_tool", principal, None, "describe_datasource", None, client_ip,
             "INVALID_ARGUMENT", message, query_pipeline.elapsed_ms(started),
@@ -1077,9 +1073,9 @@ async def describe_datasource(
         await services.audit.mark_success(request_id, duration, len(tables))
     except AuditUnavailableError as exc:
         await services.audit.mark_error_best_effort(
-            request_id, "AUDIT_UNAVAILABLE", "审计结果更新失败", query_pipeline.elapsed_ms(query_started)
+            request_id, "AUDIT_UNAVAILABLE", t("error.audit.update_failed"), query_pipeline.elapsed_ms(query_started)
         )
-        raise _tool_error("AUDIT_UNAVAILABLE", "审计服务不可用，查询已阻断", request_id) from exc
+        raise _tool_error("AUDIT_UNAVAILABLE", t("error.query.audit_unavailable_block"), request_id) from exc
     except Exception as exc:  # noqa: BLE001
         code, message = query_pipeline.map_exception(exc, request_id)
         await services.audit.mark_error_best_effort(

@@ -11,40 +11,42 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from app.clock import SHANGHAI
+from app.i18n import t
 
 MAX_DAYS = 400
-FIELD_NAMES = ("分钟", "小时", "日", "月", "周")
+FIELD_NAMES = ("分钟", "小时", "日", "月", "周")  # Default zh labels kept for compatibility
+FIELD_NAME_KEYS = ("cron.field.minute", "cron.field.hour", "cron.field.day", "cron.field.month", "cron.field.week")
 
 
 def _parse_field(text: str, label: str, low: int, high: int) -> tuple[frozenset[int], bool]:
     if not text:
-        raise ValueError(f"{label}字段不能为空")
+        raise ValueError(t("error.cron.field_empty", field=label))
     values: set[int] = set()
     for part in text.split(","):
         part = part.strip()
         if not part:
-            raise ValueError(f"{label}字段含空项")
+            raise ValueError(t("error.cron.field_empty_item", field=label))
         step: int | None = None
         base = part
         if "/" in part:
             base, step_text = part.split("/", 1)
             if not step_text.isdigit() or int(step_text) == 0:
-                raise ValueError(f"{label}字段步长必须为正整数：{part}")
+                raise ValueError(t("error.cron.field_step_invalid", field=label, part=part))
             step = int(step_text)
         if base == "*":
             start, end = low, high
         elif "-" in base:
             head, tail = base.split("-", 1)
             if not head.isdigit() or not tail.isdigit():
-                raise ValueError(f"{label}字段范围不合法：{part}")
+                raise ValueError(t("error.cron.field_range_invalid", field=label, part=part))
             start, end = int(head), int(tail)
         else:
             if not base.isdigit():
-                raise ValueError(f"{label}字段不是合法数字：{part}")
+                raise ValueError(t("error.cron.field_not_number", field=label, part=part))
             start = int(base)
             end = high if step is not None else start
         if not (low <= start <= high and low <= end <= high and start <= end):
-            raise ValueError(f"{label}字段超出范围 {low}-{high}：{part}")
+            raise ValueError(t("error.cron.field_out_of_range", field=label, low=low, high=high, part=part))
         values.update(range(start, end + 1, step or 1))
     return frozenset(values), text.strip() == "*"
 
@@ -97,13 +99,13 @@ def parse_cron(expression: str) -> CronSchedule:
     """Parse a standard 5-field expression; ValueError on any invalid field."""
     fields = (expression or "").split()
     if len(fields) != 5:
-        raise ValueError("Cron 表达式必须是 5 段：分 时 日 月 周")
+        raise ValueError(t("error.cron.invalid_length"))
     minute, hour, day, month, weekday = (
-        _parse_field(fields[0], FIELD_NAMES[0], 0, 59),
-        _parse_field(fields[1], FIELD_NAMES[1], 0, 23),
-        _parse_field(fields[2], FIELD_NAMES[2], 1, 31),
-        _parse_field(fields[3], FIELD_NAMES[3], 1, 12),
-        _parse_field(fields[4], FIELD_NAMES[4], 0, 7),
+        _parse_field(fields[0], t(FIELD_NAME_KEYS[0]), 0, 59),
+        _parse_field(fields[1], t(FIELD_NAME_KEYS[1]), 0, 23),
+        _parse_field(fields[2], t(FIELD_NAME_KEYS[2]), 1, 31),
+        _parse_field(fields[3], t(FIELD_NAME_KEYS[3]), 1, 12),
+        _parse_field(fields[4], t(FIELD_NAME_KEYS[4]), 0, 7),
     )
     minutes, _ = minute
     hours, _ = hour

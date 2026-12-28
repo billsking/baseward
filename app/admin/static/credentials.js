@@ -18,8 +18,14 @@
     status.textContent = window.tr("db_loading");
     try {
       var response = await fetch("/admin/credentials/options?" + params.toString());
-      if (!response.ok) throw new Error();
-      var options = await response.json();
+      var options = await response.json().catch(function () {
+        return null;
+      });
+      if (!response.ok) {
+        throw new Error(
+          (options && options.error && options.error.message) || ""
+        );
+      }
       if (current !== revision) return;
       datasource.replaceChildren(...options.datasources.map(function (ds) {
         return new Option(ds.name, ds.id, false, ds.id === options.datasource_id);
@@ -33,7 +39,8 @@
     } catch (error) {
       if (current !== revision) return;
       database.replaceChildren();
-      status.textContent = window.tr("db_load_failed_short");
+      status.textContent =
+        (error && error.message) || window.tr("db_load_failed_short");
     }
   }
 
@@ -51,6 +58,7 @@
       field.hidden = isLong;
     });
     document.querySelectorAll("[data-long-required]").forEach(function (field) {
+      field.disabled = !isLong;
       field.required = isLong;
     });
   }

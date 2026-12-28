@@ -10,6 +10,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.i18n import (
     DEFAULT_LOCALE,
+    parse_accept_language,
     LOCALE_COOKIE,
     LOCALE_MAX_AGE,
     normalize_locale,
@@ -61,9 +62,17 @@ class LocaleMiddleware:
 
         path = scope.get("path", "")
         is_mcp = path == "/mcp" or path.startswith("/mcp/")
+        is_api = path.startswith("/api/")
         chosen: str | None = None
         if is_mcp:
             locale = self.mcp_language
+        elif is_api:
+            # Machine-facing HTTP APIs have no browser language: explicit ?lang= or Accept-Language wins,
+            # otherwise follow GATEWAY_MCP_LANGUAGE rather than defaulting to Chinese.
+            query_lang = _query_value(scope, "lang")
+            chosen = normalize_locale(query_lang)
+            explicit = chosen or parse_accept_language(_header(scope, b"accept-language"))
+            locale = explicit or self.mcp_language
         else:
             query_lang = _query_value(scope, "lang")
             chosen = normalize_locale(query_lang)
@@ -72,6 +81,9 @@ class LocaleMiddleware:
                 _header(scope, b"accept-language"),
                 query_lang,
             )
+
+        if is_api:
+            chosen = None
 
         if chosen is None:
             token = set_locale(locale)

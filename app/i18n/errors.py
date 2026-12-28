@@ -31,6 +31,9 @@ ERROR_MESSAGES: dict[str, str] = {
     "认证器绑定尚未开始，请重新发起绑定": (
         "Authenticator binding has not started; please start it again"
     ),
+    "认证器绑定状态已变化，请在发起绑定的会话中继续或 5 分钟后重试": (
+        "Authenticator setup has changed. Continue in the original session or retry in 5 minutes."
+    ),
     "当前密码不正确": "The current password is incorrect",
     "认证器或恢复码已更新，请刷新后重试": (
         "The authenticator or recovery codes have changed. Refresh and try again."
@@ -140,6 +143,15 @@ ERROR_MESSAGES: dict[str, str] = {
     "请求参数不正确": "Invalid request parameters",
     "网关内部错误": "Gateway internal error",
     "页面不存在": "Page not found",
+    "账号已停用，请联系超级管理员": "This account has been disabled; contact a super administrator",
+    "账号权限已变更，请重新登录": "Your permissions have changed; please sign in again",
+    "当前角色无权执行此操作": "Your role cannot perform this action",
+    "健康检查执行失败": "Health check execution failed",
+    "数据源连接失败": "Datasource connection failed",
+    "上游未建立 TLS 加密会话：服务端可能不支持 SSL，或证书握手失败；已按 TLS 模式拒绝明文连接": (
+        "Upstream TLS session was not established (server may not support SSL or certificate handshake failed); "
+        "plaintext refused by TLS mode"
+    ),
 }
 
 LABELS: dict[str, str] = {

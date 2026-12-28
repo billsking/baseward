@@ -56,7 +56,7 @@ BaseWard 说 MySQL 线路协议与 MySQL SQL 方言，因此覆盖的是整个 M
 - **协议兼容**——BaseWard 能连上、能读元数据、能流式回写结果。
 - **策略已验证**——默认拒绝、Token 四级授权、脱敏、审计 fail-closed 已经在该引擎上真实跑过并被断言。
 
-目前「已验证」一栏有 MySQL 8.0、MariaDB 11.8、TiDB v8.5、OceanBase CE 4.4，每一条都对应 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) 里记录的同一套 243 条实测运行。OceanBase 有两个部署前提：连接池在建连时执行 `SET autocommit=0`（它忽略握手里的该标志，不补这一步审计 fail-closed 不成立）；默认 10s 的 `ob_query_timeout` 会掐断大结果集读取，实测时调到 600s。其余引擎属于「预期可用」，逐个引擎要核对哪些差异、用什么命令核对，见同一份文档。
+目前「已验证」一栏有 MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5、OceanBase CE 4.4，在 0.1.0 代码上各自通过了同一套 288 条集成测试的完整实测（2026-12-28 留档，详见 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md)）。OceanBase 有两个部署前提：连接池在建连时执行 `SET autocommit=0`（它忽略握手里的该标志，不补这一步审计 fail-closed 不成立）；默认 10s 的 `ob_query_timeout` 会掐断大结果集读取，实测时调到 600s。其余引擎属于「预期可用」，逐个引擎要核对哪些差异、用什么命令核对，见同一份文档。
 
 非 MySQL 方言不作为**业务数据源**支持：PostgreSQL、SQL Server、Oracle、ClickHouse，以及 PG 系或 Oracle 兼容的国产引擎（openGauss/GaussDB、达梦、人大金仓）。PostgreSQL 数据源在路线图上。
 
@@ -111,11 +111,27 @@ CREATE USER 'dbgw'@'%' IDENTIFIED BY '<强密码>';
 GRANT CREATE, ALTER, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON db_gateway.* TO 'dbgw'@'%';
 ```
 
-启动时会按文件名顺序重放 `migrations/*.sql`，所以账号需要上述 DDL 权限；非 MySQL 后端由 ORM 元数据建表，不需要 DDL 权限。
+启动时会按文件名顺序重放 `migrations/*.sql`，所以账号需要上述 DDL 权限；非 MySQL 后端由 ORM 元数据建表并在升级时同步缺失列、缺失唯一约束（PostgreSQL 另同步 `VARCHAR` 列宽扩长），不重放 MySQL SQL 迁移。
 
 管理库在容器外时，`GATEWAY_DB_HOST` 填 MySQL 地址。MySQL 装在部署机本机时填 `host.docker.internal`（compose 已配 `extra_hosts`，需 Docker 20.10+）——容器里的 `127.0.0.1` 指向容器自己。
 
-> 自动生成密钥的一键演示正在路线图中。
+### 一键演示（零配置）
+
+不想先配 `.env` 或本机已有 MySQL 占用 3306 时，用独立的演示编排文件：
+
+```bash
+docker compose -f docker-compose.demo.yml up -d --build
+
+# 查看自动生成的管理员密码、主密钥与演示 Token（保存在数据卷，重启不变）
+docker compose -f docker-compose.demo.yml exec gateway cat /data/demo-secrets.env
+
+# 或直接查看启动横幅（含访问地址、密码、Token 与示例 SQL）
+docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard demo"
+```
+
+- 打开 `http://127.0.0.1:8080/admin`（默认只绑定宿主机回环地址），用上面的 `admin` 密码登录；演示数据源 `demo-shop`（`demo_shop.customers` / `demo_shop.orders`）和限定在该库的只读 Token 已自动配好，可直接执行 `SELECT * FROM demo_shop.customers LIMIT 5` 观察手机号、姓名、身份证、邮箱的自动脱敏。
+- 内置 MySQL 8.0 容器同时承载演示管理库和业务演示库，**不向宿主机映射 3306 端口**；3307 导出通道映射到 `127.0.0.1:13307` 供体验导出凭证。MySQL 演示账号只存在于内部 compose 网络，**请勿把演示配置用于生产**。
+- 停止并清空演示数据：`docker compose -f docker-compose.demo.yml down -v`（只删除 `baseward-demo` 项目的卷，不影响正式部署的 `gateway-data`）。
 
 ## 能力
 
@@ -126,14 +142,16 @@ GRANT CREATE, ALTER, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON db_gat
 | SQL 策略 | AST 默认拒绝：DDL、`GRANT`、`CALL`、多语句、锁读、`INTO OUTFILE`、可执行注释（`/*! ... */`）、无 `WHERE` 写（含恒真条件）；`UPDATE`/`DELETE` 的 JOIN 子查询也会做授权校验 |
 | 多库数据源 | 一个数据源暴露同实例多个库；可用库 = 可访问库 ∩ 已授权库；读写按库独立判定 |
 | 数据源健康检查 | 按可配置周期用 `SELECT 1` 探测所有启用的数据源；管理端显示健康 / 异常 / 未检查、检查时间与耗时，探测结果只作展示，不影响查询 |
-| 上游引擎 | MySQL 协议族：MySQL、MariaDB、Percona、Aurora/RDS MySQL、TiDB、OceanBase、PolarDB、TDSQL——策略在 MySQL 8.0、MariaDB 11.8、TiDB v8.5、OceanBase CE 4.4 上实测通过，OceanBase 的两个部署前提见 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) |
+| 上游引擎 | MySQL 协议族：MySQL、MariaDB、Percona、Aurora/RDS MySQL、TiDB、OceanBase、PolarDB、TDSQL——策略在 MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5、OceanBase CE 4.4 上实测通过（各 288/288），OceanBase 的两个部署前提见 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) |
 | 脱敏 | 按列名自动识别 phone/email/身份证/姓名/地址/密码等；支持手动 `mask/hash/null/off` |
 | 审计 | 执行前写意图、结束更新状态；审计库不可用时拒绝执行 |
 | AI 审计报告 | 按 cron 定时或手动触发大模型生成报告，重点标记大批量导出、危险语句与敏感表访问；SQL 原文不出网关（[详见](#ai-审计报告)） |
 | 导出凭证 | MySQL 协议代理，凭证绑定来源 IP；短期凭证有效期固定，长期凭证支持自定义账号名并按天设置有效期；agent 自助签发的凭证只读，后台手动签发的凭证按库级策略可写；导出的每条语句都受超时限制；MCP 结果超限时自动交接 |
 | 按钉钉账号分发凭证 | OpenClaw 桥插件把宿主可信的发送者 ID 换发成短期凭证，绑定该行为人与来源 IP；换发令牌本身查不了数据 |
 | 双身份审计 | 机器人/代理平台的调用同时记录令牌属主与真实终端用户（`actor_provider` / `actor_id`），管理端可按行为人筛选 |
-| 管理端 | 数据源与健康检查、策略、脱敏、Token 授权、审计检索、AI 报告、设置；中英双语（`?lang=`、Cookie 或 `Accept-Language`）；CSRF 校验与 HttpOnly 会话 |
+| 管理端与权限 | 数据源与健康检查、策略、脱敏、Token 授权、审计检索、AI 报告、设置；中英双语（`?lang=`、Cookie 或 `Accept-Language`）；CSRF 校验与 HttpOnly 会话；TOTP MFA + 设备信任（`GATEWAY_ADMIN_MFA_MODE`） |
+| 多管理员 RBAC | 三种角色：`super_admin`（全部权限、管理员账号管理、全局设置、审计清理、明文导出授权）、`operator`（日常数据源/Token/凭证/报告操作，不含全局设置与明文导出）、`auditor`（只读查看 + 自助改密/MFA）；停用替代删除以保留登录历史 |
+| 上游数据库 TLS | 按数据源配置 `disable`（默认）/ `preferred` / `require` / `verify_ca` / `verify_identity` 与自定义 PEM `tls_ca`；严格模式拒绝明文回退，连接池、导出池、健康检查、库列表探测统一生效 |
 
 ## MCP 工具
 
@@ -187,14 +205,14 @@ openclaw plugins install ./integrations/openclaw-baseward --link
 - 脱敏在结果离开网关前完成；审计保留 SQL、状态与耗时。
 - Fail-closed：审计库不可用时拒绝执行。
 - 应用层策略不能替代数据库最小权限，上游账号只授予它真正需要的权限。
-- 网关自身只监听 HTTP，生产环境必须在前面用反代终止 TLS。
+- 网关入站只监听 HTTP，生产环境必须在前面用反代终止 TLS；网关到业务库方向可按数据源开启上游 TLS。
+- 管理端按 RBAC 角色隔离权限，明文导出授权/签发与审计清理收敛到 `super_admin`；可绑定 TOTP MFA 并设置 `GATEWAY_ADMIN_MFA_MODE=always` 强制已绑定账号二次验证。
 
-已知限制（网关内无 TLS、主密钥暂不支持轮换、无行级规则、每用户仅一个未过期的启用 Token、不支持自动轮换）在 [SECURITY.zh-CN.md](SECURITY.zh-CN.md) 中逐条给出代码证据。Token 可设置可选过期时间，MCP 已提供并发与速率限制。
+已知限制（入站监听与 `:3307` 无内置 TLS、主密钥暂不支持轮换、无行级规则、每用户仅一个未过期的启用 Token、不支持自动轮换、默认 MFA 模式下未绑定账号可仅密码登录）在 [SECURITY.zh-CN.md](SECURITY.zh-CN.md) 中逐条给出代码证据。Token 可设置可选过期时间，MCP 已提供并发与速率限制。
 
 ## 路线图
 
-- 一键演示：`docker compose up` 内置 MySQL 并自动生成密钥
-- 在 CI 里跑通 MySQL 协议族兼容性矩阵（MariaDB、TiDB、OceanBase、PolarDB），让 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) 状态表里的行从「预期」变成「已验证」
+- 引擎兼容性矩阵持续化：`.github/workflows/compat.yml` 已提供 MariaDB、MySQL 8.4、TiDB、OceanBase 的 nightly/手动全量集成运行；让 [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md) 中尚无公共可运行镜像的引擎（如 PolarDB 等）通过可复现云实例验证补齐「已验证」记录
 - PostgreSQL 支持（以及它前置需要的引擎抽象改造）
 - Token 自动轮换、每用户多 Token
 - 行级权限、SSO/OIDC（企业版）

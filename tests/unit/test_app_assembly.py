@@ -27,8 +27,12 @@ def test_app_assembles_routes_and_mcp_mount() -> None:
     assert "/metrics" not in paths
     assert "/mcp" in paths
     assert "/" in paths
-    # FastAPI 0.159 stores include_router as _IncludedRouter; admin routes are verified through a request smoke test.
-    assert any(type(route).__name__ == "_IncludedRouter" for route in app.routes)
+    # FastAPI 0.159 stores include_router as _IncludedRouter; older 0.115.x flattens APIRoutes into app.routes.
+    assert any(
+        type(route).__name__ == "_IncludedRouter"
+        or str(getattr(route, "path", "")).startswith("/admin")
+        for route in app.routes
+    )
 
 
 async def test_metrics_endpoint_is_opt_in() -> None:

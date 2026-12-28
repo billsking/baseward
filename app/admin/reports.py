@@ -100,10 +100,21 @@ async def audit_detail(request: Request, request_id: str) -> Response:
     row = await services.audit.get(request_id)
     if row is None:
         return render_error(request, 404, t("error.not_found"), "审计记录不存在")
+    back = request.query_params.get("back", "")
+    if not (
+        back == "/admin/audit"
+        or back.startswith("/admin/audit?")
+    ) or "\\" in back or any(ord(ch) < 32 for ch in back):
+        back = "/admin/audit"
     return _page(
         request,
         "audit_detail.html",
-        {"session": session, "page_title": t("page.audit_detail"), "row": row},
+        {
+            "session": session,
+            "page_title": t("page.audit_detail"),
+            "row": row,
+            "back_url": back,
+        },
     )
 
 
@@ -167,7 +178,7 @@ async def reports_run(request: Request) -> Response:
             request,
             services,
             session,
-            "AI 报告尚未配置完成，请先在设置页填写接口地址、模型与 API Key",
+            t("error.aireport.not_configured"),
             400,
         )
     period_start = _parse_local_datetime(str(form.get("period_start") or ""))
@@ -197,7 +208,9 @@ async def report_detail(request: Request, report_id: int) -> Response:
     session = await _current(request)
     row = await services.ai_reports.get_report(report_id)
     if row is None:
-        return render_error(request, 404, t("error.not_found"), "报告不存在")
+        return render_error(
+            request, 404, t("error.not_found"), t("error.aireport.not_found")
+        )
     return _page(
         request,
         "report_detail.html",
@@ -217,7 +230,9 @@ async def report_download(request: Request, report_id: int) -> Response:
     await _current(request)
     row = await services.ai_reports.get_report(report_id)
     if row is None or not row.content:
-        return render_error(request, 404, t("error.not_found"), "报告内容不存在")
+        return render_error(
+            request, 404, t("error.not_found"), t("error.aireport.content_missing")
+        )
     return Response(
         content=row.content,
         media_type="text/markdown",

@@ -4,8 +4,9 @@
   <h1>{{ t("page.settings") }}</h1>
 </div>
 
-<section class="card narrow">
+<section class="card narrow" id="settings-password">
   <div class="card-head"><h2>{{ t("settings.change_password") }}</h2></div>
+  {% if error and error_section == 'password' %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
   <form method="post" action="/admin/settings/password" class="stack">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
     <label class="field"><span>{{ t("settings.current_password") }}</span><input type="password" name="old_password" autocomplete="current-password" required></label>
@@ -16,8 +17,9 @@
   </form>
 </section>
 
-<section class="card narrow">
+<section class="card narrow" id="settings-mfa">
   <div class="card-head"><h2>{{ t("settings.mfa_title") }}</h2></div>
+  {% if error and error_section == 'mfa' %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
   <p class="muted">{{ t("settings.mfa_hint") }}</p>
   {% if mfa_mode == "off" %}
   <p class="muted small">{{ t("settings.mfa_mode_off") }}</p>
@@ -27,14 +29,14 @@
   <p class="muted small">{{ t("settings.mfa_recovery_left", count=mfa.recovery_left) }}</p>
   <p class="muted small">{{ t("settings.mfa_rebind_hint") }}</p>
   <hr class="divider">
-  <form method="post" action="/admin/settings/mfa/recovery" class="stack">
+  <form method="post" action="/admin/settings/mfa/recovery" class="stack" data-confirm="{{ t('settings.confirm_regenerate_recovery') }}">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
     <p class="muted small">{{ t("settings.mfa_regenerate_hint") }}</p>
     <label class="field"><span>{{ t("settings.current_password") }}</span><input type="password" name="password" autocomplete="current-password" required></label>
     <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("settings.mfa_submit_recovery") }}</button></div>
   </form>
   <hr class="divider">
-  <form method="post" action="/admin/settings/mfa/disable" class="stack">
+  <form method="post" action="/admin/settings/mfa/disable" class="stack" data-confirm="{{ t('settings.confirm_disable_mfa') }}">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
     <p class="muted small">{{ t("settings.mfa_disable_hint") }}</p>
     <label class="field"><span>{{ t("settings.current_password") }}</span><input type="password" name="password" autocomplete="current-password" required></label>
@@ -44,30 +46,32 @@
   {% else %}
   <form method="post" action="/admin/settings/mfa/setup" class="stack">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <p class="muted small">{{ t("settings.mfa_bind_hint") }}</p>
+    <label class="field"><span>{{ t("settings.current_password") }}</span><input type="password" name="password" autocomplete="current-password" required></label>
     <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("settings.mfa_bind") }}</button></div>
   </form>
   {% endif %}
 </section>
 
 {% if devices %}
-<section class="card narrow">
-  <div id="devices">
-    <h2>{{ t("settings.devices") }}</h2>
-    {% for device in devices %}
-    <form method="post" action="/admin/settings/mfa/devices/{{ device.id }}/revoke" class="stack">
-      <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-      <strong>{{ device.client_ip }} · {{ device.created_at|dt }}</strong>
-      <span class="muted small">{{ device.user_agent }}</span>
-      <div>{{ t("settings.device_expiry", time=device.trust_until|dt) }}
-        <button class="btn btn-small btn-secondary" type="submit">{{ t("settings.forget_device") }}</button>
-      </div>
-    </form>
-    {% endfor %}
-  </div>
+<section class="card narrow" id="devices">
+  <div class="card-head"><h2>{{ t("settings.devices") }}</h2></div>
+  {% for device in devices %}
+  <form method="post" action="/admin/settings/mfa/devices/{{ device.id }}/revoke" class="stack" data-confirm="{{ t('settings.confirm_revoke_device', ip=device.client_ip) }}">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <strong>{{ device.client_ip }} · {{ device.created_at|dt }}</strong>
+    <span class="muted small">{{ device.user_agent }}</span>
+    <div>{{ t("settings.device_expiry", time=device.trust_until|dt) }}
+      <button class="btn btn-small btn-secondary" type="submit">{{ t("settings.forget_device") }}</button>
+    </div>
+  </form>
+  {% endfor %}
 </section>
 {% endif %}
-<section class="card narrow">
+{% if session.role|default('super_admin') == 'super_admin' %}
+<section class="card narrow" id="settings-retention">
   <div class="card-head"><h2>{{ t("settings.audit_retention") }}</h2></div>
+  {% if error and error_section == 'retention' %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
   <p class="muted">{{ t("settings.retention_hint") }}</p>
   <form method="post" action="/admin/settings/retention" class="stack">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
@@ -84,8 +88,9 @@
   </form>
 </section>
 
-<section class="card narrow">
+<section class="card narrow" id="settings-health">
   <div class="card-head"><h2>{{ t("settings.health_check") }}</h2></div>
+  {% if error and error_section == 'health' %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
   <p class="muted">{{ t("settings.health_check_hint") }}</p>
   <form method="post" action="/admin/settings/datasource-health" class="stack">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
@@ -97,8 +102,9 @@
   </form>
 </section>
 
-<section class="card narrow">
+<section class="card narrow" id="settings-allowlist">
   <div class="card-head"><h2>{{ t("settings.allowlist") }}</h2></div>
+  {% if error and error_section == 'allowlist' %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
   <p class="muted">{{ t("settings.allowlist_hint") }}</p>
   {% if not export_enabled %}
   <p class="muted small">{{ t("settings.export_disabled_allowlist") }}</p>
@@ -117,8 +123,9 @@
   </form>
 </section>
 
-<section class="card narrow">
+<section class="card narrow" id="settings-ai-report">
   <div class="card-head"><h2>{{ t("settings.ai_report") }}</h2></div>
+  {% if error and error_section == 'ai-report' %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
   <p class="muted">{{ t("settings.ai_report_hint") }}</p>
   <form method="post" action="/admin/settings/ai-report" class="stack">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
@@ -148,6 +155,7 @@
       <span>{{ t("settings.ai_report_api_key") }}</span>
       <input type="password" name="ai_report_api_key" autocomplete="off" maxlength="512" placeholder="{% if ai_report.api_key_configured %}{{ t('settings.ai_report_api_key_set') }}{% else %}{{ t('settings.ai_report_api_key_unset') }}{% endif %}">
       <em class="hint">{{ t("settings.ai_report_api_key_set") if ai_report.api_key_configured else t("settings.ai_report_api_key_unset") }}</em>
+      {% if ai_report_api_key_entered %}<em class="hint">{{ t("settings.ai_report_api_key_reenter") }}</em>{% endif %}
     </label>
     {% if ai_report.api_key_configured %}
     <label class="check"><input type="checkbox" name="ai_report_clear_key" value="1"> {{ t("settings.ai_report_clear_key") }}</label>
@@ -165,4 +173,17 @@
     <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("settings.ai_report_save") }}</button></div>
   </form>
 </section>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if error_section %}
+<script nonce="{{ request.state.csp_nonce|default('') }}">
+(function () {
+  var section = document.getElementById("settings-{{ error_section }}");
+  if (section) {
+    section.scrollIntoView({ block: "start" });
+  }
+})();
+</script>
+{% endif %}
 {% endblock %}

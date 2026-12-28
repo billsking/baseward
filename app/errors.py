@@ -45,5 +45,9 @@ class AdminUnauthorized(GatewayError):
     """Admin not signed in, session expired, or not authorized."""
 
 
+class AdminForbidden(GatewayError):
+    """Admin signed in but the current role cannot perform this action."""
+
+
 class CSRFError(GatewayError):
     """CSRF validation failed."""

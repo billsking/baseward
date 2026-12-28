@@ -47,6 +47,7 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
         db: meta.defaultDb || tr("scope.not_set"),
       }),
       count: "",
+      backdropClose: false,
     });
     handle.dialog.classList.add("scope-dialog-wide");
 
@@ -80,14 +81,17 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
     searchInput.type = "search";
     searchInput.className = "scope-input scope-search";
     searchInput.placeholder = tr("scope.search_tables_placeholder");
+    searchInput.setAttribute("aria-label", tr("scope.search_tables_placeholder"));
     toolbar.appendChild(searchInput);
 
     var databaseSelect = document.createElement("select");
     databaseSelect.className = "scope-input scope-select";
+    databaseSelect.setAttribute("aria-label", tr("scope.database_filter"));
     toolbar.appendChild(databaseSelect);
 
     var matchSelect = document.createElement("select");
     matchSelect.className = "scope-input scope-select";
+    matchSelect.setAttribute("aria-label", tr("scope.match_filter"));
     matchSelect.appendChild(new Option(tr("scope.match_table"), "table"));
     matchSelect.appendChild(new Option(tr("scope.match_column"), "column"));
     toolbar.appendChild(matchSelect);
@@ -630,6 +634,7 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
       subtitle: meta ? tr("scope.field_picker_subtitle", { name: meta.name }) : "",
       variant: "modal",
       count: "",
+      backdropClose: false,
     });
 
     var modeBar = make("div", "scope-mode");
@@ -662,6 +667,7 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
     searchInput.type = "search";
     searchInput.className = "scope-input scope-search";
     searchInput.placeholder = tr("scope.search_columns_placeholder");
+    searchInput.setAttribute("aria-label", tr("scope.search_columns_placeholder"));
     toolbar.appendChild(searchInput);
     var searchButton = make("button", "btn btn-small btn-secondary", tr("scope.search"));
     searchButton.type = "button";
@@ -981,15 +987,19 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
       source.selected = true;
       render();
     }
-    var draft = cloneTables(source.tables);
+    var originalTables = cloneTables(source.tables);
+    var draft = null;
+    var revision = 0;
     var handle = openDialog({
       title: tr("scope.import_title", { name: meta.name }),
       subtitle: tr("scope.import_subtitle", { limit: IMPORT_LIMIT }),
       variant: "modal",
+      backdropClose: false,
     });
 
     var textarea = make("textarea", "scope-textarea");
     textarea.rows = 8;
+    textarea.setAttribute("aria-label", tr("scope.import_title", { name: meta.name }));
     textarea.placeholder = tr("scope.import_placeholder", {
       lines:
         (meta.defaultDb ? meta.defaultDb + ".orders\n" : "shop.orders\n") +
@@ -1044,6 +1054,8 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
     }
 
     function validate() {
+      var current = ++revision;
+      draft = null;
       resultBox.textContent = "";
       status.textContent = "";
       var parsed = parseLines();
@@ -1088,8 +1100,10 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
         body: JSON.stringify({ datasource_id: sourceId, items: parsed.items }),
       })
         .then(function (data) {
+          if (current !== revision) return;
           var matched = Array.isArray(data.matched) ? data.matched : [];
           var missing = Array.isArray(data.missing) ? data.missing : [];
+          draft = cloneTables(originalTables);
           matched.forEach(function (item) {
             var key = tableKey(item[0], item[1]);
             var entry = draft.get(key);
@@ -1132,6 +1146,7 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
           applyButton.disabled = matched.length === 0;
         })
         .catch(function (error) {
+          if (current !== revision) return;
           status.textContent = "";
           resultBox.textContent = "";
           resultBox.appendChild(
@@ -1142,8 +1157,8 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
           );
           applyButton.disabled = true;
         })
-        .then(function () {
-          setBusy(checkButton, false);
+        .finally(function () {
+          if (current === revision) setBusy(checkButton, false);
         });
     }
 
@@ -1157,13 +1172,16 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
     handle.foot.insertBefore(checkButton, applyButton);
 
     textarea.addEventListener("input", function () {
+      revision += 1;
+      draft = null;
+      setBusy(checkButton, false);
       resultBox.textContent = "";
       status.textContent = "";
       applyButton.disabled = true;
     });
 
     function commit() {
-      if (!draft.size) {
+      if (!draft || !draft.size || applyButton.disabled) {
         return;
       }
       if (

@@ -11,19 +11,20 @@ Two claims are kept apart on purpose:
 - **Policy verification** — default-deny, four-level token scopes, masking and fail-closed audit
   have actually been executed against that engine and asserted in tests.
 
-MySQL 8.0, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4 satisfy both today, each backed by a
-recorded run of the full integration suite. OceanBase needs one session setting raised first
-(`ob_query_timeout`, see the findings); the rest are expected to work but unverified.
+MySQL 8.0, MySQL 8.4, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4 satisfy both today: each has a
+recorded 288/288 pass of the full integration suite on current `0.1.0` code (see below). OceanBase needs one setting raised first
+(`ob_query_timeout`, see the findings); the others without a run (MySQL 5.7, PolarDB, etc.) are expected to work but unverified.
 
 ## Status
 
 | Engine | Protocol | Policy verified | Status |
 |---|---|---|---|
-| MySQL 8.0 | yes | **yes** (8.0.46) | Reference engine. The integration suite runs green on it. |
-| MariaDB 10.6+ / 11.x | yes (fork) | **yes** (11.8.9) | `information_schema` and `SHOW` stay close to MySQL. 10.x not executed. |
-| TiDB (MySQL mode) | yes | **yes** (v8.5.0, single node) | Passes the suite, with the deltas below. Cluster topology is not covered. |
-| OceanBase (MySQL mode) | yes | **yes** (4.4.2.1) | Passes the suite once `ob_query_timeout` is raised above its 10 s default. The pool forces `SET autocommit=0` at connect time, which this engine needs for the audit-rollback guarantee. See the record below. |
-| MySQL 5.7, 8.4 | yes | no | Expected to work. Not executed. |
+| MySQL 8.0 | yes | **yes** (8.0.46, 288/288) | Reference engine. The integration suite runs green on it. |
+| MySQL 8.4 | yes | **yes** (8.4.13, 288/288) | Passes the full suite directly under the default `caching_sha2_password` authentication. |
+| MariaDB 10.6+ / 11.x | yes (fork) | **yes** (11.8.10 / 11.8.9, 288/288 and 243/243) | `information_schema` and `SHOW` stay close to MySQL. 10.x not executed. |
+| TiDB (MySQL mode) | yes | **yes** (v8.5.0, single node, 288/288) | Passes the suite, with the deltas below. Cluster topology is not covered. |
+| OceanBase (MySQL mode) | yes | **yes** (4.4.2.1, 288/288) | Passes the suite once `ob_query_timeout` is raised above its 10 s default. The pool (and MySQL management connections) run `SET autocommit=0` at connect time, which this engine needs for audit-rollback and transaction/savepoint semantics. See the record below. |
+| MySQL 5.7 | yes | no | Expected to work. Not executed. |
 | Amazon Aurora MySQL, RDS MySQL | yes | no | Expected. Managed MySQL, same dialect. |
 | Percona Server for MySQL | yes | no | Expected. Not executed. |
 | PolarDB MySQL, PolarDB-X | yes | no | Expected, with the deltas below. No image available to execute against. |
@@ -47,14 +48,17 @@ fail-closed audit. Each row below is one run.
 | 2026-11-09 | MariaDB 11.8.9 | 243 passed | `mariadb:11` container |
 | 2026-11-09 | TiDB v8.5.0 | 243 passed | `pingcap/tidb` container, `--store unistore` single node |
 | 2026-11-09 | OceanBase CE 4.4.2.1 | 243 passed | `oceanbase/oceanbase-ce` container, single zone, MySQL mode, tenant `test`; `ob_query_timeout` raised from its 10 s default to 600 s for the run, `ob_trx_timeout` left at its default |
+| 2026-12-28 | MySQL 8.0.46 | **288 passed** (918 deselected) | `docker.io/library/mysql:8.0` container, Podman 4.9.3 (rootful) on WSL2 Ubuntu 24.04, command `pytest -q -m integration` |
+| 2026-12-28 | MySQL 8.4.13 | **288 passed** (918 deselected) | `docker.io/library/mysql:8.4` container, default `caching_sha2_password` auth, same environment and code snapshot, `pytest -q -m integration` |
+| 2026-12-28 | MariaDB 11.8.10 | **288 passed** (918 deselected) | `docker.io/library/mariadb:11.8` container, same environment and snapshot, `pytest -q -m integration` |
+| 2026-12-28 | TiDB v8.5.0 | **288 passed** (918 deselected) | `docker.io/pingcap/tidb:v8.5.0` container (`--store=unistore` single node), same environment and snapshot, `pytest -q -m integration` |
+| 2026-12-28 | OceanBase CE 4.4.2.1 | **288 passed** (918 deselected) | `docker.io/oceanbase/oceanbase-ce:4.4.2.1-101000022026050611` container (`MODE=mini`, single zone MySQL mode, tenant `test`), global `ob_query_timeout` set to `600000000` (600 s), same environment and snapshot, `pytest -q -m integration` |
 
-All four runs are the same suite at the same commit, executed one engine at a time on an otherwise
-idle host. The suite is 243 tests; it grew from 242 when `test_pool_session_has_autocommit_off` was
-added alongside the connect-time fix below. Earlier runs on the same day scored OceanBase 240/242 —
-the two failures were the autocommit gap (now fixed) and the 10 s statement quota cutting the
-200 000-row seeding fixture (now raised for the run, and still a real default worth knowing about).
-The recorded commit predates the system-schema exclusion fix described below; the suite has not been
-re-run on these four engines since that change.
+The 2026-11-09 runs above were one 243-test suite at one commit; the suite later grew to **288 integration tests**, and the 2026-11-09 commit predated the system-schema exclusion fix, the write pipeline and several 0.1.0 changes, so any earlier "not re-run" statement is now superseded.
+
+The five 2026-12-28 runs all ran on the same final `0.1.0` code snapshot (matching `918` deselected counts confirm an identical test set), each against a freshly started container with `pytest -q -m integration`, and **all five scored 288/288**. This adds MySQL 8.4 to the verified column and re-verifies the `init_command` and system-schema changes on the other four engines. Two concrete issues found and fixed during this round: management-store MySQL connections now run `init_command="SET autocommit=0"` explicitly (matching the business pool, so ORM savepoints work even on engines ignoring the handshake flag), and the demo init SQL starts with `SET NAMES utf8mb4` (preventing UTF-8 double-encoding under a POSIX/cp1252 client locale).
+
+In the first OceanBase re-run of the day, 281 tests passed and 7 failed — all seven stemmed from placing BaseWard's **management store** on OceanBase in the test fixture, where `@@autocommit=1` made credential-issuance `RELEASE SAVEPOINT` fail with `1305`. Adding `init_command="SET autocommit=0"` to management connections fixed it (16/16 targeted re-run passed, then a clean full 288/288 pass). This does **not** change the management-store support statement below (tested management backends remain SQLite, MySQL 8.0 and PostgreSQL 16).
 
 Scope limits that a green run does not cover:
 
@@ -101,8 +105,10 @@ real code path returned `INFORMATION_SCHEMA`, `METRICS_SCHEMA`, `PERFORMANCE_SCH
 TiDB v8.5.0, and `oceanbase` plus `test` on OceanBase CE 4.4.2.1, with nothing on MySQL 8.0.46 or
 MariaDB 11.8.9. Metadata noise, not access: token scopes still applied to anything listed there.
 Since fixed — one lowercase list including `metrics_schema` and `oceanbase`, compared
-case-insensitively — but the fix is asserted by unit tests only. The four engine runs above predate
-it, so "the noise is gone on TiDB and OceanBase" is not yet a measured claim.
+case-insensitively. The 288-test full suite on 2026-12-28 includes that fix and passed in full on
+TiDB, OceanBase and the other three engines; direct assertions for the list and predicate are in
+`tests/unit/test_system_schemas.py` (per-engine "name never appears" assertions remain at unit level,
+so re-check with delta 1 on your own instance when connecting).
 
 ## Why "unverified" is not the same as "unsafe"
 
@@ -193,6 +199,8 @@ MySQL.
 ## How to verify an engine
 
 Verification is running the existing suite against the engine, not writing new assertions:
+
+> **CI automation (since 0.1.0)**: `.github/workflows/compat.yml` ("Engine Compatibility Matrix" in GitHub Actions) runs nightly and on manual `workflow_dispatch` on separate runners, starting MariaDB 11.8, MySQL 8.4, TiDB v8.5.0 and OceanBase CE 4.4.2.1, preparing test credentials via `scripts/wait_mysql.py`, and running the exact `pytest -q -m integration` command below, recording image, commit and result in each job's summary. A pass there means "passed in that CI container setup only" — it does not claim cluster topologies, failover or managed-service specifics. The manual records from 2026-11-09 below are preserved as history; treat new CI runs or entries recorded with the same rigor as the up-to-date evidence. Engines without public runnable images (such as PolarDB) still require self-verification on your own instances using the commands in this section.
 
 ```bash
 cp .env.test.example .env.test      # TEST_DB_HOST/PORT/USER/PASSWORD against the target engine

@@ -66,7 +66,7 @@ def test_registry_record_snapshot_prune() -> None:
 async def test_check_datasource_records_healthy(monkeypatch) -> None:
     monkeypatch.setattr(module, "decrypt_secret", lambda cipher, key: "password")
 
-    async def fake_test(host, port, username, password, database) -> int:
+    async def fake_test(host, port, username, password, database, **kwargs) -> int:
         assert (host, port, username, password, database) == (
             "127.0.0.1",
             3306,

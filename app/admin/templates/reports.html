@@ -13,7 +13,7 @@
     {% if next_run %} · {{ t("reports.next_run", time=next_run.strftime("%Y-%m-%d %H:%M")) }}{% endif %}
   </p>
   {% if not ai_ready %}
-  <p class="muted small">{{ t("reports.not_configured") }}</p>
+  <p class="muted small">{{ t("reports.not_configured") }} <a href="/admin/settings#settings-ai-report">{{ t("reports.go_settings") }}</a></p>
   {% endif %}
   <form method="post" action="/admin/reports/run" class="filter-grid">
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">

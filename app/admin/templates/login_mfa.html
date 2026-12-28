@@ -1,19 +1,25 @@
 {% extends "base.html" %}
+{% block alerts %}{% endblock %}
 {% block content %}
 <div class="auth-wrap">
   <div class="card auth-card">
     <h1 class="auth-title">
       <img class="auth-logo" src="/admin/static/baseward-logo.png" alt="{{ t('app.title') }}" width="1316" height="414">
     </h1>
+    {% if error %}
+    <div class="alert alert-error" role="alert">{{ error }}</div>
+    {% endif %}
     <p class="muted">{{ t("login.mfa_hint") }}</p>
     {% set recovery = request.query_params.get('recovery') == '1' %}
     <form method="post" action="/admin/login/mfa{% if recovery %}?recovery=1{% endif %}" class="stack">
+      <input type="hidden" name="next" value="{{ next_url or '' }}">
       <label class="field">
         <span>{{ t("login.mfa_code") }}</span>
         <input type="text" name="code" autocomplete="one-time-code" inputmode="{{ 'text' if recovery else 'numeric' }}" spellcheck="false" maxlength="32" required autofocus>
       </label>
       <button type="submit" class="btn btn-primary btn-block">{{ t("login.mfa_submit") }}</button>
-      <a href="/admin/login/mfa{% if not recovery %}?recovery=1{% endif %}">{{ t("login.use_totp" if recovery else "login.use_recovery") }}</a>
+      <a href="/admin/login/mfa{% if not recovery %}?recovery=1{% endif %}{% if next_url %}{{ '?' if recovery else '&' }}next={{ next_url|urlencode }}{% endif %}">{{ t("login.use_totp" if recovery else "login.use_recovery") }}</a>
+      <a href="/admin/login">{{ t("login.back") }}</a>
     </form>
   </div>
 </div>

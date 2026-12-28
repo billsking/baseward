@@ -10,6 +10,7 @@ import pytest
 
 from app.clock import utcnow
 from app.db.models import AuditLog
+from app.security.totp import totp_at
 from tests.integration.conftest import admin_login, csrf_from
 
 pytestmark = pytest.mark.integration
@@ -244,6 +245,29 @@ async def test_policy_and_masking_management(env):
     assert missing.status_code == 404
 
 
+async def test_mfa_setup_is_bound_to_original_login(env):
+    csrf = await admin_login(env)
+    setup = "/admin/settings/mfa/setup"
+    confirm = "/admin/settings/mfa/confirm"
+    assert (
+        await env.client.post(
+            setup, data={"_csrf": csrf, "password": env.admin_password}
+        )
+    ).status_code == 303
+    page = await env.client.get(setup)
+    secret = re.search(r'id="mfa-secret" type="text" value="([A-Z2-7]+)"', page.text).group(1)
+    original = env.client.cookies.jar
+    env.client.cookies = {}
+    other_csrf = await admin_login(env)
+    assert (await env.client.get(setup)).status_code == 302
+    denied = await env.client.post(confirm, data={"_csrf": other_csrf, "code": totp_at(secret)})
+    assert denied.headers["location"].endswith("msg=mfa_setup_missing")
+    env.client.cookies = original
+    confirmed = await env.client.post(confirm, data={"_csrf": csrf, "code": totp_at(secret)})
+    assert confirmed.status_code == 303
+    assert confirmed.headers["location"].endswith("msg=mfa_enabled")
+
+
 async def test_token_management(env):
     csrf = await admin_login(env)
 
@@ -251,23 +275,29 @@ async def test_token_management(env):
     assert page.status_code == 200
     assert "tester" in page.text
 
+    form = {"_csrf": csrf, "user_name": "ui-user", "scope_ds_mode": "all", "scope_payload": "{}"}
     created = await env.client.post(
         "/admin/tokens/new",
-        data={"_csrf": csrf, "user_name": "ui-user", "expires_at": "2099-01-01T08:00"},
+        data={**form, "expires_at": "2099-01-01T08:00"},
     )
-    assert created.status_code == 200
-    assert "新 Token 已创建" in created.text
-    match = re.search(r'<code id="new-token">([^<]+)</code>', created.text)
-    assert match is not None, created.text
+    assert created.status_code == 303
+    assert created.headers["location"] == "/admin/tokens"
+    issued = await env.client.get(created.headers["location"])
+    assert issued.status_code == 200
+    assert "新 Token 已创建" in issued.text
+    match = re.search(r'<code id="new-token">([^<]+)</code>', issued.text)
+    assert match is not None, issued.text
     plaintext = match.group(1)
     assert plaintext.startswith("gw_")
+    # The plaintext is shown only once: reloading the list does not repeat it.
+    assert "新 Token 已创建" not in (await env.client.get("/admin/tokens")).text
     principal = await env.services.tokens.authenticate(plaintext)
     assert principal is not None and principal.user_name == "ui-user"
 
     duplicate = await env.client.post(
-        "/admin/tokens/new", data={"_csrf": csrf, "user_name": "ui-user"}
+        "/admin/tokens/new", data=form
     )
-    assert duplicate.status_code == 200
+    assert duplicate.status_code == 400
     assert "已有启用 Token" in duplicate.text
 
     row = next(

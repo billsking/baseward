@@ -14,8 +14,10 @@ keeps the historical message text for existing integrations.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 import re
 from contextvars import ContextVar, Token
+from collections.abc import Iterator
 from typing import Any
 
 from app.i18n.errors import ERROR_MESSAGES, LABELS
@@ -95,11 +97,40 @@ def reset_locale(token: Token) -> None:
     _current_locale.reset(token)
 
 
+@contextmanager
+def using_locale(locale: str | None) -> Iterator[str]:
+    """Run a block under an explicit locale and restore the previous ContextVar afterwards."""
+    token = _current_locale.set(normalize_locale(locale) or DEFAULT_LOCALE)
+    try:
+        yield _current_locale.get()
+    finally:
+        _current_locale.reset(token)
+
+
 def translate_error(text: str) -> str:
     """Translate a catalogued service error or label; unknown text is returned unchanged."""
     if get_locale() == "zh-CN" or not text:
         return text
     return ERROR_MESSAGES.get(text, text)
+
+
+_HEALTH_MSG_RE = re.compile(r"^(连接失败|读取库清单失败)(?:（错误码 (\d+)）)?，请检查地址、账号与网络$")
+
+
+def translate_health_error(text: str | None) -> str:
+    """Translate a cached health-check error at render time using the viewer's locale."""
+    if not text or get_locale() == "zh-CN":
+        return text or ""
+    match = _HEALTH_MSG_RE.match(text)
+    if match:
+        key = (
+            "error.datasource.connection_failed"
+            if match.group(1) == "连接失败"
+            else "error.datasource.list_failed"
+        )
+        detail = t("error.datasource.error_code", errno=match.group(2)) if match.group(2) else ""
+        return t(key, detail=detail)
+    return translate_error(text)
 
 
 def translate_label(label: str) -> str:

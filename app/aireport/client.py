@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass
 
 import httpx
+from app.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -85,9 +86,9 @@ async def complete_chat(
                 response = await client.post(url, json=payload, headers=headers)
             return _parse_completion(response)
         except httpx.TimeoutException:
-            failure = _TransientLLMError("大模型接口请求超时")
+            failure = _TransientLLMError(t("error.llm.timeout"))
         except httpx.HTTPError as exc:
-            failure = _TransientLLMError(f"无法连接大模型接口：{exc.__class__.__name__}")
+            failure = _TransientLLMError(t("error.llm.connect_failed", error_type=exc.__class__.__name__))
         except _TransientLLMError as exc:
             failure = exc
         if attempt >= MAX_ATTEMPTS:
@@ -105,30 +106,30 @@ async def complete_chat(
             failure,
         )
         await asyncio.sleep(delay)
-    raise LLMError(f"{failure}（已重试 {MAX_ATTEMPTS} 次）")
+    raise LLMError(t("error.llm.retry_exhausted", failure=str(failure), count=MAX_ATTEMPTS))
 
 
 def _parse_completion(response: httpx.Response) -> LLMResult:
     detail = response.text[:300].replace("\n", " ")
     if response.status_code in RETRYABLE_STATUS:
         raise _TransientLLMError(
-            f"大模型接口返回 HTTP {response.status_code}：{detail}",
+            t("error.llm.http_status", status=response.status_code, detail=detail),
             retry_after=_retry_after_seconds(response),
         )
     if not 200 <= response.status_code < 300:
-        raise LLMError(f"大模型接口返回 HTTP {response.status_code}：{detail}")
+        raise LLMError(t("error.llm.http_status", status=response.status_code, detail=detail))
     try:
         data = response.json()
     except ValueError as exc:
-        raise LLMError("大模型接口响应不是合法 JSON") from exc
+        raise LLMError(t("error.llm.invalid_json")) from exc
     if not isinstance(data, dict):
-        raise LLMError("大模型接口响应格式异常")
+        raise LLMError(t("error.llm.invalid_shape"))
     error = data.get("error")
     if error:
-        raise LLMError(f"大模型接口返回错误：{_error_text(error)}")
+        raise LLMError(t("error.llm.api_error", detail=_error_text(error)))
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        raise _TransientLLMError("大模型接口响应缺少 choices")
+        raise _TransientLLMError(t("error.llm.missing_choices"))
     choice = choices[0]
     message = choice.get("message")
     message = message if isinstance(message, dict) else {}
@@ -137,13 +138,10 @@ def _parse_completion(response: httpx.Response) -> LLMResult:
         # Reasoning tokens share max_tokens on thinking models: a small budget is spent
         # before the body starts, so the run must fail with a hint instead of "empty".
         if choice.get("finish_reason") == "length":
-            raise LLMError(
-                "大模型输出预算耗尽（finish_reason=length）且未返回正文，"
-                "请缩短回看窗口或自定义提示词后重试"
-            )
+            raise LLMError(t("error.llm.budget_exhausted"))
         if _message_text(message.get("reasoning_content")):
-            raise LLMError("大模型只返回了推理过程，未返回报告正文")
-        raise _TransientLLMError("大模型返回了空内容")
+            raise LLMError(t("error.llm.only_reasoning"))
+        raise _TransientLLMError(t("error.llm.empty_content"))
     usage = data.get("usage") or {}
     return LLMResult(
         content=content[:MAX_RESPONSE_CHARS],

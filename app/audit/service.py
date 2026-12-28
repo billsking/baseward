@@ -410,6 +410,38 @@ class AuditService:
         except Exception:  # noqa: BLE001 - best effort
             logger.exception("设置变更审计写入失败 key=%s", setting_key)
 
+    async def record_admin_account(
+        self,
+        *,
+        action: str,
+        target_username: str,
+        detail: str,
+        actor_username: str,
+        client_ip: str,
+        status: str = "success",
+    ) -> None:
+        """Audit admin-account lifecycle changes and RBAC denials (event_type=admin_account)."""
+        now = utcnow()
+        text = f"{target_username}: {detail}" if target_username else detail
+        row = AuditLog(
+            request_id=str(uuid4()),
+            event_type="admin_account",
+            user_name=(actor_username or "system")[:64],
+            tool=action[:32],
+            status=status,
+            deny_reason=(text[:512] or None),
+            error_message=text if len(text) > 512 else None,
+            client_ip=client_ip[:64] if client_ip else None,
+            created_at=now,
+            finished_at=now,
+        )
+        try:
+            async with self._session_factory() as session:
+                session.add(row)
+                await session.commit()
+        except Exception:  # noqa: BLE001 - best effort
+            logger.exception("管理员账号审计写入失败 action=%s", action)
+
     async def record_ai_report(
         self,
         *,
@@ -672,12 +704,25 @@ class AuditService:
 
     async def cleanup_once(self, now_utc: datetime | None = None) -> int:
         days = await self.get_retention_days()
-        cutoff = (now_utc or utcnow()) - timedelta(days=days)
+        now = now_utc or utcnow()
+        cutoff = now - timedelta(days=days)
         async with self._session_factory() as session:
             await session.execute(delete(AdminLoginEvent).where(AdminLoginEvent.created_at < cutoff))
             await session.execute(
-                update(AdminUser).where(AdminUser.mfa_display_until <= (now_utc or utcnow()))
+                update(AdminUser).where(AdminUser.mfa_display_until <= now)
                 .values(mfa_display_hash=None, mfa_display_cipher=None, mfa_display_until=None)
+            )
+            await session.execute(
+                update(AdminUser)
+                .where(
+                    AdminUser.totp_confirmed_at.is_(None),
+                    AdminUser.totp_secret_cipher.is_not(None),
+                    or_(
+                        AdminUser.totp_setup_until.is_(None),
+                        AdminUser.totp_setup_until <= now,
+                    ),
+                )
+                .values(totp_secret_cipher=None, totp_setup_owner=None, totp_setup_until=None)
             )
             await session.commit()
         deleted = 0

@@ -7,9 +7,11 @@
 <section class="card narrow">
   <div class="card-head"><h2>{{ t("settings.mfa_codes_title") }}</h2></div>
   <p class="muted">{{ t("settings.mfa_codes_hint") }}</p>
-  <pre class="sql report-content">{% for code in codes %}{{ code }}
+  <pre class="sql report-content" id="mfa-codes">{% for code in codes %}{{ code }}
 {% endfor %}</pre>
   <div class="form-actions">
+    <button type="button" class="btn btn-secondary" data-copy-target="mfa-codes">{{ t("common.copy") }}</button>
+    <button type="button" class="btn btn-secondary" data-download-target="mfa-codes" data-download-name="baseward-recovery-codes.txt">{{ t("settings.mfa_download_codes") }}</button>
     <a class="btn btn-primary" href="/admin/settings">{{ t("nav.settings") }}</a>
   </div>
 </section>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from math import ceil
+from datetime import datetime
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
@@ -19,6 +20,12 @@ from app.admin.common import (
     _secured_form,
     _services,
 )
+from app.admin.onetime import (
+    CREDENTIAL_ONCE_COOKIE,
+    clear_once_cookie,
+    set_once_cookie,
+    take_once_cookie,
+)
 from app.admin.rendering import (
     message_context,
 )
@@ -30,6 +37,7 @@ from app.errors import (
     ValidationError,
 )
 from app.i18n import t
+from app.security.admin_rbac import can_grant_unmasked_export
 from app.tokens.scope import UNRESTRICTED
 
 router = APIRouter()
@@ -203,6 +211,8 @@ async def credential_issue(request: Request) -> Response:
     unmask = form.get("unmask") in {"1", "on", "true"}
     client_ip = _client_ip(request)
     error = None
+    if unmask and not can_grant_unmasked_export(session.role):
+        error = t("error.admin.unmask_super_only")
     account = password = None
     if error is None:
         try:
@@ -250,41 +260,107 @@ async def credential_issue(request: Request) -> Response:
     target_database = (
         credential.default_database if credential is not None else database_input
     )
-    host, port = _export_endpoint(services.settings)
-    url = f"mysql+pymysql://{account}:{password}@{host}:{port}/{target_database}"
-    return _page(
-        request,
-        "credentials_issued.html",
+    expires_at = credential.expires_at if credential is not None else utcnow()
+    response = RedirectResponse("/admin/credentials/issued", status_code=303)
+    set_once_cookie(
+        response,
+        CREDENTIAL_ONCE_COOKIE,
         {
-            "session": session,
-            "page_title": t("page.credential_issued"),
             "account": account,
             "password": password,
             "kind": credential.kind if credential is not None else kind,
             "datasource_name": datasource.name,
+            "database": target_database,
             "source_ip": credential.source_ip if credential else "",
             "mask_mode": credential.mask_mode if credential else "inherit",
-            "database": target_database,
-            "database_notice": t("credential.database_notice", db=target_database),
-            "expires_at": credential.expires_at if credential is not None else utcnow(),
-            "mysql_snippet": (
-                f"mysql -h {host} -P {port} -u {account} "
-                f"-p'{password}' {target_database}"
-            ),
-            "pandas_snippet": (
-                'import pandas as pd\n'
-                f'pd.read_sql("SELECT * FROM users LIMIT 100", "{url}")'
-            ),
-            "sqlalchemy_snippet": (
-                "from sqlalchemy import create_engine\n"
-                f'engine = create_engine("{url}")'
-            ),
-            "jdbc_snippet": (
-                f"jdbc:mysql://{host}:{port}/{target_database}"
-                f"?user={account}&password={password}"
-            ),
+            "expires_at": expires_at.isoformat(),
         },
+        services,
     )
+    return response
+
+
+def _issued_page_context(
+    services,
+    *,
+    account: str,
+    password: str,
+    kind: str,
+    datasource_name: str,
+    database: str,
+    source_ip: str,
+    mask_mode: str,
+    expires_at: datetime,
+) -> dict:
+    host, port = _export_endpoint(services.settings)
+    url = f"mysql+pymysql://{account}:{password}@{host}:{port}/{database}"
+    return {
+        "page_title": t("page.credential_issued"),
+        "account": account,
+        "password": password,
+        "kind": kind,
+        "datasource_name": datasource_name,
+        "source_ip": source_ip,
+        "mask_mode": mask_mode,
+        "database": database,
+        "database_notice": t("credential.database_notice", db=database),
+        "expires_at": expires_at,
+        "mysql_snippet": (
+            f"mysql -h {host} -P {port} -u {account} "
+            f"-p'{password}' {database}"
+        ),
+        "pandas_snippet": (
+            'import pandas as pd\n'
+            f'pd.read_sql("SELECT * FROM users LIMIT 100", "{url}")'
+        ),
+        "sqlalchemy_snippet": (
+            "from sqlalchemy import create_engine\n"
+            f'engine = create_engine("{url}")'
+        ),
+        "jdbc_snippet": (
+            f"jdbc:mysql://{host}:{port}/{database}"
+            f"?user={account}&password={password}"
+        ),
+    }
+
+
+@router.get("/credentials/issued")
+async def credential_issued_page(request: Request) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    data = take_once_cookie(request, CREDENTIAL_ONCE_COOKIE, services)
+    if (
+        not data
+        or not isinstance(data.get("account"), str)
+        or not isinstance(data.get("password"), str)
+        or not isinstance(data.get("database"), str)
+    ):
+        response = RedirectResponse("/admin/credentials", status_code=303)
+        if request.cookies.get(CREDENTIAL_ONCE_COOKIE):
+            clear_once_cookie(response, CREDENTIAL_ONCE_COOKIE)
+        return response
+    try:
+        expires_at = datetime.fromisoformat(str(data.get("expires_at") or ""))
+    except ValueError:
+        expires_at = utcnow()
+    context = _issued_page_context(
+        services,
+        account=data["account"],
+        password=data["password"],
+        kind=str(data.get("kind") or CREDENTIAL_KIND_SHORT),
+        datasource_name=str(data.get("datasource_name") or ""),
+        database=data["database"],
+        source_ip=str(data.get("source_ip") or ""),
+        mask_mode=str(data.get("mask_mode") or "inherit"),
+        expires_at=expires_at,
+    )
+    response = _page(
+        request,
+        "credentials_issued.html",
+        {"session": session, **context, **message_context(request)},
+    )
+    clear_once_cookie(response, CREDENTIAL_ONCE_COOKIE)
+    return response
 
 
 @router.get("/credentials/{credential_id}/edit")
