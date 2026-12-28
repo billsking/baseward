@@ -121,15 +121,16 @@ def _run_buffered(port: int, account: str, password: str, sql: str) -> int:
 
 
 async def _upstream_queries(env, needle: str) -> int:
+    # Parallel runs use the same table name in separate business databases.
     # Exclude the diagnostic query itself; MariaDB keeps the previous statement's info on idle connections, so look only at non-Sleep ones.
     async with env.services.session_factory() as session:
         result = await session.execute(
             text(
                 "SELECT COUNT(*) FROM information_schema.processlist "
-                "WHERE info LIKE :needle AND command <> 'Sleep' "
+                "WHERE db = :database AND info LIKE :needle AND command <> 'Sleep' "
                 "AND id <> CONNECTION_ID()"
             ),
-            {"needle": f"%{needle}%"},
+            {"database": env.biz_db, "needle": f"%{needle}%"},
         )
         return int(result.scalar() or 0)
 

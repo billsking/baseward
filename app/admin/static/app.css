@@ -676,7 +676,17 @@ pre.report-content {
 .scope-preview-card h5 { margin: 0 0 2px; font-size: 13px; }
 .scope-preview-card p { margin: 0 0 6px; font-size: 12.5px; color: var(--muted); }
 .scope-preview-tables { display: flex; flex-direction: column; gap: 2px; }
-.scope-preview-line { font-size: 12px; }
+.scope-preview-line { font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
+.scope-diff { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 10px; }
+.scope-diff-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.scope-diff-grid section, .scope-check-result { max-height: 32vh; overflow: auto; overflow-wrap: anywhere; }
+.scope-diff-grid h5 { position: sticky; top: 0; padding: 4px 0; background: white; }
+.scope-diff-grid code, .scope-check-result code { display: block; padding: 3px 0; }
+.scope-check-result { margin-top: 12px; }
+.scope-check-result strong { display: block; margin-bottom: 6px; }
+.scope-check-fields { margin-bottom: 12px; align-items: stretch; }
+.scope-check-fields .field { min-width: 0; }
+.scope-dialog-count:empty { display: none; }
 
 .scope-dialog-open { overflow: hidden; }
 .scope-overlay {

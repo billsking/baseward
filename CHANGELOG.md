@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Token scope previews list individual columns. Editors can compare a draft with the saved
+  grants and check SQL against MCP gateway policies before issuing or changing a token.
+  Simulation reports denials, wildcard rewrites and expected masking without running the SQL.
+
+### Fixed
+
+- Scope expansion prompts now cover switching a table from selected columns to all columns.
+  Narrowing a datasource-wide grant to selected databases or tables no longer triggers a
+  spurious expansion warning.
+
 ## [0.1.0] - 2026-12-28
 
 First minor release after the initial open-source release (`0.0.1`). Packages the credential,

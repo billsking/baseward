@@ -128,16 +128,15 @@ function hydrate(raw) {
     var source = newSource(true);
     var tables = explicitTables.get(id) || [];
     var grants = databaseGrants.get(id) || [];
-    if (rawUnrestricted) {
-      if (rawUnrestricted.indexOf(id) !== -1) {
-        source.tableMode = "all";
-      } else if (tables.length || grants.length) {
-        source.tableMode = "list";
-      } else {
-        source.tableMode = "none";
-      }
+    // Legacy grants imply all tables only when the entire scope has no table entries.
+    if (rawUnrestricted?.includes(id)) {
+      source.tableMode = "all";
+    } else if (tables.length || grants.length) {
+      source.tableMode = "list";
+    } else if (rawUnrestricted || Array.isArray(raw?.unrestricted_databases) || rawTables.length) {
+      source.tableMode = "none";
     } else {
-      source.tableMode = tables.length ? "list" : "all";
+      source.tableMode = "all";
     }
     if (source.tableMode !== "all") {
       source.unrestrictedDatabases = new Set(grants);
@@ -301,7 +300,7 @@ function isExpansion(previous, next) {
     }
   });
   next.allDatabases.forEach(function (_value, key) {
-    if (!previous.allDatabases.has(key)) {
+    if (!previous.allTables.has(Number(key.split(SEP)[0])) && !previous.allDatabases.has(key)) {
       expanded = true;
     }
   });
@@ -316,7 +315,7 @@ function isExpansion(previous, next) {
       return;
     }
     // The original scope granted the whole database: any table or column there was already accessible, so this is not a widening.
-    if (previous.allDatabases.has(databaseKey)) {
+    if (previous.allTables.has(id) || previous.allDatabases.has(databaseKey)) {
       return;
     }
     if (!previous.tables.has(key)) {
@@ -324,7 +323,11 @@ function isExpansion(previous, next) {
       return;
     }
     var previousColumns = previous.tables.get(key);
-    if (previousColumns === null || columns === null) {
+    if (previousColumns === null) {
+      return;
+    }
+    if (columns === null) {
+      expanded = true;
       return;
     }
     columns.forEach(function (name) {

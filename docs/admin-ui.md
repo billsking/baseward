@@ -20,6 +20,18 @@ Token forms become available after the scope picker loads. Choose “All datasou
 for full access. Revalidate an edited import list. Only the latest result is merged into the
 selection you had when the dialog opened. Exchange snapshots the scope after locking the parent token.
 
+**Review a draft before saving.** Super admins and operators can use **Preview** to inspect the
+selected databases, tables and columns. On the edit page, added and removed grants are compared
+with the saved scope loaded by the page. Switching from a whole database to a few tables replaces
+one broad grant with narrower entries. An additional warning identifies changes that expand access.
+
+Choose **Check SQL**, select a datasource and database, and enter one statement. The check assumes
+a valid MCP access credential with the draft scope, including a credential derived from an exchange
+token. It reports gateway denials, wildcard rewrites and expected masking by output position.
+It may read column metadata but never executes the submitted statement or issues a token.
+If a wildcard cannot be resolved reliably, list the columns explicitly and check again.
+Passing the check does not verify login, source IP, upstream permissions or SQL execution.
+
 Complete authenticator setup in the session that started it within five minutes. Start a new
 setup if you had an unfinished enrollment before upgrading.
 

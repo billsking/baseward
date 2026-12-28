@@ -120,6 +120,8 @@ def test_rbac_pure_matrix() -> None:
 
 
 def test_json_admin_path_matching() -> None:
+    assert is_json_admin_path("POST", "/admin/tokens/scope/simulate")
+    assert is_path_allowed(ROLE_OPERATOR, "POST", "/admin/tokens/scope/simulate")
     assert is_json_admin_path("GET", "/admin/credentials/options")
     assert is_json_admin_path("GET", "/admin/tokens/5/scope")
     assert is_json_admin_path("GET", "/admin/datasources/2/databases")
@@ -213,6 +215,11 @@ async def test_admin_lifecycle_and_rbac_end_to_end(tmp_path) -> None:
                 assert r403.status_code == 403
                 assert r403.headers["content-type"].startswith("application/json")
                 assert r403.json()["error"]["code"] == "FORBIDDEN"
+                simulation = await aud_client.post(
+                    "/admin/tokens/scope/simulate", headers={"X-CSRF-Token": aud_csrf}, json={}
+                )
+                assert simulation.status_code == 403
+                assert simulation.json()["error"]["code"] == "FORBIDDEN"
 
                 # Role change invalidates the target's active session immediately.
                 async with services.session_factory() as db:
