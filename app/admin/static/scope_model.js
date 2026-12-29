@@ -58,6 +58,36 @@ function newTableEntry(db, table) {
   };
 }
 
+// Reject damaged templates and incomplete copy responses before hydrate can
+// discard a restriction. A saved global grant always contains three empty lists.
+export function validScopeSnapshot(raw) {
+  if (!Array.isArray(raw?.datasources)) return false;
+  const ids = new Set(raw.datasources);
+  if (raw.datasources.some(id => !Number.isSafeInteger(id) || id <= 0)) return false;
+  if (!ids.size) {
+    return Array.isArray(raw.tables) && !raw.tables.length &&
+      Array.isArray(raw.columns) && !raw.columns.length &&
+      !("unrestricted_tables" in raw) && !("unrestricted_databases" in raw);
+  }
+  const { tables = [], columns = [], unrestricted_tables: sources = [],
+    unrestricted_databases: databases = [] } = raw;
+  if (![tables, columns, sources, databases].every(Array.isArray)) return false;
+  const path = (row, length) => Array.isArray(row) && row.length === length &&
+    ids.has(row[0]) && row.slice(1).every(name => typeof name === "string" && name.trim());
+  if (!sources.every(id => ids.has(id)) || !databases.every(row => path(row, 2))) return false;
+  const allSources = new Set(sources);
+  const allDatabases = new Set(databases.map(row => JSON.stringify(row)));
+  if (databases.some(([id]) => allSources.has(id))) return false;
+  const selected = new Set();
+  for (const row of tables) {
+    if (!path(row, 3) || allSources.has(row[0]) || allDatabases.has(JSON.stringify(row.slice(0, 2)))) {
+      return false;
+    }
+    selected.add(JSON.stringify(row));
+  }
+  return columns.every(row => path(row, 4) && selected.has(JSON.stringify(row.slice(0, 3))));
+}
+
 function hydrate(raw) {
   var sources = new Map();
   var rawDatasources = Array.isArray(raw && raw.datasources)

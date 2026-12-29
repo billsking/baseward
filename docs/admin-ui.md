@@ -23,6 +23,9 @@ selection you had when the dialog opened. Exchange snapshots the scope after loc
 **Select all datasources** preserves the table restrictions on already selected sources, including
 **No table access**. To save a template in **Selected datasources** mode, select at least one
 source. If an older template has an empty selection, applying it leaves your draft unchanged.
+The same applies if a template is damaged or you close the copy dialog before the request
+finishes. If a token's saved grant lists are malformed, authentication fails until an editor
+repairs the scope. Review the replacement carefully before saving.
 
 **Review a draft before saving.** Super admins and operators can use **Preview** to inspect the
 selected databases, tables and columns. On the edit page, added and removed grants are compared

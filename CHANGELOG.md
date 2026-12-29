@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spurious expansion warning.
 - Selecting all datasources preserves existing no-table restrictions. Empty selections
   can no longer be saved or applied as full-access templates.
+- Malformed grant lists now fail validation. Incomplete scope copies and responses that
+  arrive after closing the copy dialog leave the current draft unchanged.
 - SQL simulation accounts for MySQL invisible columns when reporting mask positions for
   wildcard projections. It prefers a datasource with table access in the draft.
 

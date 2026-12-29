@@ -44,7 +44,7 @@ def browser_page():
             html = render(request, "token_edit.html", {
                 "session": {"username": "admin", "csrf": "test"}, "datasources": sources,
                 "token": dict(id=7, user_name="reader", enabled=True),
-                "scope_json": json.dumps(draft),
+                "scope_json": "{" if url.query == "truncated" else json.dumps(draft),
             }).body
             route.fulfill(body=html, content_type="text/html")
         elif url.path == "/admin/credentials/options":
@@ -234,6 +234,69 @@ def test_widening_only_column_grants_requires_confirmation(browser_page):
     assert page.evaluate("tr('scope.all_columns')") in diff.inner_text()
     assert page.evaluate("tr('scope.widening')") in diff.inner_text()
     assert "phone" in diff.inner_text()
+
+
+def test_truncated_scope_disables_editing_instead_of_defaulting_to_global(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit?truncated")
+    assert page.evaluate("tr('scope.invalid_snapshot')") in page.inner_text("[data-scope-form-error]")
+    for selector in ("[data-scope-submit]", "[data-scope-preview]", "[data-scope-simulate]"):
+        assert page.is_disabled(selector)
+    assert not page.is_checked('input[name="scope_ds_mode"][value="all"]')
+
+
+def test_copy_rejects_incomplete_response_and_accepts_valid_retry(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    draft = page.input_value('[name="scope_payload"]')
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.route("**/scope/presets?*", lambda route: route.fulfill(json=dict(
+        page=1, pages=1, tokens=[dict(id=9, user_name="another", enabled=True, summary="global")])))
+    replies = [{}, dict(scope=dict(datasources=[], tables=[], columns=[]))]
+    page.route("**/tokens/9/scope", lambda route: route.fulfill(json=replies.pop(0)))
+    page.click("[data-scope-copy]")
+    page.click(".scope-template-row .btn-secondary")
+    page.locator(".scope-dialog-body [role=alert]").wait_for()
+    assert page.input_value('[name="scope_payload"]') == draft
+    page.click(".scope-template-row .btn-secondary")
+    page.locator(".scope-dialog").wait_for(state="detached")
+    assert page.is_checked('input[name="scope_ds_mode"][value="all"]')
+    assert page.evaluate("tr('scope.widening')") in page.inner_text("[data-scope-diff]")
+
+
+def test_dismissed_copy_cannot_overwrite_a_newer_draft(browser_page):
+    page = browser_page
+    pending = []
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.route("**/scope/presets?*", lambda route: route.fulfill(json=dict(
+        page=1, pages=1, tokens=[dict(id=9, user_name="another", enabled=True, summary="global")])))
+    page.route("**/tokens/9/scope", pending.append)
+    page.click("[data-scope-copy]")
+    with page.expect_request("**/tokens/9/scope"):
+        page.click(".scope-template-row .btn-secondary")
+    page.keyboard.press("Escape")
+    page.check('.scope-ds-checkbox[data-ds="2"]')
+    draft = page.input_value('[name="scope_payload"]')
+    with page.expect_response("**/tokens/9/scope"):
+        pending[0].fulfill(json=dict(scope=dict(datasources=[], tables=[], columns=[])))
+    page.wait_for_load_state("networkidle")
+    assert page.input_value('[name="scope_payload"]') == draft
+    assert "events" in page.inner_text("[data-scope-diff]")
+
+
+def test_malformed_template_does_not_widen_column_access(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    draft = page.input_value('[name="scope_payload"]')
+    invalid = json.loads(draft) | {"columns": None}
+    page.evaluate("""scope => localStorage.setItem('dbgw.scope.templates.v1',
+                   JSON.stringify([{name:'invalid', scope}]))""", invalid)
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    assert page.input_value('[name="scope_payload"]') == draft
+    assert page.locator(".scope-dialog-body [role=alert]").is_visible()
 
 
 def test_legacy_mixed_scope_does_not_widen_unconfigured_source(browser_page):

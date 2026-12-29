@@ -1,6 +1,6 @@
 import { requestJson } from "./scope_api.js";
 import { make, note, setBusy, openDialog, addFootButton } from "./scope_dialog.js";
-import { compareArrays, newSource, hydrate, collectScope, parsePermissions, isExpansion } from "./scope_model.js?v=20261229.1";
+import { compareArrays, newSource, hydrate, collectScope, parsePermissions, isExpansion, validScopeSnapshot } from "./scope_model.js?v=20261229.3";
 import { openSimulation, renderDiff, grantRows, appendRows } from "./scope_review.js?v=20261229.2";
 import { createPickers } from "./scope_pickers.js?v=20261228.1";
 
@@ -573,6 +573,7 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
   }
 
   function openCopyDialog() {
+    var revision = 0;
     var handle = openDialog({
       title: tr("scope.copy_title"),
       subtitle: tr("scope.copy_subtitle"),
@@ -593,8 +594,10 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
     }
 
     function loadPage(page) {
+      var version = ++revision;
       requestJson("/admin/tokens/scope/presets?page=" + page)
         .then(function (data) {
+          if (version !== revision || !handle.overlay.isConnected) return;
           box.textContent = "";
           var tokens = Array.isArray(data.tokens) ? data.tokens : [];
           if (!tokens.length) {
@@ -642,9 +645,12 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
               ) {
                 return;
               }
+              var request = ++revision;
               setBusy(useButton, true);
               requestJson("/admin/tokens/" + token.id + "/scope")
                 .then(function (scopeData) {
+                  if (request !== revision || !handle.overlay.isConnected) return;
+                  if (!validScopeSnapshot(scopeData.scope)) throw new Error(tr("scope.invalid_snapshot"));
                   applyScopeDict(
                     scopeData.scope,
                     token.user_name || "Token #" + token.id
@@ -652,9 +658,10 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
                   handle.close();
                 })
                 .catch(function (error) {
-                  setBusy(useButton, false);
+                  if (request !== revision || !handle.overlay.isConnected) return;
                   setCopyError(tr("scope.copy_failed", { error: error.message }));
-                });
+                })
+                .finally(function () { setBusy(useButton, false); });
             });
             row.appendChild(useButton);
             box.appendChild(row);
@@ -670,6 +677,7 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
           }
         })
         .catch(function (error) {
+          if (version !== revision || !handle.overlay.isConnected) return;
           box.textContent = "";
           box.appendChild(
             note(
@@ -686,7 +694,7 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
     try {
       var raw = window.localStorage.getItem(TEMPLATE_KEY);
       var parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed) ? parsed.filter(item => item && typeof item === "object") : [];
     } catch (error) {
       return [];
     }
@@ -756,17 +764,14 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
           make("strong", "", template.name || tr("scope.untitled"))
         );
         var payload = template.scope || {};
-        // collectScope omits both grant lists for explicit global access.
-        // Older drafts saved with an empty specified selection include them.
-        var fullAccess = [payload.datasources, payload.tables, payload.columns].every(
-          items => Array.isArray(items) && !items.length
-        ) && !("unrestricted_tables" in payload) && !("unrestricted_databases" in payload);
+        var valid = validScopeSnapshot(payload);
+        var fullAccess = valid && !payload.datasources.length;
         var summary = fullAccess ? tr("scope.global") : tr("scope.template_stats", {
           ds: (payload.datasources || []).length,
           tables: (payload.tables || []).length,
           columns: (payload.columns || []).length,
         });
-        info.appendChild(make("span", "muted", summary));
+        info.appendChild(make("span", "muted", valid ? summary : tr("scope.invalid_snapshot")));
         row.appendChild(info);
 
         var useButton = make(
@@ -776,8 +781,9 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
         );
         useButton.type = "button";
         useButton.addEventListener("click", function () {
-          if (!fullAccess && (!Array.isArray(payload.datasources) || !payload.datasources.length)) {
-            setTemplateError(tr("scope.validate_no_ds"));
+          if (!valid) {
+            var empty = Array.isArray(payload.datasources) && !payload.datasources.length;
+            setTemplateError(tr(empty ? "scope.validate_no_ds" : "scope.invalid_snapshot"));
             return;
           }
           if (
@@ -945,6 +951,27 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
     });
   }
 
+  // Validate both snapshots before installing handlers that can change grants.
+  function readSnapshot(text) {
+    var raw = JSON.parse(text);
+    // Only the server can supply the deny-all sentinel for a broken scope.
+    if (raw?.datasources?.length === 1 && raw.datasources[0] === 0) return { datasources: [0] };
+    if (!validScopeSnapshot(raw)) throw new Error(tr("scope.invalid_snapshot"));
+    return raw;
+  }
+
+  var parsedInitial = null;
+  var saved = null;
+  try {
+    var rawInitial = root.getAttribute("data-initial") || "";
+    if (rawInitial || diff) parsedInitial = readSnapshot(rawInitial);
+    if (diff && diff.dataset.saved) saved = readSnapshot(diff.dataset.saved);
+  } catch (error) {
+    root.querySelectorAll("button, input").forEach(control => { control.disabled = true; });
+    showError(tr("scope.invalid_snapshot"));
+    return;
+  }
+
   // ---------------------------------------------------------------- events
 
   root.addEventListener("change", function (event) {
@@ -1102,16 +1129,6 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
 
   readMeta();
 
-  var parsedInitial = null;
-  try {
-    var rawInitial = root.getAttribute("data-initial") || "";
-    if (rawInitial) {
-      parsedInitial = JSON.parse(rawInitial);
-    }
-  } catch (error) {
-    parsedInitial = null;
-  }
-
   var hydrated = hydrate(parsedInitial);
   state.mode = hydrated.mode;
   state.sources = hydrated.sources;
@@ -1121,7 +1138,7 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
   ensureMissingRows();
   var initialPayload = collectScope(state);
   initialKey = scopeSignature(initialPayload);
-  var baseline = diff && diff.dataset.saved ? hydrate(JSON.parse(diff.dataset.saved)) : hydrated;
+  var baseline = saved ? hydrate(saved) : hydrated;
   var savedPayload = diff ? collectScope(baseline) : initialPayload;
   initialPermissions = parsePermissions(savedPayload);
   if (diff) {

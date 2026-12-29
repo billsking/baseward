@@ -531,7 +531,7 @@ async def _scope_request(request: Request) -> dict | JSONResponse:
         return _metadata_error("CSRF_FAILED", "CSRF 校验失败", 400)
     try:
         body = await request.json()
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return _metadata_error("INVALID_ARGUMENT", "请求体不是合法 JSON", 400)
     if not isinstance(body, dict):
         return _metadata_error("INVALID_ARGUMENT", "请求体格式不正确", 400)

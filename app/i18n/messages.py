@@ -1871,6 +1871,10 @@ MESSAGES: dict[str, dict[str, str]] = {
     "js.scope.global": {"zh-CN": "全部数据源 · 全部库表和字段", "en": "All datasources, databases, tables and columns"},
     "js.scope.none": {"zh-CN": "未授权任何表", "en": "No tables granted"},
     "js.scope.broken": {"zh-CN": "授权配置异常，拒绝全部访问", "en": "Invalid scope, all access denied"},
+    "js.scope.invalid_snapshot": {
+        "zh-CN": "授权数据不完整或格式错误，无法应用。请重新加载或选择其他授权。",
+        "en": "Incomplete or invalid grants. Reload the page or select a different scope.",
+    },
     "js.scope.widening": {"zh-CN": "保存后将扩大访问范围", "en": "Saving will expand access"},
     "js.scope.more_rows": {"zh-CN": "继续显示（剩余 {n} 项）", "en": "Show more ({n} left)"},
     "js.scope.preview_subtitle": {
