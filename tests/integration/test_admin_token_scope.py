@@ -7,7 +7,7 @@ import json
 import pytest
 from sqlalchemy import event
 
-from tests.integration.conftest import admin_login
+from tests.integration.conftest import admin_login, business_engine, call_tool, mcp_session
 
 pytestmark = pytest.mark.integration
 
@@ -96,6 +96,35 @@ async def test_scope_simulation_matches_policy_and_never_executes_sql(env):
     assert (await check(write, table))["allowed"]
     assert queries and all("information_schema.columns" in query for query in queries)
     assert len(await env.services.tokens.list_all()) == 1
+
+
+async def test_simulated_mask_positions_match_mysql_star_with_invisible_columns(env):
+    engine = business_engine(env)
+    try:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("ALTER TABLE users ADD COLUMN hidden_note INT INVISIBLE AFTER id")
+    finally:
+        await engine.dispose()
+
+    csrf = await admin_login(env)
+    ds = await env.services.datasources.get_by_name(env.ds_name)
+    sql = "SELECT u.* FROM users u LIMIT 1"
+    response = await env.client.post(
+        "/admin/tokens/scope/simulate", headers={"X-CSRF-Token": csrf},
+        json=dict(datasource_id=ds.id, database=env.biz_db, sql=sql,
+                  scope_payload="{}", scope_ds_mode="all"),
+    )
+    assert response.status_code == 200
+    preview = response.json()
+    assert preview["allowed"] and preview["masking_complete"]
+    async with mcp_session(env) as session:
+        failed, actual = await call_tool(session, "execute_sql", {"datasource": env.ds_name, "sql": sql})
+    assert not failed
+    assert "hidden_note" not in actual["columns"]
+    assert [item["name"] for item in preview["masked"]] == actual["masked_columns"]
+    assert [(item["position"], item["name"]) for item in preview["masked"]] == [
+        (index, name) for index, name in enumerate(actual["columns"], 1) if name in actual["masked_columns"]
+    ]
 
 
 async def test_scope_picker_page_and_metadata(env):

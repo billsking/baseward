@@ -30,7 +30,7 @@ async def _output_names(ast, engine, database: str) -> list[str] | None:
         ):
             return None
         db = table.db or database
-        metadata = await scope_policy.load_columns(engine, {(db, table.name)})
+        metadata = await scope_policy.load_columns(engine, {(db, table.name)}, visible_only=True)
         names = metadata.get((db.lower(), table.name.lower()))
         if not names or len(names) * len(stars) + len(ast.selects) - len(stars) > MAX_PREVIEW_COLUMNS:
             return None

@@ -1,7 +1,7 @@
 import { requestJson } from "./scope_api.js";
 import { make, note, setBusy, openDialog, addFootButton } from "./scope_dialog.js";
 import { compareArrays, newSource, hydrate, collectScope, parsePermissions, isExpansion } from "./scope_model.js?v=20261229.1";
-import { openSimulation, renderDiff, grantRows, appendRows } from "./scope_review.js";
+import { openSimulation, renderDiff, grantRows, appendRows } from "./scope_review.js?v=20261229.2";
 import { createPickers } from "./scope_pickers.js?v=20261228.1";
 
 (function () {
@@ -94,6 +94,7 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
 
   function scopeSignature(payload) {
     return JSON.stringify({
+      mode: state.mode,
       datasources: payload.datasources || [],
       tables: payload.tables || [],
       columns: payload.columns || [],
@@ -488,9 +489,6 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
       }
       var source = ensureSource(meta.id);
       source.selected = true;
-      if (source.tableMode === "none") {
-        source.tableMode = "all";
-      }
     });
     render();
   }
@@ -758,18 +756,17 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
           make("strong", "", template.name || tr("scope.untitled"))
         );
         var payload = template.scope || {};
-        info.appendChild(
-          make(
-            "span",
-            "muted",
-            " " +
-              tr("scope.template_stats", {
-                ds: (payload.datasources || []).length,
-                tables: (payload.tables || []).length,
-                columns: (payload.columns || []).length,
-              })
-          )
-        );
+        // collectScope omits both grant lists for explicit global access.
+        // Older drafts saved with an empty specified selection include them.
+        var fullAccess = [payload.datasources, payload.tables, payload.columns].every(
+          items => Array.isArray(items) && !items.length
+        ) && !("unrestricted_tables" in payload) && !("unrestricted_databases" in payload);
+        var summary = fullAccess ? tr("scope.global") : tr("scope.template_stats", {
+          ds: (payload.datasources || []).length,
+          tables: (payload.tables || []).length,
+          columns: (payload.columns || []).length,
+        });
+        info.appendChild(make("span", "muted", summary));
         row.appendChild(info);
 
         var useButton = make(
@@ -779,6 +776,10 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
         );
         useButton.type = "button";
         useButton.addEventListener("click", function () {
+          if (!fullAccess && (!Array.isArray(payload.datasources) || !payload.datasources.length)) {
+            setTemplateError(tr("scope.validate_no_ds"));
+            return;
+          }
           if (
             !window.confirm(
               tr("scope.confirm_template_apply", {
@@ -835,13 +836,19 @@ import { createPickers } from "./scope_pickers.js?v=20261228.1";
         nameInput.focus();
         return;
       }
+      var payload = collectScope(state);
+      var problem = validatePayload(payload);
+      if (problem) {
+        setTemplateError(problem);
+        return;
+      }
       var templates = readTemplates().filter(function (item) {
         return item.name !== name;
       });
       templates.unshift({
         name: name,
         savedAt: Date.now(),
-        scope: collectScope(state),
+        scope: payload,
       });
       if (writeTemplates(templates)) {
         setTemplateError("");

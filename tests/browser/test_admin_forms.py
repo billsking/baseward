@@ -34,6 +34,9 @@ def browser_page():
                          unrestricted_databases=[[1, "archive"]])
             if url.query == "legacy":
                 draft = dict(datasources=[1, 2], tables=[[1, "sales", "orders"]], columns=[])
+            if url.query == "second":
+                draft = dict(datasources=[1, 2], tables=[], columns=[], unrestricted_tables=[],
+                             unrestricted_databases=[[2, "history"]])
             if url.query == "whole":
                 draft = dict(datasources=[1], unrestricted_tables=[1])
             if url.query == "broken":
@@ -241,6 +244,79 @@ def test_legacy_mixed_scope_does_not_widen_unconfigured_source(browser_page):
     assert current["unrestricted_tables"] == []
     page.click("[data-scope-preview]")
     assert page.evaluate("tr('scope.mode_no_tables')") in page.locator(".scope-preview-card").last.inner_text()
+    page.keyboard.press("Escape")
+    page.click("[data-ds-select-all]")
+    assert json.loads(page.input_value('[name="scope_payload"]')) == current
+    assert page.locator("[data-scope-diff]").is_hidden()
+    page.route("**/tokens/scope/simulate", lambda route: route.fulfill(
+        json=dict(allowed=False, code="DATABASE_DENIED", message="No tables")))
+    page.click("[data-scope-simulate]")
+    page.locator(".scope-dialog select").first.select_option("2")
+    page.fill(".scope-textarea", "SELECT 1")
+    with page.expect_request("**/tokens/scope/simulate") as request:
+        page.click(".scope-dialog-foot .btn-primary")
+    assert json.loads(request.value.post_data_json["scope_payload"]) == current
+
+
+def test_simulation_prefers_an_accessible_source_and_database(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit?second")
+    page.route("**/tokens/scope/databases?datasource_id=2", lambda route: route.fulfill(
+        json=dict(databases=[dict(name="logs"), dict(name="history")])))
+    page.click("[data-scope-simulate]")
+    source, database = page.locator(".scope-dialog select").all()
+    assert source.input_value() == "2"
+    database.locator('option[value="history"]').wait_for(state="attached")
+    assert database.input_value() == "history"
+    # An operator can still select a source without grants to check the denial.
+    source.select_option("1")
+    database.locator('option[value="sales"]').wait_for(state="attached")
+    assert database.input_value() == "sales"
+
+
+def test_empty_selection_cannot_be_saved_as_a_full_access_template(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens")
+    page.click("[data-scope-template]")
+    page.fill(".scope-inline-form input", "draft")
+    page.click(".scope-inline-form .btn-primary")
+    assert page.evaluate("tr('scope.validate_no_ds')") in page.inner_text(".scope-dialog-body")
+    assert not page.locator(".scope-template-row").count()
+
+
+def test_explicit_all_access_template_round_trips_and_warns_on_expansion(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens")
+    page.check('input[name="scope_ds_mode"][value="all"]')
+    page.click("[data-scope-template]")
+    page.fill(".scope-inline-form input", "global")
+    page.click(".scope-inline-form .btn-primary")
+    label = page.evaluate("tr('scope.global')")
+    assert label in page.inner_text(".scope-template-row")
+    page.keyboard.press("Escape")
+    page.check('input[name="scope_ds_mode"][value="specified"]')
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    assert page.is_checked('input[name="scope_ds_mode"][value="all"]')
+    assert label in page.inner_text("[data-scope-diff]")
+    assert page.evaluate("tr('scope.widening')") in page.inner_text("[data-scope-diff]")
+
+
+def test_legacy_empty_template_does_not_replace_the_saved_grants(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    before = page.input_value('[name="scope_payload"]')
+    empty = dict(datasources=[], tables=[], columns=[], unrestricted_tables=[], unrestricted_databases=[])
+    page.evaluate("""scope => localStorage.setItem('dbgw.scope.templates.v1',
+                   JSON.stringify([{name:'empty', scope}]))""", empty)
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    assert page.input_value('[name="scope_payload"]') == before
+    assert page.locator("[data-scope-diff]").is_hidden()
+    assert page.evaluate("tr('scope.validate_no_ds')") in page.inner_text(".scope-dialog-body")
 
 
 def test_replacing_broken_scope_with_full_access_warns_before_saving(browser_page):

@@ -123,7 +123,12 @@ export function openSimulation(sources, payload, mode, csrf) {
   const run = addFootButton(handle, tr("scope.check"), "btn-primary", check);
   const available = sources.filter(item => !item.missing && item.enabled);
   for (const item of available) source.add(new Option(item.name, item.id));
-  const selected = available.find(item => payload.datasources.includes(item.id));
+  // Keep no-table sources selectable for denial checks, but start on a usable grant.
+  const grantedSources = new Set(payload.unrestricted_tables || []);
+  for (const [id] of payload.unrestricted_databases || []) grantedSources.add(id);
+  for (const [id] of payload.tables) grantedSources.add(id);
+  const selected = available.find(item => grantedSources.has(item.id))
+    || available.find(item => payload.datasources.includes(item.id));
   if (selected) source.value = selected.id;
 
   let databaseVersion = 0;

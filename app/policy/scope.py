@@ -67,17 +67,19 @@ class _Frame:
 
 
 async def load_columns(
-    engine: AsyncEngine, tables: set[tuple[str, str]]
+    engine: AsyncEngine, tables: set[tuple[str, str]], *, visible_only: bool = False
 ) -> dict[tuple[str, str], tuple[str, ...]]:
-    """Load column names of the given tables (definition order); keys are lower-cased."""
+    """Load columns in definition order. Only unexpanded MySQL stars omit invisible columns."""
     if not tables:
         return {}
     keys = sorted(tables)
     placeholders = ",".join("(%s,%s)" for _ in keys)
     params = [value for key in keys for value in key]
+    visibility = "AND LOCATE('INVISIBLE', UPPER(extra)) = 0 " if visible_only else ""
     sql = (
         "SELECT table_schema, table_name, column_name FROM information_schema.columns "
         f"WHERE (table_schema, table_name) IN ({placeholders}) "
+        f"{visibility}"
         "ORDER BY table_schema, table_name, ordinal_position"
     )
     async with engine.connect() as conn:

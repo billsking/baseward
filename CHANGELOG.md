@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope expansion prompts now cover switching a table from selected columns to all columns.
   Narrowing a datasource-wide grant to selected databases or tables no longer triggers a
   spurious expansion warning.
+- Selecting all datasources preserves existing no-table restrictions. Empty selections
+  can no longer be saved or applied as full-access templates.
+- SQL simulation accounts for MySQL invisible columns when reporting mask positions for
+  wildcard projections. It prefers a datasource with table access in the draft.
 
 ## [0.1.0] - 2026-12-28
 
