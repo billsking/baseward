@@ -71,9 +71,10 @@ Scope limits that a green run does not cover:
 - The run provisions BaseWard's management schema on the target engine because the suite needs a
   disposable server. That is **not** a support statement for the management database, whose tested
   backends are SQLite, MySQL 8.0 and PostgreSQL 16 — not TiDB or OceanBase.
-- Streaming fixtures once seeded rows with MariaDB's `seq_1_to_N` pseudo-table, which MySQL rejects.
-  They now generate the series with plain `INSERT ... SELECT`, so this suite is engine-neutral and
-  a failure on a non-MySQL engine is a compatibility finding rather than a test bug.
+- Streaming fixtures generate rows with `INSERT ... SELECT` across engines.
+- TiDB v8.5 rejects `INVISIBLE` in column definitions. On TiDB the masking test adds a visible
+  column before `phone` and checks that the simulated positions shift with the real `SELECT u.*`
+  result. Engines with invisible columns also check that the wildcard omits them.
 
 ## Findings from the runs
 

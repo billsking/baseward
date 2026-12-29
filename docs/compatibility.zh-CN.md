@@ -57,7 +57,8 @@ MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 在 `0.1.0
 - TiDB 运行在 **unistore 单机模式**：SQL 层、事务和元数据的行为与文档一致，但真实的 PD/TiKV 拓扑、region 级错误和多节点 DDL 未被演练。
 - 单容器运行不演练复制、故障切换，也不演练引擎自身的权限与租户模型中超出测试账号恰好持有部分的内容。
 - 运行时会在目标引擎上创建 BaseWard 的管理库 schema，因为套件需要一台一次性的服务器。这**不是**对管理库的支持声明——管理库已测试的后端是 SQLite、MySQL 8.0 和 PostgreSQL 16，不是 TiDB 或 OceanBase。
-- 流式夹具曾用 MariaDB 的 `seq_1_to_N` 伪表造数，而 MySQL 拒绝该写法。现在改用普通的 `INSERT ... SELECT` 生成序列，因此本套件是引擎中立的：在非 MySQL 引擎上的失败属于兼容性发现，而不是测试缺陷。
+- 各引擎的流式测试均使用 `INSERT ... SELECT` 生成数据。
+- TiDB v8.5 不支持在列定义中使用 `INVISIBLE`。脱敏测试在 TiDB 的 `phone` 列之前插入一个可见列，验证模拟结果中的脱敏位置与真实 `SELECT u.*` 的结果同步后移。支持隐藏列的引擎还会验证通配符是否排除了隐藏列。
 
 ## 运行中的实测发现
 
