@@ -113,6 +113,8 @@ async def health_loop(services: "Services", stop_event: asyncio.Event) -> None:
         except Exception:  # noqa: BLE001 - a management-store hiccup must not kill the loop
             logger.exception("读取数据源健康检查间隔失败，本轮跳过")
             interval = 0
+        if stop_event.is_set():
+            return
         if interval > 0 and seconds_until_due(interval, last_run, time.monotonic()) <= 0:
             try:
                 await run_round(services, registry)

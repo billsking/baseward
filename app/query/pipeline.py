@@ -60,6 +60,7 @@ class GatewayError(BaseGatewayError):
         request_id: str | None = None,
         datasource: Any | None = None,
         audited: bool = False,
+        database: str | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -68,6 +69,7 @@ class GatewayError(BaseGatewayError):
         self.request_id = request_id
         self.datasource = datasource
         self.audited = audited
+        self.database = database
 
 
 @dataclass(frozen=True)
@@ -194,19 +196,23 @@ async def resolve_datasource(services, principal: Principal, datasource_name: st
                 message += t("error.query.available_datasources_suffix", datasources=available)
             raise GatewayError("DATASOURCE_NOT_FOUND", message)
 
+    check_datasource(datasource, principal.scope)
+    return datasource
+
+
+def check_datasource(datasource, scope) -> None:
     if not datasource.enabled:
         raise GatewayError(
             "DATASOURCE_DISABLED",
             t("error.query.datasource_disabled", name=datasource.name),
             datasource=datasource,
         )
-    if not principal.scope.allows_datasource(datasource.id):
+    if not scope.allows_datasource(datasource.id):
         raise GatewayError(
             "DATASOURCE_DENIED",
             t("error.query.datasource_denied", name=datasource.name),
             datasource=datasource,
         )
-    return datasource
 
 
 async def _database_context(services, datasource) -> tuple[frozenset[str], list]:
@@ -224,6 +230,57 @@ async def database_options(
         sorted(exposed), policies, scope, datasource.id
     )
     return exposed, policies, available
+
+
+async def check_sql_policy(
+    services, datasource, scope, effective_database: str, sql: str, *, channel: str, force_read_only: bool
+) -> tuple[frozenset[str], policy.PolicyDecision]:
+    """Shared pre-audit policy checks for queries and draft scope simulation."""
+    exposed, policies, available = await database_options(services, datasource, scope)
+    available_names = [item.name for item in available]
+
+    if (
+        len(effective_database) > databases.DATABASE_LIMIT
+        or "`" in effective_database
+        or "\x00" in effective_database
+    ):
+        message = t("error.query.database_invalid")
+        raise GatewayError("INVALID_ARGUMENT", message, datasource=datasource)
+    if effective_database not in exposed:
+        message = t("error.query.database_not_exposed", database=effective_database, datasource=datasource.name)
+        if available_names:
+            message += t("error.query.available_dbs_suffix", databases=t("label.list_sep").join(available_names))
+        raise GatewayError("DATABASE_NOT_EXPOSED", message, datasource=datasource, database=effective_database)
+    if effective_database not in available_names:
+        message = t("error.scope.db_denied", database=effective_database)
+        raise GatewayError("DATABASE_DENIED", message, datasource=datasource, database=effective_database)
+
+    read_only_for = databases.effective_read_only(policies)
+    if force_read_only:
+        read_only_for = lambda _database: True  # noqa: E731
+
+    decision = policy.evaluate(
+        sql,
+        default_database=effective_database,
+        read_only_for=read_only_for,
+    )
+    if not decision.allowed:
+        message = decision.message
+        if decision.code == policy.WRITE_ON_READONLY:
+            message = write_denied_message(
+                decision,
+                datasource,
+                policies,
+                channel=channel,
+                force_read_only=force_read_only,
+            )
+        denied_database = (
+            decision.database
+            if decision.code == policy.WRITE_ON_READONLY and decision.database
+            else effective_database
+        )
+        raise GatewayError(decision.code, message, datasource=datasource, database=denied_database)
+    return exposed, decision
 
 
 async def prepare_read(
@@ -315,91 +372,17 @@ async def prepare_read(
         await deny(escape.code, escape.message, escape.datasource)
         raise escape from exc
 
-    exposed, policies, available = await database_options(
-        services, datasource, principal.scope
-    )
     effective_database = (database or "").strip() or datasource.default_database
-    available_names = [item.name for item in available]
-
-    if (
-        len(effective_database) > databases.DATABASE_LIMIT
-        or "`" in effective_database
-        or "\x00" in effective_database
-    ):
-        message = t("error.query.database_invalid")
-        await deny("INVALID_ARGUMENT", message, datasource)
+    try:
+        exposed, decision = await check_sql_policy(
+            services, datasource, principal.scope, effective_database, sql,
+            channel=channel, force_read_only=force_read_only,
+        )
+    except GatewayError as exc:
+        await deny(exc.code, exc.message, datasource, database_name=exc.database)
         raise GatewayError(
-            "INVALID_ARGUMENT",
-            message,
-            request_id=request_id,
-            datasource=datasource,
-            audited=True,
-        )
-    if effective_database not in exposed:
-        message = t("error.query.database_not_exposed", database=effective_database, datasource=datasource.name)
-        if available_names:
-            message += t("error.query.available_dbs_suffix", databases=t("label.list_sep").join(available_names))
-        await deny(
-            "DATABASE_NOT_EXPOSED",
-            message,
-            datasource,
-            database_name=effective_database,
-        )
-        raise GatewayError(
-            "DATABASE_NOT_EXPOSED",
-            message,
-            request_id=request_id,
-            datasource=datasource,
-            audited=True,
-        )
-    if effective_database not in available_names:
-        message = t("error.scope.db_denied", database=effective_database)
-        await deny(
-            "DATABASE_DENIED",
-            message,
-            datasource,
-            database_name=effective_database,
-        )
-        raise GatewayError(
-            "DATABASE_DENIED",
-            message,
-            request_id=request_id,
-            datasource=datasource,
-            audited=True,
-        )
-
-    read_only_for = databases.effective_read_only(policies)
-    if force_read_only:
-        read_only_for = lambda _database: True  # noqa: E731
-
-    decision = policy.evaluate(
-        sql,
-        default_database=effective_database,
-        read_only_for=read_only_for,
-    )
-    if not decision.allowed:
-        message = decision.message
-        if decision.code == policy.WRITE_ON_READONLY:
-            message = write_denied_message(
-                decision,
-                datasource,
-                policies,
-                channel=channel,
-                force_read_only=force_read_only,
-            )
-        denied_database = (
-            decision.database
-            if decision.code == policy.WRITE_ON_READONLY and decision.database
-            else effective_database
-        )
-        await deny(decision.code, message, datasource, database_name=denied_database)
-        raise GatewayError(
-            decision.code,
-            message,
-            request_id=request_id,
-            datasource=datasource,
-            audited=True,
-        )
+            exc.code, exc.message, request_id=request_id, datasource=datasource, audited=True,
+        ) from exc
 
     try:
         await services.audit.start(

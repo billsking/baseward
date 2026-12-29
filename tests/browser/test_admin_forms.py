@@ -22,6 +22,31 @@ def browser_page():
         url = urlsplit(route.request.url)
         if url.path.startswith("/admin/static/") and url.path.endswith(".js"):
             route.fulfill(path=BASE_DIR / "static" / url.path.split("/")[-1], content_type="application/javascript")
+        elif url.path == "/admin/static/app.css":
+            route.fulfill(path=BASE_DIR / "static" / "app.css", content_type="text/css")
+        elif url.path == "/admin/tokens/scope/databases":
+            selected = int(parse_qs(url.query)["datasource_id"][0])
+            route.fulfill(json={"databases": [{"name": sources[selected - 1]["default_database"]}]})
+        elif url.path == "/admin/tokens/7/edit":
+            request = Request(dict(type="http", method="GET", path=url.path, headers=[], query_string=b""))
+            draft = dict(datasources=[1], tables=[[1, "sales", "orders"]],
+                         columns=[[1, "sales", "orders", "phone"]], unrestricted_tables=[],
+                         unrestricted_databases=[[1, "archive"]])
+            if url.query == "legacy":
+                draft = dict(datasources=[1, 2], tables=[[1, "sales", "orders"]], columns=[])
+            if url.query == "second":
+                draft = dict(datasources=[1, 2], tables=[], columns=[], unrestricted_tables=[],
+                             unrestricted_databases=[[2, "history"]])
+            if url.query == "whole":
+                draft = dict(datasources=[1], unrestricted_tables=[1])
+            if url.query == "broken":
+                draft = dict(datasources=[0], tables=[], columns=[])
+            html = render(request, "token_edit.html", {
+                "session": {"username": "admin", "csrf": "test"}, "datasources": sources,
+                "token": dict(id=7, user_name="reader", enabled=True),
+                "scope_json": "{" if url.query == "truncated" else json.dumps(draft),
+            }).body
+            route.fulfill(body=html, content_type="text/html")
         elif url.path == "/admin/credentials/options":
             selected = int(parse_qs(url.query)["datasource_id"][0])
             database = sources[selected - 1]["default_database"]
@@ -109,6 +134,311 @@ def test_token_creation_disabled_when_scope_module_fails(browser_page):
     page.route("**/scope_model.js*", lambda route: route.abort())
     page.goto("http://test.invalid/admin/tokens")
     assert page.locator("[data-scope-submit]").is_disabled()
+
+
+def test_scope_simulation_checks_draft_and_discards_stale_responses(browser_page):
+    page = browser_page
+    requests, pending = [], []
+
+    def respond(route):
+        data = route.request.post_data_json
+        requests.append((route.request.headers["x-csrf-token"], data))
+        if data["sql"] == "SELECT 1" and data["datasource_id"] == 1:
+            pending.append(route)
+        elif data["datasource_id"] == 2:
+            route.fulfill(json=dict(allowed=False, code="DATASOURCE_DENIED", message="out of scope"))
+        else:
+            route.fulfill(json=dict(allowed=True, rewritten=True, masking_complete=True,
+                                    masked=[dict(position=1, name="phone", strategy="mask")]))
+
+    page.route("**/tokens/scope/simulate", respond)
+    page.goto("http://test.invalid/admin/tokens")
+    page.click("[data-scope-simulate]")
+    assert page.locator("[data-scope-form-error]").is_visible()
+    page.check('.scope-ds-checkbox[data-ds="1"]')
+    before = page.input_value('[name="scope_payload"]')
+    page.click("[data-scope-simulate]")
+    run = page.locator(".scope-dialog-foot .btn-primary")
+    result = page.locator(".scope-check-result")
+    assert run.is_disabled()
+    page.fill(".scope-textarea", "SELECT * FROM users")
+    run.click()
+    result.locator("code").wait_for()
+    assert "#1 phone" in result.inner_text()
+    csrf, sent = requests[0]
+    assert csrf == "test" and sent["scope_payload"] == before
+    assert sent["scope_ds_mode"] == "specified" and sent["database"] == "sales"
+    page.fill(".scope-textarea", "SELECT 1")
+    assert not result.inner_text()
+    with page.expect_request("**/tokens/scope/simulate"):
+        run.click()
+    page.locator(".scope-dialog select").first.select_option("2")
+    run.click()
+    result.locator(".scope-note-warning").wait_for()
+    with page.expect_response("**/tokens/scope/simulate"):
+        pending[0].fulfill(json=dict(allowed=True, masking_complete=True, masked=[]))
+    page.wait_for_load_state("networkidle")
+    assert "DATASOURCE_DENIED" in result.inner_text()
+    assert requests[-1][1]["database"] == "logs"
+    page.keyboard.press("Escape")
+    assert page.input_value('[name="scope_payload"]') == before
+
+
+def test_preview_and_diff_show_column_database_and_global_changes(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    diff = page.locator("[data-scope-diff]")
+    assert diff.is_hidden()
+    page.click("[data-scope-preview]")
+    assert "sales.orders · phone" in page.inner_text(".scope-preview")
+    page.keyboard.press("Escape")
+    confirmations = []
+
+    def confirm(dialog):
+        confirmations.append(dialog.message)
+        dialog.dismiss() if len(confirmations) == 2 else dialog.accept()
+
+    page.on("dialog", confirm)
+    scope = dict(datasources=[1], tables=[[1, "sales", "orders"], [1, "sales", "items"]],
+                 columns=[], unrestricted_tables=[], unrestricted_databases=[[1, "new_db"]])
+    page.evaluate("""scope => localStorage.setItem('dbgw.scope.templates.v1',
+                   JSON.stringify([{name:'wider', scope}]))""", scope)
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    added, removed = diff.locator("section").all_inner_texts()
+    assert "new_db" in added and "items" in added and "orders" in added
+    assert "archive" in removed and "phone" in removed
+    assert diff.locator("p.scope-note-warning").is_visible()
+    page.click("[data-scope-submit]")
+    assert len(confirmations) == 2
+    page.check('input[name="scope_ds_mode"][value="all"]')
+    assert page.evaluate("tr('scope.global')") in diff.inner_text()
+    page.click("[data-scope-reset]")
+    assert page.evaluate("tr('scope.global')") in diff.inner_text()
+    page.check('input[name="scope_ds_mode"][value="specified"]')
+    assert page.evaluate("tr('scope.validate_no_ds')") in diff.inner_text()
+
+
+def test_widening_only_column_grants_requires_confirmation(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.evaluate("""() => {
+        const scope = JSON.parse(document.querySelector('[data-scope-picker]').dataset.initial);
+        scope.columns = [];
+        localStorage.setItem('dbgw.scope.templates.v1', JSON.stringify([{name:'all fields', scope}]));
+    }""")
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    diff = page.locator("[data-scope-diff]")
+    assert page.evaluate("tr('scope.all_columns')") in diff.inner_text()
+    assert page.evaluate("tr('scope.widening')") in diff.inner_text()
+    assert "phone" in diff.inner_text()
+
+
+def test_truncated_scope_disables_editing_instead_of_defaulting_to_global(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit?truncated")
+    assert page.evaluate("tr('scope.invalid_snapshot')") in page.inner_text("[data-scope-form-error]")
+    for selector in ("[data-scope-submit]", "[data-scope-preview]", "[data-scope-simulate]"):
+        assert page.is_disabled(selector)
+    assert not page.is_checked('input[name="scope_ds_mode"][value="all"]')
+
+
+def test_copy_rejects_incomplete_response_and_accepts_valid_retry(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    draft = page.input_value('[name="scope_payload"]')
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.route("**/scope/presets?*", lambda route: route.fulfill(json=dict(
+        page=1, pages=1, tokens=[dict(id=9, user_name="another", enabled=True, summary="global")])))
+    replies = [{}, dict(scope=dict(datasources=[], tables=[], columns=[]))]
+    page.route("**/tokens/9/scope", lambda route: route.fulfill(json=replies.pop(0)))
+    page.click("[data-scope-copy]")
+    page.click(".scope-template-row .btn-secondary")
+    page.locator(".scope-dialog-body [role=alert]").wait_for()
+    assert page.input_value('[name="scope_payload"]') == draft
+    page.click(".scope-template-row .btn-secondary")
+    page.locator(".scope-dialog").wait_for(state="detached")
+    assert page.is_checked('input[name="scope_ds_mode"][value="all"]')
+    assert page.evaluate("tr('scope.widening')") in page.inner_text("[data-scope-diff]")
+
+
+def test_dismissed_copy_cannot_overwrite_a_newer_draft(browser_page):
+    page = browser_page
+    pending = []
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.route("**/scope/presets?*", lambda route: route.fulfill(json=dict(
+        page=1, pages=1, tokens=[dict(id=9, user_name="another", enabled=True, summary="global")])))
+    page.route("**/tokens/9/scope", pending.append)
+    page.click("[data-scope-copy]")
+    with page.expect_request("**/tokens/9/scope"):
+        page.click(".scope-template-row .btn-secondary")
+    page.keyboard.press("Escape")
+    page.check('.scope-ds-checkbox[data-ds="2"]')
+    draft = page.input_value('[name="scope_payload"]')
+    with page.expect_response("**/tokens/9/scope"):
+        pending[0].fulfill(json=dict(scope=dict(datasources=[], tables=[], columns=[])))
+    page.wait_for_load_state("networkidle")
+    assert page.input_value('[name="scope_payload"]') == draft
+    assert "events" in page.inner_text("[data-scope-diff]")
+
+
+def test_malformed_template_does_not_widen_column_access(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    draft = page.input_value('[name="scope_payload"]')
+    invalid = json.loads(draft) | {"columns": None}
+    page.evaluate("""scope => localStorage.setItem('dbgw.scope.templates.v1',
+                   JSON.stringify([{name:'invalid', scope}]))""", invalid)
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    assert page.input_value('[name="scope_payload"]') == draft
+    assert page.locator(".scope-dialog-body [role=alert]").is_visible()
+
+
+def test_legacy_mixed_scope_does_not_widen_unconfigured_source(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit?legacy")
+    current = json.loads(page.input_value('[name="scope_payload"]'))
+    assert current["datasources"] == [1, 2]
+    assert current["unrestricted_tables"] == []
+    page.click("[data-scope-preview]")
+    assert page.evaluate("tr('scope.mode_no_tables')") in page.locator(".scope-preview-card").last.inner_text()
+    page.keyboard.press("Escape")
+    page.click("[data-ds-select-all]")
+    assert json.loads(page.input_value('[name="scope_payload"]')) == current
+    assert page.locator("[data-scope-diff]").is_hidden()
+    page.route("**/tokens/scope/simulate", lambda route: route.fulfill(
+        json=dict(allowed=False, code="DATABASE_DENIED", message="No tables")))
+    page.click("[data-scope-simulate]")
+    page.locator(".scope-dialog select").first.select_option("2")
+    page.fill(".scope-textarea", "SELECT 1")
+    with page.expect_request("**/tokens/scope/simulate") as request:
+        page.click(".scope-dialog-foot .btn-primary")
+    assert json.loads(request.value.post_data_json["scope_payload"]) == current
+
+
+def test_simulation_prefers_an_accessible_source_and_database(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit?second")
+    page.route("**/tokens/scope/databases?datasource_id=2", lambda route: route.fulfill(
+        json=dict(databases=[dict(name="logs"), dict(name="history")])))
+    page.click("[data-scope-simulate]")
+    source, database = page.locator(".scope-dialog select").all()
+    assert source.input_value() == "2"
+    database.locator('option[value="history"]').wait_for(state="attached")
+    assert database.input_value() == "history"
+    # An operator can still select a source without grants to check the denial.
+    source.select_option("1")
+    database.locator('option[value="sales"]').wait_for(state="attached")
+    assert database.input_value() == "sales"
+
+
+def test_empty_selection_cannot_be_saved_as_a_full_access_template(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens")
+    page.click("[data-scope-template]")
+    page.fill(".scope-inline-form input", "draft")
+    page.click(".scope-inline-form .btn-primary")
+    assert page.evaluate("tr('scope.validate_no_ds')") in page.inner_text(".scope-dialog-body")
+    assert not page.locator(".scope-template-row").count()
+
+
+def test_explicit_all_access_template_round_trips_and_warns_on_expansion(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens")
+    page.check('input[name="scope_ds_mode"][value="all"]')
+    page.click("[data-scope-template]")
+    page.fill(".scope-inline-form input", "global")
+    page.click(".scope-inline-form .btn-primary")
+    label = page.evaluate("tr('scope.global')")
+    assert label in page.inner_text(".scope-template-row")
+    page.keyboard.press("Escape")
+    page.check('input[name="scope_ds_mode"][value="specified"]')
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    assert page.is_checked('input[name="scope_ds_mode"][value="all"]')
+    assert label in page.inner_text("[data-scope-diff]")
+    assert page.evaluate("tr('scope.widening')") in page.inner_text("[data-scope-diff]")
+
+
+def test_legacy_empty_template_does_not_replace_the_saved_grants(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit")
+    before = page.input_value('[name="scope_payload"]')
+    empty = dict(datasources=[], tables=[], columns=[], unrestricted_tables=[], unrestricted_databases=[])
+    page.evaluate("""scope => localStorage.setItem('dbgw.scope.templates.v1',
+                   JSON.stringify([{name:'empty', scope}]))""", empty)
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    assert page.input_value('[name="scope_payload"]') == before
+    assert page.locator("[data-scope-diff]").is_hidden()
+    assert page.evaluate("tr('scope.validate_no_ds')") in page.inner_text(".scope-dialog-body")
+
+
+def test_replacing_broken_scope_with_full_access_warns_before_saving(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit?broken")
+    diff = page.locator("[data-scope-diff]")
+    assert page.evaluate("tr('scope.validate_no_ds')") in diff.inner_text()
+    page.check('input[name="scope_ds_mode"][value="all"]')
+    assert page.evaluate("tr('scope.broken')") in diff.inner_text()
+    assert page.evaluate("tr('scope.widening')") in diff.inner_text()
+    confirmations = []
+
+    def reject(dialog):
+        confirmations.append(dialog.message)
+        dialog.dismiss()
+
+    page.on("dialog", reject)
+    page.click("[data-scope-submit]")
+    assert confirmations == [page.evaluate("tr('scope.confirm_expand')")]
+
+
+def test_narrowing_whole_source_shows_all_entries_without_expansion(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit?whole")
+    page.on("dialog", lambda dialog: dialog.accept())
+    scope = dict(datasources=[1], tables=[[1, "sales", f"t{i:03}"] for i in range(101)],
+                 unrestricted_tables=[], unrestricted_databases=[[1, "archive"]])
+    scope["columns"] = [[1, "sales", "t100", "<em>phone</em>"]]
+    page.evaluate("""scope => localStorage.setItem('dbgw.scope.templates.v1',
+                   JSON.stringify([{name:'narrower', scope}]))""", scope)
+    page.click("[data-scope-template]")
+    page.click(".scope-template-row .btn-secondary")
+    diff = page.locator("[data-scope-diff]")
+    assert not diff.locator("p.scope-note-warning").count()
+    diff.locator("button").click()
+    assert diff.locator("section").first.locator("code").count() == 102
+    assert not diff.locator("em").count()
+    page.click("[data-scope-preview]")
+    preview = page.locator(".scope-preview")
+    preview.locator("button").click()
+    assert "sales.t100 · <em>phone</em>" in preview.inner_text()
+    assert not preview.locator("em").count()
+
+
+def test_scope_simulation_all_mode_and_uncertain_masking(browser_page):
+    page = browser_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto("http://test.invalid/admin/tokens")
+    page.check('input[name="scope_ds_mode"][value="all"]')
+    page.click("[data-scope-simulate]")
+    page.route("**/tokens/scope/simulate", lambda route: route.fulfill(
+        json=dict(allowed=True, masking_complete=False, masked=[])))
+    page.fill(".scope-textarea", "SELECT * FROM a JOIN b ON a.id=b.id")
+    with page.expect_request("**/tokens/scope/simulate") as req:
+        page.click(".scope-dialog-foot .btn-primary")
+    assert req.value.post_data_json["scope_ds_mode"] == "all"
+    page.locator(".scope-check-result .scope-note-warning").wait_for()
+    assert page.evaluate("tr('scope.unknown_mask')") in page.inner_text(".scope-check-result")
+    assert page.locator(".scope-dialog-body").evaluate("el => el.scrollWidth <= el.clientWidth")
 
 
 def test_scope_import_replaces_previous_validation_and_ignores_late_response(browser_page):

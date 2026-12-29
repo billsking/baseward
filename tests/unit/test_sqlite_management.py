@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
+import sqlite3
 from datetime import timedelta
 from pathlib import Path
 
@@ -81,6 +83,97 @@ async def test_app_boots_without_external_database(sqlite_settings) -> None:
     # The default path lives under a directory that does not exist before the first start.
     assert (settings.management_url.database or "").endswith("/nested/gateway.db")
     assert Path(db_path).exists()
+
+
+async def test_shutdown_releases_sqlite_connections_after_overlapping_reads(
+    sqlite_settings, create_sqlite_app
+) -> None:
+    app = create_sqlite_app(sqlite_settings[0])
+    async with LifespanManager(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # Hold a session while readiness borrows another connection. The fixture
+        # checks that both physical connections close, even when returned to a pool.
+        async with app.state.services.session_factory() as session:
+            assert await session.scalar(text("SELECT count(*) FROM admin_user")) == 1
+            response = await client.get("/readyz")
+            assert response.status_code == 200
+            assert response.json()["checks"]["management_db"] == "ok"
+
+
+async def test_busy_export_port_releases_startup_connections(sqlite_settings, create_sqlite_app) -> None:
+    async with await asyncio.start_server(lambda _, writer: writer.close(), "127.0.0.1", 0) as listener:
+        settings = sqlite_settings[0].model_copy(update={
+            "mysql_export_enabled": True,
+            "mysql_export_host": "127.0.0.1",
+            "mysql_export_port": listener.sockets[0].getsockname()[1],
+        })
+        app = create_sqlite_app(settings)
+        with pytest.raises(OSError):
+            async with LifespanManager(app):
+                pytest.fail("export listener unexpectedly started on an occupied port")
+        assert app.state.export_server is None
+
+
+async def _idle_loop(services, stop_event):
+    await stop_event.wait()
+
+
+async def test_shutdown_during_sqlite_connect_closes_the_handle(sqlite_settings, monkeypatch) -> None:
+    loop = asyncio.get_running_loop()
+    opened = asyncio.Event()
+    closed = asyncio.Event()
+    connect = sqlite3.connect
+
+    class TrackedConnection(sqlite3.Connection):
+        def close(self):
+            super().close()
+            loop.call_soon_threadsafe(closed.set)
+
+    async def connect_on_startup(services, stop_event):
+        def delayed_connect(*args, **kwargs):
+            connection = connect(*args, factory=TrackedConnection, **kwargs)
+            # Hold the raw handle in the driver thread until shutdown starts.
+            loop.call_soon_threadsafe(opened.set)
+            asyncio.run_coroutine_threadsafe(stop_event.wait(), loop).result(timeout=5)
+            return connection
+
+        await services.engine.dispose()  # Force a new connection after schema setup.
+        monkeypatch.setattr(sqlite3, "connect", delayed_connect)
+        async with services.engine.connect() as conn:
+            await conn.exec_driver_sql("SELECT 1")
+
+    monkeypatch.setattr("app.main.cleanup_loop", _idle_loop)
+    monkeypatch.setattr("app.main.health_loop", _idle_loop)
+    monkeypatch.setattr("app.main.report_loop", connect_on_startup)
+    async with LifespanManager(create_app(sqlite_settings[0])):
+        await asyncio.wait_for(opened.wait(), timeout=5)
+    assert closed.is_set()
+
+
+async def test_shutdown_cancels_stalled_worker_and_releases_session(
+    sqlite_settings, create_sqlite_app, monkeypatch
+) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def stalled(services, stop_event):
+        async with services.session_factory() as session:
+            await session.scalar(text("SELECT 1"))
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    monkeypatch.setattr("app.main.BACKGROUND_SHUTDOWN_GRACE_SECONDS", 0)
+    monkeypatch.setattr("app.main.cleanup_loop", _idle_loop)
+    monkeypatch.setattr("app.main.health_loop", stalled)
+    monkeypatch.setattr("app.main.report_loop", _idle_loop)
+    async with LifespanManager(create_sqlite_app(sqlite_settings[0])):
+        await asyncio.wait_for(started.wait(), timeout=5)
+    assert cancelled.is_set()
 
 
 async def test_database_policy_form_survives_disabled_submit_button(sqlite_settings) -> None:

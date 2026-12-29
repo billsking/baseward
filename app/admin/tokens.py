@@ -50,6 +50,7 @@ from app.errors import (
 )
 from app.i18n import t, translate_error
 from app.masking.rules import detect_auto
+from app.query.simulation import simulate
 from app.security.admin_auth import (
     verify_csrf,
 )
@@ -74,7 +75,7 @@ def _parse_scope(form) -> TokenScope:
     mode = form.get("scope_ds_mode", "specified")
     if mode != ("specified" if scope.restricted else "all"):
         raise ValidationError("授权范围格式不正确，请重新选择")
-    return scope
+    return scope if scope.restricted else UNRESTRICTED
 
 
 def _scope_info_summary(scope: TokenScope) -> dict:
@@ -516,8 +517,7 @@ async def token_scope_get(request: Request, token_id: int) -> Response:
     )
 
 
-@router.post("/tokens/scope/resolve")
-async def token_scope_resolve(request: Request) -> Response:
+async def _scope_request(request: Request) -> dict | JSONResponse:
     try:
         session = await _current(request)
     except AdminUnauthorized:
@@ -531,18 +531,56 @@ async def token_scope_resolve(request: Request) -> Response:
         return _metadata_error("CSRF_FAILED", "CSRF 校验失败", 400)
     try:
         body = await request.json()
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return _metadata_error("INVALID_ARGUMENT", "请求体不是合法 JSON", 400)
     if not isinstance(body, dict):
         return _metadata_error("INVALID_ARGUMENT", "请求体格式不正确", 400)
     datasource_id = body.get("datasource_id")
-    items = body.get("items")
     if (
         isinstance(datasource_id, bool)
         or not isinstance(datasource_id, int)
         or datasource_id <= 0
+        or datasource_id > 2**63 - 1
     ):
         return _metadata_error("INVALID_ARGUMENT", "数据源参数不正确", 400)
+    return body
+
+
+@router.post("/tokens/scope/simulate")
+async def token_scope_simulate(request: Request) -> Response:
+    body = await _scope_request(request)
+    if isinstance(body, JSONResponse):
+        return body
+    sql = body.get("sql")
+    database = body.get("database", "")
+    if (
+        not isinstance(sql, str) or not sql.strip() or len(sql) > 65536
+        or not isinstance(database, str) or not isinstance(body.get("scope_payload"), str)
+    ):
+        return _metadata_error("INVALID_ARGUMENT", t("scope.invalid_simulation"), 400)
+    services = _services(request)
+    try:
+        scope = _parse_scope(body)
+        datasource = await services.datasources.get(body["datasource_id"])
+    except ValidationError as exc:
+        return _metadata_error("INVALID_ARGUMENT", str(exc), 400)
+    except NotFound:
+        return _metadata_error("NOT_FOUND", "数据源不存在", 404)
+    try:
+        result = await simulate(services, datasource, scope, database, sql)
+    except Exception as exc:  # Never expose driver errors or the submitted SQL.
+        logger.warning("Scope simulation failed (%s)", type(exc).__name__)
+        return _metadata_error("SIMULATION_FAILED", t("scope.simulation_failed"), 503)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/tokens/scope/resolve")
+async def token_scope_resolve(request: Request) -> Response:
+    body = await _scope_request(request)
+    if isinstance(body, JSONResponse):
+        return body
+    datasource_id = body["datasource_id"]
+    items = body.get("items")
     if not isinstance(items, list) or len(items) > SCOPE_RESOLVE_LIMIT:
         return _metadata_error("INVALID_ARGUMENT", "导入条目过多或格式不正确", 400)
     parsed: list[tuple[str, str, str | None]] = []
@@ -648,8 +686,9 @@ async def token_scope_update(request: Request, token_id: int) -> Response:
     except ValidationError as exc:
         try:
             token = await services.tokens.get(token_id)
+            saved_scope = await services.tokens.scope_for(token_id)
             if scope is None:
-                scope = await services.tokens.scope_for(token_id)
+                scope = saved_scope
         except NotFound as not_found:
             return _not_found(request, not_found)
         return _page(
@@ -661,6 +700,7 @@ async def token_scope_update(request: Request, token_id: int) -> Response:
                 "token": token,
                 "now": utcnow(),
                 "scope_json": scope.to_json(),
+                "saved_scope_json": saved_scope.to_json(),
                 "datasources": await services.datasources.list_all(),
                 "error": str(exc),
             },

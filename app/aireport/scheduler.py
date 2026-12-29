@@ -69,12 +69,16 @@ async def report_loop(services: "Services", stop_event: asyncio.Event) -> None:
             except Exception:
                 logger.exception("AI 报告中断任务清理失败")
             next_cleanup = now + CLEANUP_SECONDS
+        if stop_event.is_set():
+            return
         config: AiReportConfig | None = None
         try:
             config = await services.ai_reports.get_config()
         except Exception:  # noqa: BLE001 - a management-store hiccup must not kill the loop
             logger.exception("读取 AI 报告配置失败，本轮跳过")
 
+        if stop_event.is_set():
+            return
         now_local = datetime.now(SHANGHAI)
         if config is None or not config.enabled:
             cron_expression = None

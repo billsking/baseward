@@ -58,6 +58,36 @@ function newTableEntry(db, table) {
   };
 }
 
+// Reject damaged templates and incomplete copy responses before hydrate can
+// discard a restriction. A saved global grant always contains three empty lists.
+export function validScopeSnapshot(raw) {
+  if (!Array.isArray(raw?.datasources)) return false;
+  const ids = new Set(raw.datasources);
+  if (raw.datasources.some(id => !Number.isSafeInteger(id) || id <= 0)) return false;
+  if (!ids.size) {
+    return Array.isArray(raw.tables) && !raw.tables.length &&
+      Array.isArray(raw.columns) && !raw.columns.length &&
+      !("unrestricted_tables" in raw) && !("unrestricted_databases" in raw);
+  }
+  const { tables = [], columns = [], unrestricted_tables: sources = [],
+    unrestricted_databases: databases = [] } = raw;
+  if (![tables, columns, sources, databases].every(Array.isArray)) return false;
+  const path = (row, length) => Array.isArray(row) && row.length === length &&
+    ids.has(row[0]) && row.slice(1).every(name => typeof name === "string" && name.trim());
+  if (!sources.every(id => ids.has(id)) || !databases.every(row => path(row, 2))) return false;
+  const allSources = new Set(sources);
+  const allDatabases = new Set(databases.map(row => JSON.stringify(row)));
+  if (databases.some(([id]) => allSources.has(id))) return false;
+  const selected = new Set();
+  for (const row of tables) {
+    if (!path(row, 3) || allSources.has(row[0]) || allDatabases.has(JSON.stringify(row.slice(0, 2)))) {
+      return false;
+    }
+    selected.add(JSON.stringify(row));
+  }
+  return columns.every(row => path(row, 4) && selected.has(JSON.stringify(row.slice(0, 3))));
+}
+
 function hydrate(raw) {
   var sources = new Map();
   var rawDatasources = Array.isArray(raw && raw.datasources)
@@ -128,16 +158,15 @@ function hydrate(raw) {
     var source = newSource(true);
     var tables = explicitTables.get(id) || [];
     var grants = databaseGrants.get(id) || [];
-    if (rawUnrestricted) {
-      if (rawUnrestricted.indexOf(id) !== -1) {
-        source.tableMode = "all";
-      } else if (tables.length || grants.length) {
-        source.tableMode = "list";
-      } else {
-        source.tableMode = "none";
-      }
+    // Legacy grants imply all tables only when the entire scope has no table entries.
+    if (rawUnrestricted?.includes(id)) {
+      source.tableMode = "all";
+    } else if (tables.length || grants.length) {
+      source.tableMode = "list";
+    } else if (rawUnrestricted || Array.isArray(raw?.unrestricted_databases) || rawTables.length) {
+      source.tableMode = "none";
     } else {
-      source.tableMode = tables.length ? "list" : "all";
+      source.tableMode = "all";
     }
     if (source.tableMode !== "all") {
       source.unrestrictedDatabases = new Set(grants);
@@ -301,7 +330,7 @@ function isExpansion(previous, next) {
     }
   });
   next.allDatabases.forEach(function (_value, key) {
-    if (!previous.allDatabases.has(key)) {
+    if (!previous.allTables.has(Number(key.split(SEP)[0])) && !previous.allDatabases.has(key)) {
       expanded = true;
     }
   });
@@ -316,7 +345,7 @@ function isExpansion(previous, next) {
       return;
     }
     // The original scope granted the whole database: any table or column there was already accessible, so this is not a widening.
-    if (previous.allDatabases.has(databaseKey)) {
+    if (previous.allTables.has(id) || previous.allDatabases.has(databaseKey)) {
       return;
     }
     if (!previous.tables.has(key)) {
@@ -324,7 +353,11 @@ function isExpansion(previous, next) {
       return;
     }
     var previousColumns = previous.tables.get(key);
-    if (previousColumns === null || columns === null) {
+    if (previousColumns === null) {
+      return;
+    }
+    if (columns === null) {
+      expanded = true;
       return;
     }
     columns.forEach(function (name) {

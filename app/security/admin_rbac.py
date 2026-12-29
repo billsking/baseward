@@ -69,7 +69,7 @@ _JSON_GET_RE = re.compile(
 
 _JSON_POST_RE = re.compile(
     r"^/admin/(?:"
-    r"tokens/scope/resolve"
+    r"tokens/scope/(?:resolve|simulate)"
     r"|datasources/new/databases/refresh"
     r"|datasources/\d+/databases/refresh"
     r")$"

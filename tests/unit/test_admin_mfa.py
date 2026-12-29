@@ -153,9 +153,9 @@ async def _bind_mfa(app, secret: str, *, recovery_codes: list[str] | None = None
         await db.commit()
 
 
-async def test_device_change_requires_totp_then_trusts_the_device(tmp_path) -> None:
+async def test_device_change_requires_totp_then_trusts_the_device(tmp_path, create_sqlite_app) -> None:
     secret = generate_secret()
-    app = create_app(base_settings(tmp_path))
+    app = create_sqlite_app(base_settings(tmp_path))
     async with LifespanManager(app):
         await _bind_mfa(app, secret)
         async with await _client(app) as client:
@@ -193,17 +193,17 @@ async def test_device_change_requires_totp_then_trusts_the_device(tmp_path) -> N
             assert third.status_code == 303
             assert third.headers["location"] == "/admin/login/mfa"
 
-    async with app.state.services.session_factory() as session:
-        events = (
-            await session.scalars(
-                select(AdminLoginEvent).order_by(AdminLoginEvent.id)
-            )
-        ).all()
-        audit = (
-            await session.scalars(
-                select(AuditLog).where(AuditLog.event_type == "admin_login")
-            )
-        ).all()
+        async with app.state.services.session_factory() as session:
+            events = (
+                await session.scalars(
+                    select(AdminLoginEvent).order_by(AdminLoginEvent.id)
+                )
+            ).all()
+            audit = (
+                await session.scalars(
+                    select(AuditLog).where(AuditLog.event_type == "admin_login")
+                )
+            ).all()
     assert [event.status for event in events] == [
         "mfa_challenge",
         "mfa_failed",
@@ -336,8 +336,8 @@ async def test_always_mode_challenges_every_sign_in(tmp_path) -> None:
             assert second.headers["location"] == "/admin/login/mfa"
 
 
-async def test_unbound_account_change_is_allowed_with_audit_note(tmp_path) -> None:
-    app = create_app(base_settings(tmp_path))
+async def test_unbound_account_change_is_allowed_with_audit_note(tmp_path, create_sqlite_app) -> None:
+    app = create_sqlite_app(base_settings(tmp_path))
     async with LifespanManager(app):
         async with await _client(app) as client:
             first = await client.post(
@@ -354,14 +354,14 @@ async def test_unbound_account_change_is_allowed_with_audit_note(tmp_path) -> No
             assert second.status_code == 302
             assert second.headers["location"] == "/admin"
 
-    async with app.state.services.session_factory() as session:
-        rows = (
-            await session.scalars(
-                select(AuditLog)
-                .where(AuditLog.event_type == "admin_login")
-                .order_by(AuditLog.id)
-            )
-        ).all()
+        async with app.state.services.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(AuditLog)
+                    .where(AuditLog.event_type == "admin_login")
+                    .order_by(AuditLog.id)
+                )
+            ).all()
     assert [row.status for row in rows] == ["success", "success"]
     assert [row.deny_reason for row in rows] == [
         "MFA_UNBOUND_DEVICE_CHANGE",
@@ -405,8 +405,8 @@ async def test_pending_binding_is_private_and_expires(tmp_path, monkeypatch):
             assert admin.totp_setup_owner is None and admin.totp_setup_until is None
 
 
-async def test_binding_flow_issues_recovery_codes(tmp_path) -> None:
-    app = create_app(base_settings(tmp_path))
+async def test_binding_flow_issues_recovery_codes(tmp_path, create_sqlite_app) -> None:
+    app = create_sqlite_app(base_settings(tmp_path))
     async with LifespanManager(app):
         async with await _client(app) as client:
             login = await client.post(
@@ -471,8 +471,8 @@ async def test_binding_flow_issues_recovery_codes(tmp_path) -> None:
             again = await client.get("/admin/settings/mfa/codes")
             assert again.status_code == 302
 
-    async with app.state.services.session_factory() as session:
-        admin = await session.scalar(select(AdminUser))
+        async with app.state.services.session_factory() as session:
+            admin = await session.scalar(select(AdminUser))
     assert admin.totp_confirmed_at is not None
     assert admin.totp_setup_owner is None and admin.totp_setup_until is None
     assert admin.mfa_recovery_hashes

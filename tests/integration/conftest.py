@@ -209,11 +209,12 @@ async def sse_lifecycle():
     existing = asyncio.all_tasks()
     yield
     # Only stop the SSE library's loop watcher. Leave other leaked tasks visible.
-    watcher_code = getattr(getattr(sse, "_shutdown_watcher", None), "__code__", None)
-    if watcher_code is None:
-        return
+    watcher_codes = {
+        func.__code__ for name in ("_shutdown_watcher", "_poll_for_shutdown")
+        if hasattr(func := getattr(sse, name, None), "__code__")
+    }
     for task in asyncio.all_tasks() - existing:
-        if getattr(task.get_coro(), "cr_code", None) is watcher_code:
+        if getattr(task.get_coro(), "cr_code", None) in watcher_codes:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task

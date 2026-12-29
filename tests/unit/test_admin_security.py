@@ -137,8 +137,8 @@ async def _client(app) -> httpx.AsyncClient:
     )
 
 
-async def test_failed_logins_lock_and_are_audited(settings) -> None:
-    app = create_app(settings)
+async def test_failed_logins_lock_and_are_audited(settings, create_sqlite_app) -> None:
+    app = create_sqlite_app(settings)
     async with LifespanManager(app):
         async with await _client(app) as client:
             first = await client.post(
@@ -160,14 +160,14 @@ async def test_failed_logins_lock_and_are_audited(settings) -> None:
             )
             assert locked.status_code == 429
 
-    async with app.state.services.session_factory() as session:
-        rows = (
-            await session.scalars(
-                select(AuditLog)
-                .where(AuditLog.event_type == "admin_login")
-                .order_by(AuditLog.id)
-            )
-        ).all()
+        async with app.state.services.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(AuditLog)
+                    .where(AuditLog.event_type == "admin_login")
+                    .order_by(AuditLog.id)
+                )
+            ).all()
     assert len(rows) == 3
     assert {row.status for row in rows} == {"denied"}
     assert all(row.request_id for row in rows)
@@ -179,8 +179,8 @@ async def test_failed_logins_lock_and_are_audited(settings) -> None:
     ]
 
 
-async def test_successful_login_is_audited_and_clears_failures(settings) -> None:
-    app = create_app(settings)
+async def test_successful_login_is_audited_and_clears_failures(settings, create_sqlite_app) -> None:
+    app = create_sqlite_app(settings)
     async with LifespanManager(app):
         async with await _client(app) as client:
             failure = await client.post(
@@ -194,15 +194,14 @@ async def test_successful_login_is_audited_and_clears_failures(settings) -> None
             assert success.status_code == 302
             assert success.headers["location"] == "/admin?msg=unbound_device_change"
 
-    # The failed attempt was cleared, so a new failure does not immediately trigger the lock.
-    async with app.state.services.session_factory() as session:
-        rows = (
-            await session.scalars(
-                select(AuditLog)
-                .where(AuditLog.event_type == "admin_login")
-                .order_by(AuditLog.id)
-            )
-        ).all()
+        async with app.state.services.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(AuditLog)
+                    .where(AuditLog.event_type == "admin_login")
+                    .order_by(AuditLog.id)
+                )
+            ).all()
     assert [row.status for row in rows] == ["denied", "success"]
     assert rows[1].user_name == "admin"
 

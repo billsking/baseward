@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
+import re
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -22,6 +25,7 @@ from app.main import create_app
 from app.security import admin_accounts
 from app.security.admin_auth import authenticate_admin
 from app.security.admin_rbac import ROLE_OPERATOR
+from app.tokens.scope import TokenScope
 
 PG_URL = os.environ.get("TEST_PG_URL", "")
 
@@ -206,3 +210,42 @@ async def test_postgres_full_app_boot_and_admin_login(pg_engine) -> None:
 
         # Clean up tasks started by lifespan cleanly before dropping schema.
         await asyncio.sleep(0)
+
+
+async def test_postgres_scope_simulation_only_changes_grants_on_save(pg_engine, monkeypatch) -> None:
+    # The management database is real. This test needs no upstream MySQL server.
+    monkeypatch.setattr("app.datasources.service.test_connection", AsyncMock())
+    app = create_app(_settings())
+    async with LifespanManager(app, startup_timeout=60), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        services = app.state.services
+        ds = await services.datasources.create(
+            name="warehouse", host="127.0.0.1", port=3306, username="reader",
+            password="test-only", default_database="sales",
+        )
+        saved = TokenScope.from_dict(dict(
+            datasources=[ds.id], tables=[[ds.id, "sales", "users"]],
+            columns=[[ds.id, "sales", "users", "phone"]], unrestricted_tables=[],
+            unrestricted_databases=[[ds.id, "archive"]],
+        ))
+        _, token = await services.tokens.create("pg-scope", saved)
+        url = f"/admin/tokens/{token.id}/scope"
+        login = await client.post(
+            "/admin/login", data={"username": "pg_admin", "password": "pg-admin-pass-123"}
+        )
+        assert login.status_code == 302
+        page = await client.get(f"/admin/tokens/{token.id}/edit")
+        assert page.status_code == 200
+        csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text).group(1)
+        draft = dict(datasources=[ds.id], tables=[], columns=[], unrestricted_tables=[], unrestricted_databases=[])
+        fields = dict(scope_ds_mode="specified", scope_payload=json.dumps(draft))
+        result = await client.post(
+            "/admin/tokens/scope/simulate", headers={"X-CSRF-Token": csrf},
+            json=dict(**fields, datasource_id=ds.id, database="sales", sql="SELECT phone FROM users"),
+        )
+        assert result.status_code == 200
+        assert result.json()["code"] == "DATABASE_DENIED"
+        assert (await client.get(url)).json()["scope"] == saved.to_dict()
+        assert (await client.post(url, data=dict(**fields, _csrf=csrf))).status_code == 302
+        assert (await client.get(url)).json()["scope"] == draft

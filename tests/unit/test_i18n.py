@@ -229,9 +229,8 @@ def test_policy_and_scope_messages_follow_runtime_locale():
         assert policy.evaluate("", default_database="shop", read_only_for=lambda db: False).message == "SQL 不能为空"
 
 
-def test_cron_and_llm_errors_localize_without_cjk_mixing(monkeypatch):
-    import asyncio
-
+@pytest.mark.asyncio
+async def test_cron_and_llm_errors_localize_without_cjk_mixing(monkeypatch):
     from app.aireport import client as llm_client
     from app.aireport.cron import parse_cron
     from app.i18n import using_locale
@@ -263,19 +262,15 @@ def test_cron_and_llm_errors_localize_without_cjk_mixing(monkeypatch):
         assert not CJK.search(wrapped), wrapped
 
         with pytest.raises(llm_client.LLMError) as llm_exc:
-            asyncio.run(
-                llm_client.complete_chat(
-                    credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
-                )
+            await llm_client.complete_chat(
+                credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
             )
         assert not CJK.search(str(llm_exc.value)), str(llm_exc.value)
         # Retry-exhausted message also localizes
         with pytest.raises(llm_client.LLMError) as llm_exc2:
             monkeypatch.setattr(llm_client, "MAX_ATTEMPTS", 2)
-            asyncio.run(
-                llm_client.complete_chat(
-                    credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
-                )
+            await llm_client.complete_chat(
+                credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
             )
         assert "retried 2 times" in str(llm_exc2.value) and not CJK.search(str(llm_exc2.value))
 
@@ -306,7 +301,7 @@ def test_export_wire_errors_follow_mcp_language_not_caller_context():
     assert sess._t("export.concurrent_busy") == "导出通道并发已满，请稍后重试"
 
 
-async def _build_seeded_app(tmp_path, *, mcp_language: str):
+async def _build_seeded_app(tmp_path, *, mcp_language: str, export_port: int):
     import base64
 
     from asgi_lifespan import LifespanManager
@@ -330,6 +325,8 @@ async def _build_seeded_app(tmp_path, *, mcp_language: str):
         admin_mfa_mode="change",
         mcp_language=mcp_language,
         mysql_export_enabled=True,
+        mysql_export_host="127.0.0.1",
+        mysql_export_port=export_port,
         mysql_export_allow_cidrs="127.0.0.0/8",
         mysql_export_advertise_host="127.0.0.1",
         log_level="CRITICAL",
@@ -376,7 +373,7 @@ def _mcp_asgi_factory(app):
 
 
 @pytest.mark.asyncio
-async def test_mcp_runtime_errors_handoff_notice_and_exchange_are_english(tmp_path, monkeypatch):
+async def test_mcp_runtime_errors_handoff_notice_and_exchange_are_english(tmp_path, monkeypatch, unused_tcp_port):
     import json
 
     import httpx
@@ -385,7 +382,7 @@ async def test_mcp_runtime_errors_handoff_notice_and_exchange_are_english(tmp_pa
 
     from app.mcp import pipeline as mcp_pipeline
 
-    cm, app, token, ds_id = await _build_seeded_app(tmp_path, mcp_language="en")
+    cm, app, token, ds_id = await _build_seeded_app(tmp_path, mcp_language="en", export_port=unused_tcp_port)
     try:
         async with streamablehttp_client(
             "http://test/mcp/", headers={"Authorization": f"Bearer {token}"},
@@ -484,11 +481,11 @@ async def test_mcp_runtime_errors_handoff_notice_and_exchange_are_english(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_mcp_chinese_default_unchanged_for_key_errors(tmp_path):
+async def test_mcp_chinese_default_unchanged_for_key_errors(tmp_path, unused_tcp_port):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamablehttp_client
 
-    cm, app, token, _ = await _build_seeded_app(tmp_path, mcp_language="zh")
+    cm, app, token, _ = await _build_seeded_app(tmp_path, mcp_language="zh", export_port=unused_tcp_port)
     try:
         async with streamablehttp_client(
             "http://test/mcp/", headers={"Authorization": f"Bearer {token}"},
@@ -503,13 +500,13 @@ async def test_mcp_chinese_default_unchanged_for_key_errors(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_admin_english_pages_and_invalid_posts_have_no_cjk_leak(tmp_path):
+async def test_admin_english_pages_and_invalid_posts_have_no_cjk_leak(tmp_path, unused_tcp_port):
     import httpx
 
     from app.query import pipeline as qp
     from app.i18n import using_locale
 
-    cm, app, token, ds_id = await _build_seeded_app(tmp_path, mcp_language="en")
+    cm, app, token, ds_id = await _build_seeded_app(tmp_path, mcp_language="en", export_port=unused_tcp_port)
     try:
         svc = app.state.services
         principal = await svc.tokens.authenticate(token)

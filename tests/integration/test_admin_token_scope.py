@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 
 import pytest
+from sqlalchemy import event
 
-from tests.integration.conftest import admin_login
+from tests.integration.conftest import admin_login, business_engine, call_tool, mcp_session
 
 pytestmark = pytest.mark.integration
 
@@ -43,6 +44,87 @@ async def test_scope_picker_metadata_requires_admin(env):
     )
     assert resolved.status_code == 401
     assert resolved.json()["error"]["code"] == "UNAUTHORIZED"
+
+    simulation = await env.client.post("/admin/tokens/scope/simulate", json={})
+    assert simulation.status_code == 401
+    assert simulation.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+async def test_scope_simulation_matches_policy_and_never_executes_sql(env):
+    csrf = await admin_login(env)
+    ds = await env.services.datasources.get_by_name(env.ds_name)
+    draft = _scope_payload(env, ds.id, "users", ["id", "phone"])
+
+    async def check(sql, payload=draft, database=env.biz_db, mode="specified"):
+        response = await env.client.post(
+            "/admin/tokens/scope/simulate", headers={"X-CSRF-Token": csrf},
+            json=dict(datasource_id=ds.id, database=database, sql=sql,
+                      scope_payload=payload, scope_ds_mode=mode),
+        )
+        assert response.status_code == 200, response.text
+        assert "no-store" in response.headers["cache-control"]
+        return response.json()
+
+    engine = await env.services.pool.get(ds)
+    queries = []
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(_, __, statement, *args):
+        queries.append(statement.lower())
+
+    result = await check("SELECT * FROM users")
+    assert result == dict(allowed=True, rewritten=True, masking_complete=True,
+                          masked=[dict(position=2, name="phone", strategy="mask")])
+    unrestricted = json.dumps(dict(datasources=[], unrestricted_tables=[], unrestricted_databases=[]))
+    assert (await check("SELECT id FROM users", unrestricted, mode="all"))["allowed"]
+    assert (await check("SELECT phone AS contact FROM users"))["masked"][0]["name"] == "contact"
+    assert (await check("SELECT email FROM users"))["code"] == "FIELD_DENIED"
+    assert (await check("SELECT * FROM orders"))["code"] == "TABLE_DENIED"
+    assert (await check("SELECT 1", database="outside"))["code"] == "DATABASE_NOT_EXPOSED"
+    assert (await check("SELECT 1", json.dumps({"datasources": [ds.id + 1]})))["code"] == "DATASOURCE_DENIED"
+    none = json.dumps(dict(datasources=[ds.id], unrestricted_tables=[], unrestricted_databases=[]))
+    assert (await check("SELECT 1", none))["code"] == "DATABASE_DENIED"
+    assert (await check("SELECT 1; SELECT 2"))["code"] == "MULTI_STATEMENT"
+    table = _scope_payload(env, ds.id, "users", [])
+    full = await check("SELECT u.* FROM users u", table)
+    assert full["masking_complete"] and any(item["name"] == "phone" for item in full["masked"])
+    complex_result = await check("SELECT * FROM users a JOIN users b ON a.id=b.id", table)
+    assert complex_result["allowed"] and not complex_result["masking_complete"]
+    write = "UPDATE users SET note = 'simulation' WHERE id = 1"
+    assert (await check(write, table))["code"] == "WRITE_ON_READONLY"
+    await env.services.datasources.set_read_only(ds.id, False)
+    assert (await check(write, table))["allowed"]
+    assert queries and all("information_schema.columns" in query for query in queries)
+    assert len(await env.services.tokens.list_all()) == 1
+
+
+async def test_simulated_mask_positions_match_mysql_star_with_invisible_columns(env):
+    engine = business_engine(env)
+    try:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("ALTER TABLE users ADD COLUMN hidden_note INT INVISIBLE AFTER id")
+    finally:
+        await engine.dispose()
+
+    csrf = await admin_login(env)
+    ds = await env.services.datasources.get_by_name(env.ds_name)
+    sql = "SELECT u.* FROM users u LIMIT 1"
+    response = await env.client.post(
+        "/admin/tokens/scope/simulate", headers={"X-CSRF-Token": csrf},
+        json=dict(datasource_id=ds.id, database=env.biz_db, sql=sql,
+                  scope_payload="{}", scope_ds_mode="all"),
+    )
+    assert response.status_code == 200
+    preview = response.json()
+    assert preview["allowed"] and preview["masking_complete"]
+    async with mcp_session(env) as session:
+        failed, actual = await call_tool(session, "execute_sql", {"datasource": env.ds_name, "sql": sql})
+    assert not failed
+    assert "hidden_note" not in actual["columns"]
+    assert [item["name"] for item in preview["masked"]] == actual["masked_columns"]
+    assert [(item["position"], item["name"]) for item in preview["masked"]] == [
+        (index, name) for index, name in enumerate(actual["columns"], 1) if name in actual["masked_columns"]
+    ]
 
 
 async def test_scope_picker_page_and_metadata(env):

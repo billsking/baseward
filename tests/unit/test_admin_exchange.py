@@ -7,6 +7,8 @@ import html
 import json
 import re
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.clock import utcnow
 from app.config import Settings
-from app.db.models import ApiToken, AuditLog, DataSource, ShortCredential
+from app.db.models import ApiToken, AuditLog, DataSource, ShortCredential, TokenScopeRow
 from app.main import create_app
 
 MASTER_KEY = base64.b64encode(b"k" * 32).decode("ascii")
@@ -92,6 +94,58 @@ async def test_token_scope_requires_explicit_unrestricted_selection(env) -> None
         assert response.status_code == 400
         assert "授权范围格式不正确" in response.text
     assert await services.tokens.list_all() == []
+
+
+async def test_scope_simulation_requires_csrf_and_valid_draft(env):
+    _, client, csrf = env
+    url = "/admin/tokens/scope/simulate"
+    body = dict(datasource_id=1, scope_payload="{}", sql="SELECT 1", scope_ds_mode="all")
+    assert (await client.post(url, json=body)).json()["error"]["code"] == "CSRF_FAILED"
+    headers = {"X-CSRF-Token": csrf}
+    for change in (dict(scope_payload=""), dict(scope_payload='{"datasources":false}'),
+                   dict(scope_ds_mode="specified"), dict(sql=" "),
+                   dict(sql="x" * 65537), dict(database=[]), dict(datasource_id=True)):
+        response = await client.post(url, json=body | change, headers=headers)
+        assert response.status_code == 400 and response.json()["error"]["code"] == "INVALID_ARGUMENT"
+    assert (await client.post(url, json=body, headers=headers)).status_code == 404
+
+
+async def test_invalid_saved_grant_lists_deny_authentication_and_show_broken_scope(env):
+    services, client, _ = env
+    secret, token = await services.tokens.create("broken-grants")
+    now = utcnow()
+    async with services.session_factory() as session:
+        session.add(TokenScopeRow(token_id=token.id, scope_json='{"datasources":false}',
+                                  created_at=now, updated_at=now))
+        await session.commit()
+    assert await services.tokens.authenticate(secret) is None
+    response = await client.get(f"/admin/tokens/{token.id}/scope")
+    assert response.json()["scope"]["datasources"] == [0]
+
+
+async def test_scope_simulation_does_not_expose_connection_failures(env, monkeypatch):
+    services, client, csrf = env
+    draft = dict(datasource_id=1, scope_payload="{}", sql="SELECT 'private-input'", scope_ds_mode="all")
+    ds = SimpleNamespace(id=1, name="test", enabled=True, default_database="db", is_read_only=True)
+    monkeypatch.setattr(services.datasources, "get", AsyncMock(return_value=ds))
+    monkeypatch.setattr(services.pool, "get", AsyncMock(side_effect=RuntimeError("private-host")))
+    response = await client.post("/admin/tokens/scope/simulate", json=draft, headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 503 and response.json()["error"]["code"] == "SIMULATION_FAILED"
+    assert "private-" not in response.text
+
+
+async def test_failed_scope_save_preserves_saved_baseline_and_draft(env):
+    services, client, csrf = env
+    await services.tokens.create("original")
+    token = (await services.tokens.list_all())[0]
+    response = await client.post(
+        f"/admin/tokens/{token.id}/scope",
+        data={"_csrf": csrf, "scope_payload": '{"datasources":[999]}', "scope_ds_mode": "specified"},
+    )
+    assert response.status_code == 400
+    for attr, expected in (("saved", []), ("initial", [999])):
+        raw = re.search(fr'data-{attr}="([^"]*)"', response.text).group(1)
+        assert json.loads(html.unescape(raw))["datasources"] == expected
 
 
 async def test_create_exchange_token_forces_require(env) -> None:

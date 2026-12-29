@@ -482,10 +482,9 @@ MESSAGES: dict[str, dict[str, str]] = {
     # Scope picker (server-rendered shell)
     "scope.title": {"zh-CN": "授权范围", "en": "Scope"},
     "scope.hint": {
-        "zh-CN": "分「数据源 → 表 → 字段」三级授权。全部态包含以后新增对象；指定态只包含当前选择。",
+        "zh-CN": "按数据源、库、表和字段授权。选择「全部」会包含以后新增的对象。",
         "en": (
-            "Three levels: datasource → table → column. “All” includes objects added later; "
-            "“selected” includes only the current selection."
+            "Grant access by datasource, database, table and column. “All” includes future objects."
         ),
     },
     "scope.copy": {"zh-CN": "复制范围", "en": "Copy scope"},
@@ -497,6 +496,19 @@ MESSAGES: dict[str, dict[str, str]] = {
     "scope.match_filter": {"zh-CN": "匹配方式", "en": "Match by"},
     "scope.template": {"zh-CN": "模板", "en": "Templates"},
     "scope.preview": {"zh-CN": "查看预览", "en": "Preview"},
+    "scope.simulate": {"zh-CN": "模拟检查 SQL", "en": "Check SQL"},
+    "scope.mask_unresolved": {
+        "zh-CN": "无法安全确定脱敏字段，请明确列出查询字段。",
+        "en": "Cannot safely resolve masking rules. List the selected columns explicitly.",
+    },
+    "scope.invalid_simulation": {
+        "zh-CN": "请检查授权范围、数据库和 SQL，SQL 不能为空或超过 65536 个字符。",
+        "en": "Check the scope and database, and enter 1 to 65,536 characters of SQL.",
+    },
+    "scope.simulation_failed": {
+        "zh-CN": "无法完成检查，请确认数据源连接和字段元数据可用后重试。",
+        "en": "Check failed. Verify the datasource connection and column metadata, then retry.",
+    },
     "scope.reset": {"zh-CN": "重置为全部", "en": "Reset to all"},
     "scope.datasource_scope": {"zh-CN": "数据源范围", "en": "Datasource scope"},
     "scope.all_datasources": {"zh-CN": "全部数据源", "en": "All datasources"},
@@ -1832,13 +1844,46 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "js.scope.preview_list": {"zh-CN": "指定 {n} 张表", "en": "{n} selected tables"},
     "js.scope.preview_title": {"zh-CN": "授权范围预览", "en": "Scope preview"},
+    "js.scope.check": {"zh-CN": "模拟检查 SQL", "en": "Check SQL"},
+    "js.scope.check_error": {"zh-CN": "模拟检查失败，请重试。", "en": "Check failed. Please retry."},
+    "js.scope.no_source": {"zh-CN": "没有已启用的数据源。", "en": "No enabled datasources."},
+    "js.scope.check_hint": {
+        "zh-CN": "按当前草稿模拟有效访问凭证的 MCP 查询。只检查网关策略和脱敏规则，必要时读取字段元数据，不执行输入的 SQL。",
+        "en": "Check gateway policies and masking for an authenticated MCP query using this draft. May read column metadata. Your SQL is never executed.",
+    },
+    "js.scope.source": {"zh-CN": "数据源", "en": "Datasource"},
+    "js.scope.database": {"zh-CN": "数据库", "en": "Database"},
+    "js.scope.allowed": {"zh-CN": "网关策略允许", "en": "Allowed by gateway policy"},
+    "js.scope.denied": {"zh-CN": "网关策略拒绝", "en": "Denied by gateway policy"},
+    "js.scope.rewritten": {"zh-CN": "已按授权范围改写通配符。", "en": "Wildcards rewritten to match the scope."},
+    "js.scope.masked": {"zh-CN": "预计脱敏字段", "en": "Expected masked columns"},
+    "js.scope.no_mask": {"zh-CN": "未命中脱敏规则。", "en": "No masking rules matched."},
+    "js.scope.unknown_mask": {
+        "zh-CN": "无法确定完整的输出字段，请明确列出字段后重新检查脱敏规则。",
+        "en": "Output columns are uncertain. List columns explicitly to check masking.",
+    },
+    "js.scope.strategy_mask": {"zh-CN": "掩码", "en": "Mask"},
+    "js.scope.strategy_null": {"zh-CN": "置空", "en": "Null"},
+    "js.scope.strategy_hash": {"zh-CN": "哈希", "en": "Hash"},
+    "js.scope.diff": {"zh-CN": "与已保存的授权配置对比", "en": "Changes to saved grants"},
+    "js.scope.added": {"zh-CN": "新增授权项（{n}）", "en": "Added grants ({n})"},
+    "js.scope.removed": {"zh-CN": "移除授权项（{n}）", "en": "Removed grants ({n})"},
+    "js.scope.global": {"zh-CN": "全部数据源 · 全部库表和字段", "en": "All datasources, databases, tables and columns"},
+    "js.scope.none": {"zh-CN": "未授权任何表", "en": "No tables granted"},
+    "js.scope.broken": {"zh-CN": "授权配置异常，拒绝全部访问", "en": "Invalid scope, all access denied"},
+    "js.scope.invalid_snapshot": {
+        "zh-CN": "授权数据不完整或格式错误，无法应用。请重新加载或选择其他授权。",
+        "en": "Incomplete or invalid grants. Reload the page or select a different scope.",
+    },
+    "js.scope.widening": {"zh-CN": "保存后将扩大访问范围", "en": "Saving will expand access"},
+    "js.scope.more_rows": {"zh-CN": "继续显示（剩余 {n} 项）", "en": "Show more ({n} left)"},
     "js.scope.preview_subtitle": {
-        "zh-CN": "这是保存后 Token 实际可访问的范围。",
-        "en": "The effective access this token will have after saving.",
+        "zh-CN": "以下为当前授权草稿。实际访问还受数据源状态、开放库和查询策略限制。",
+        "en": "Draft grants are subject to datasource availability, exposed databases and query policies.",
     },
     "js.scope.preview_all": {
-        "zh-CN": "全部数据源 · 全部表 · 全部字段（包含以后新增的对象）。",
-        "en": "All datasources · all tables · all columns (including objects added later).",
+        "zh-CN": "全部数据源 · 全部开放库 · 全部表 · 全部字段（包含以后新增的对象）。",
+        "en": "All datasources, exposed databases, tables and columns, including future objects.",
     },
     "js.scope.preview_no_ds": {
         "zh-CN": "尚未选择任何数据源。",

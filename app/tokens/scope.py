@@ -331,18 +331,20 @@ class TokenScope:
     def from_dict(cls, data: object) -> "TokenScope":
         if not isinstance(data, dict):
             raise ValueError("授权范围格式错误")
-        raw_datasources = data.get("datasources") or []
-        raw_tables = data.get("tables") or []
-        raw_columns = data.get("columns") or []
+        # A missing list has legacy semantics. A malformed list must never be
+        # converted to an empty one, which can mean unrestricted access.
+        raw_datasources = data.get("datasources", [])
+        raw_tables = data.get("tables", [])
+        raw_columns = data.get("columns", [])
         raw_unrestricted = data.get("unrestricted_tables")
         raw_unrestricted_databases = data.get("unrestricted_databases")
         if not isinstance(raw_datasources, list):
             raise ValueError("数据源授权格式错误")
         if not isinstance(raw_tables, list) or not isinstance(raw_columns, list):
             raise ValueError("表或字段授权格式错误")
-        if raw_unrestricted is not None and not isinstance(raw_unrestricted, list):
+        if "unrestricted_tables" in data and not isinstance(raw_unrestricted, list):
             raise ValueError("全部表授权格式错误")
-        if raw_unrestricted_databases is not None and not isinstance(
+        if "unrestricted_databases" in data and not isinstance(
             raw_unrestricted_databases, list
         ):
             raise ValueError("库级全部表授权格式错误")
@@ -411,7 +413,7 @@ class TokenScope:
     def from_json(cls, raw: str) -> "TokenScope":
         try:
             data = json.loads(raw)
-        except (TypeError, json.JSONDecodeError) as exc:
+        except (TypeError, json.JSONDecodeError, RecursionError) as exc:
             raise ValueError("授权范围 JSON 无法解析") from exc
         return cls.from_dict(data)
 
