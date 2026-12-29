@@ -98,11 +98,19 @@ async def test_scope_simulation_matches_policy_and_never_executes_sql(env):
     assert len(await env.services.tokens.list_all()) == 1
 
 
-async def test_simulated_mask_positions_match_mysql_star_with_invisible_columns(env):
+async def test_simulated_mask_positions_match_star_after_adding_column(env):
     engine = business_engine(env)
     try:
         async with engine.begin() as conn:
-            await conn.exec_driver_sql("ALTER TABLE users ADD COLUMN hidden_note INT INVISIBLE AFTER id")
+            # TiDB 8.5 rejects INVISIBLE. A visible column shifts the first masked
+            # field by one, so we can still check star expansion against live MCP.
+            version = (await conn.exec_driver_sql("SELECT VERSION()")).scalar_one()
+            if "tidb" in version.lower():
+                await conn.exec_driver_sql("ALTER TABLE users ADD COLUMN extra_note INT AFTER id")
+                expected_start = ["id", "extra_note", "phone"]
+            else:
+                await conn.exec_driver_sql("ALTER TABLE users ADD COLUMN hidden_note INT INVISIBLE AFTER id")
+                expected_start = ["id", "phone"]
     finally:
         await engine.dispose()
 
@@ -121,6 +129,8 @@ async def test_simulated_mask_positions_match_mysql_star_with_invisible_columns(
         failed, actual = await call_tool(session, "execute_sql", {"datasource": env.ds_name, "sql": sql})
     assert not failed
     assert "hidden_note" not in actual["columns"]
+    assert actual["columns"][: len(expected_start)] == expected_start
+    assert "phone" in actual["masked_columns"]
     assert [item["name"] for item in preview["masked"]] == actual["masked_columns"]
     assert [(item["position"], item["name"]) for item in preview["masked"]] == [
         (index, name) for index, name in enumerate(actual["columns"], 1) if name in actual["masked_columns"]

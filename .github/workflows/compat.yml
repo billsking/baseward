@@ -75,14 +75,15 @@ jobs:
             image: oceanbase/oceanbase-ce:4.4.2.1-101000022026050611
             internal_port: 2881
             boot_user: root@test
-            boot_password: ""
+            # The image uses the empty password during its time-zone import.
+            # Let it set the final tenant password *after* initialization, then
+            # use that password for readiness rather than racing the installer.
+            boot_password: Root@12345
             run_user: root@test
-            # OceanBase password policy rejects simple passwords such as 'root' (errno 1819).
             run_password: Root@12345
-            docker_args: "-e MODE=mini --privileged"
+            docker_args: "-e MODE=mini -e OB_TENANT_PASSWORD --privileged"
             image_cmd: ""
-            # Tenant test root starts with an empty password; OceanBase requires a literal user name in ALTER USER.
-            boot_sql: "ALTER USER root IDENTIFIED BY 'Root@12345'"
+            boot_sql: ""
             run_sql: "SET GLOBAL ob_query_timeout = 600000000"
             wait_timeout: 600
 
@@ -111,9 +112,12 @@ jobs:
           IMAGE: ${{ matrix.image }}
           INTERNAL_PORT: ${{ matrix.internal_port }}
           EXTRA_ARGS: ${{ matrix.docker_args }}
+          IMAGE_CMD: ${{ matrix.image_cmd }}
+          OB_TENANT_PASSWORD: ${{ matrix.run_password }}
         run: |
-          # shellcheck disable=SC2086
-          docker run -d --name baseward-engine -p 3306:${INTERNAL_PORT} ${EXTRA_ARGS} "${IMAGE}"
+          read -ra flags <<< "$EXTRA_ARGS"
+          read -ra args <<< "$IMAGE_CMD"
+          docker run -d --name baseward-engine -p "127.0.0.1:3306:${INTERNAL_PORT}" "${flags[@]}" "${IMAGE}" "${args[@]}"
           docker ps --filter name=baseward-engine
 
       - name: Wait for engine and apply test credentials/session prerequisites

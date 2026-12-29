@@ -10,8 +10,8 @@ If you are about to point the gateway at real data, read section 4 "Known limita
 
 | Version | Security updates |
 | --- | --- |
-| Latest minor release (currently `v0.1.x`, including `0.1.0`) | Supported |
-| Earlier releases (including `0.0.1`) | No separate backports; upgrade |
+| [Latest released minor version](https://github.com/billsking/baseward/releases/latest) and its patches | Supported |
+| Earlier minor versions | Upgrade to receive security fixes. No separate backports. |
 
 Before `1.0.0` the project is in early public `0.x` development: minor upgrades can carry breaking changes such as environment variable renames. Read the Upgrade notes for the target release in `CHANGELOG.md` before upgrading.
 

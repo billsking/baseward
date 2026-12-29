@@ -11,8 +11,10 @@ Two claims are kept apart on purpose:
 - **Policy verification** — default-deny, four-level token scopes, masking and fail-closed audit
   have actually been executed against that engine and asserted in tests.
 
-MySQL 8.0, MySQL 8.4, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4 satisfy both today: each has a
-recorded 288/288 pass of the full integration suite on current `0.1.0` code (see below). OceanBase needs one setting raised first
+MySQL 8.0, MySQL 8.4, MariaDB 11.8, TiDB v8.5 and OceanBase CE 4.4 each have a recorded
+288/288 pass on the `0.1.0` snapshot below. For later commits, check [MySQL 8.0 CI](https://github.com/billsking/baseward/actions/workflows/ci.yml)
+and the [four-engine matrix](https://github.com/billsking/baseward/actions/workflows/compat.yml).
+OceanBase needs one setting raised first
 (`ob_query_timeout`, see the findings); the others without a run (MySQL 5.7, PolarDB, etc.) are expected to work but unverified.
 
 ## Status
@@ -69,9 +71,10 @@ Scope limits that a green run does not cover:
 - The run provisions BaseWard's management schema on the target engine because the suite needs a
   disposable server. That is **not** a support statement for the management database, whose tested
   backends are SQLite, MySQL 8.0 and PostgreSQL 16 — not TiDB or OceanBase.
-- Streaming fixtures once seeded rows with MariaDB's `seq_1_to_N` pseudo-table, which MySQL rejects.
-  They now generate the series with plain `INSERT ... SELECT`, so this suite is engine-neutral and
-  a failure on a non-MySQL engine is a compatibility finding rather than a test bug.
+- Streaming fixtures generate rows with `INSERT ... SELECT` across engines.
+- TiDB v8.5 rejects `INVISIBLE` in column definitions. On TiDB the masking test adds a visible
+  column before `phone` and checks that the simulated positions shift with the real `SELECT u.*`
+  result. Engines with invisible columns also check that the wildcard omits them.
 
 ## Findings from the runs
 
@@ -215,8 +218,12 @@ four-level token scopes, result masking, and fail-closed audit. Engines that pas
 `ENGINE=InnoDB`, `utf8mb4 COLLATE`), so an engine that rejects that DDL fails at setup. Treat a
 setup failure as a compatibility finding, not a test bug.
 
-Two environment prerequisites are worth checking before blaming the engine:
+Check the test environment before diagnosing an engine failure.
 
+- **OceanBase initialization.** With the pinned 4.4.2.1 container, configure
+  `OB_TENANT_PASSWORD` at startup and probe with that password. The tenant can accept
+  connections before time-zone import finishes. Changing the password during this
+  interval can cause the installer to exit and interrupt the suite.
 - **A monotonic clock.** OceanBase's election and timer wheel refuse to run when the clock steps
   backwards: the observer logged `OB_CLOCK_OUT_OF_ORDER` (`-6201`) and the sys tenant could never
   elect a leader, which surfaces as `Server is initializing` forever rather than as a clear error.

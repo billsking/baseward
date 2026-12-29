@@ -138,7 +138,8 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 | 能力 | 说明 |
 |---|---|
 | 五个 MCP 工具 | `list_datasources`、`describe_datasource`、`search_objects`、`execute_sql`、`issue_export_credential` |
-| Token 授权 | 数据源 → 库 → 表 → 字段四级；任一层留空表示该层全部，但任何「全部」都不越过数据源的可访问库；`SELECT *` 自动改写为允许字段 |
+| Token 授权 | 数据源 → 库 → 表 → 字段四级。授权不超出数据源的可访问库。已选数据源可以设为「无表权限」。有字段限制时，`SELECT *` 会自动改写为允许的字段。 |
+| [保存前核对权限](docs/admin-ui.zh-CN.md) | 预览具体字段，对比新增和移除的授权项，模拟 MCP 策略判断与脱敏结果。模拟不会执行输入的 SQL。 |
 | SQL 策略 | AST 默认拒绝：DDL、`GRANT`、`CALL`、多语句、锁读、`INTO OUTFILE`、可执行注释（`/*! ... */`）、无 `WHERE` 写（含恒真条件）；`UPDATE`/`DELETE` 的 JOIN 子查询也会做授权校验 |
 | 多库数据源 | 一个数据源暴露同实例多个库；可用库 = 可访问库 ∩ 已授权库；读写按库独立判定 |
 | 数据源健康检查 | 按可配置周期用 `SELECT 1` 探测所有启用的数据源；管理端显示健康 / 异常 / 未检查、检查时间与耗时，探测结果只作展示，不影响查询 |

@@ -9,7 +9,7 @@ BaseWard 说的是 **MySQL 线协议和 MySQL SQL 方言**。任何能按该协�
 - **协议兼容** —— BaseWard 能连接、读取元数据并流式返回结果。
 - **策略验证** —— 默认拒绝、四级 Token 作用域、脱敏与 fail-closed 审计确实在该引擎上执行过，并在测试中做了断言。
 
-MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 今天同时满足这两点：在 `0.1.0` 当前代码上各有 288/288 全量通过的留档运行（见下表）。OceanBase 需要先调高一项设置（`ob_query_timeout`，见实测发现）；其余引擎（MySQL 5.7、PolarDB 等）预期可用，但未验证。
+MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 在 `0.1.0` 快照上各有 288/288 全量通过的记录（见下表）。后续提交的结果请查阅 [MySQL 8.0 CI](https://github.com/billsking/baseward/actions/workflows/ci.yml) 和[四引擎兼容性矩阵](https://github.com/billsking/baseward/actions/workflows/compat.yml)。OceanBase 需要先调高 `ob_query_timeout`（见实测发现）。其余引擎（MySQL 5.7、PolarDB 等）预期可用，但未验证。
 
 ## 状态
 
@@ -57,7 +57,8 @@ MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 今天同�
 - TiDB 运行在 **unistore 单机模式**：SQL 层、事务和元数据的行为与文档一致，但真实的 PD/TiKV 拓扑、region 级错误和多节点 DDL 未被演练。
 - 单容器运行不演练复制、故障切换，也不演练引擎自身的权限与租户模型中超出测试账号恰好持有部分的内容。
 - 运行时会在目标引擎上创建 BaseWard 的管理库 schema，因为套件需要一台一次性的服务器。这**不是**对管理库的支持声明——管理库已测试的后端是 SQLite、MySQL 8.0 和 PostgreSQL 16，不是 TiDB 或 OceanBase。
-- 流式夹具曾用 MariaDB 的 `seq_1_to_N` 伪表造数，而 MySQL 拒绝该写法。现在改用普通的 `INSERT ... SELECT` 生成序列，因此本套件是引擎中立的：在非 MySQL 引擎上的失败属于兼容性发现，而不是测试缺陷。
+- 各引擎的流式测试均使用 `INSERT ... SELECT` 生成数据。
+- TiDB v8.5 不支持在列定义中使用 `INVISIBLE`。脱敏测试在 TiDB 的 `phone` 列之前插入一个可见列，验证模拟结果中的脱敏位置与真实 `SELECT u.*` 的结果同步后移。支持隐藏列的引擎还会验证通配符是否排除了隐藏列。
 
 ## 运行中的实测发现
 
@@ -109,8 +110,9 @@ pytest -q -m integration            # needs CREATE/DROP DATABASE on the test acc
 
 `tests/integration/conftest.py` 用 MySQL DDL（`AUTO_INCREMENT`、`ENGINE=InnoDB`、`utf8mb4 COLLATE`）创建夹具，因此拒绝这些 DDL 的引擎会在 setup 阶段失败。请把 setup 失败当作兼容性发现，而不是测试缺陷。
 
-在归咎于引擎之前，有两项环境前提值得检查：
+排查引擎故障前，先检查测试环境。
 
+- **OceanBase 初始化。** 启动指定的 4.4.2.1 容器时，设置 `OB_TENANT_PASSWORD`，并用该密码检查就绪状态。时区数据导入完成前，租户就可能接受连接。此时修改密码可能导致安装程序退出，打断测试。
 - **单调时钟。** 时钟回拨时，OceanBase 的选举与时间轮会拒绝运行：observer 记录了 `OB_CLOCK_OUT_OF_ORDER`（`-6201`），sys 租户始终选不出 leader，表现为永远停在 `Server is initializing`，而不是一个明确的错误。在 WSL2 下，`systemd-timesyncd` 每次轮询都把时钟往回拨（364 条 `Time jumped backwards` 内核消息）；禁用它之后，同一个镜像 50 s 即启动完成。在断定某引擎不兼容之前，先检查 `dmesg` 里有没有时钟回跳。
 - **引擎侧语句配额。** 流式夹具用一条语句造 200 000 行数据，OceanBase 默认 10 s 的 `ob_query_timeout` 会中止它。为本次运行调高该值并记录下来，这样一次全绿运行就不是靠悄悄改动引擎默认值买来的。
 

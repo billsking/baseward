@@ -158,7 +158,8 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 | Capability | What it does |
 |---|---|
 | Five MCP tools | `list_datasources`, `describe_datasource`, `search_objects`, `execute_sql`, `issue_export_credential` |
-| Token scopes | datasource → database → table → column; an empty level means everything at that level, never beyond the datasource's exposed databases; `SELECT *` is rewritten to the allowed columns |
+| Token scopes | Datasource → database → table → column. Grants stay within exposed databases. A selected datasource can have no table access. Column restrictions rewrite `SELECT *` to allowed fields. |
+| [Review grants before saving](docs/admin-ui.md) | Preview columns, compare added and removed grants, and simulate MCP policy decisions and masking without executing the submitted SQL. |
 | SQL policy | AST default deny: DDL, `GRANT`, `CALL`, multi-statement, locking reads, `INTO OUTFILE`, executable comments (`/*! ... */`), and writes without `WHERE` (always-true predicates included); subqueries in `UPDATE`/`DELETE` join predicates are scope-checked |
 | Multi-database | one datasource exposes several schemas; usable = exposed ∩ authorized; read/write is decided per database |
 | Datasource health | every enabled datasource is probed with `SELECT 1` on a configurable interval; the admin console shows healthy / unhealthy / not checked with the check time and latency, and a failure never gates queries |

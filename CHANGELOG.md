@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
+Review a token's permissions before saving. Super admins and operators can inspect
+the draft, compare it with the saved grants and check a sample MCP query. Changes
+take effect only after a successful save.
+
 ### Added
 
 - Token scope previews list individual columns. Editors can compare a draft with the saved
@@ -24,6 +30,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arrive after closing the copy dialog leave the current draft unchanged.
 - SQL simulation accounts for MySQL invisible columns when reporting mask positions for
   wildcard projections. It prefers a datasource with table access in the draft.
+- Shutdown gives in-flight background work up to one second to finish before cancellation,
+  preventing SQLite handles from being abandoned during normal rapid shutdown. Failed
+  startup also releases the management database when the export port is occupied.
+
+### Upgrade notes (0.1.0 → 0.2.0)
+
+- Back up the management database and keep the same master key. No schema migration,
+  environment variable changes or token rotation are required.
+- Valid legacy scopes with omitted lists still work. Explicitly malformed lists, including
+  `null` in place of an array, now block authentication. Check affected tokens in the
+  admin console and repair their grants before retrying. Recreate invalid browser templates.
+- Simulation may read upstream column metadata. A policy pass does not verify the
+  caller's credentials, source IP, upstream privileges or successful SQL execution.
+- To roll back, restore the 0.1.0 application with the same database and key. Saved
+  changes persist. Repair or disable malformed scopes first because the older version
+  may interpret them more broadly.
 
 ## [0.1.0] - 2026-12-28
 

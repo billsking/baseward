@@ -6,8 +6,7 @@ across MySQL, MariaDB, TiDB and OceanBase. Uses pymysql from requirements-dev.tx
 
 Examples:
     python scripts/wait_mysql.py --port 3306 --user root --password root
-    python scripts/wait_mysql.py --user root@test --password '' \
-        --exec-sql "ALTER USER root IDENTIFIED BY 'root'" \
+    python scripts/wait_mysql.py --user root@test --password "$OB_TENANT_PASSWORD" \
         --exec-sql "SET GLOBAL ob_query_timeout = 600000000"
 """
 
