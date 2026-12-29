@@ -101,6 +101,20 @@ async def test_shutdown_releases_sqlite_connections_after_overlapping_reads(
             assert response.json()["checks"]["management_db"] == "ok"
 
 
+async def test_busy_export_port_releases_startup_connections(sqlite_settings, create_sqlite_app) -> None:
+    async with await asyncio.start_server(lambda _, writer: writer.close(), "127.0.0.1", 0) as listener:
+        settings = sqlite_settings[0].model_copy(update={
+            "mysql_export_enabled": True,
+            "mysql_export_host": "127.0.0.1",
+            "mysql_export_port": listener.sockets[0].getsockname()[1],
+        })
+        app = create_sqlite_app(settings)
+        with pytest.raises(OSError):
+            async with LifespanManager(app):
+                pytest.fail("export listener unexpectedly started on an occupied port")
+        assert app.state.export_server is None
+
+
 async def _idle_loop(services, stop_event):
     await stop_event.wait()
 

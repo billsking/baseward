@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
@@ -107,11 +107,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     mcp = build_mcp(services, metrics)
     # Must run before mounting: session_manager is created lazily and raises RuntimeError afterwards.
     mcp_app = mcp.streamable_http_app()
-    export_server = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal export_server
         logger.info("管理库后端：%s", resolved.management_summary)
         if resolved.management_backend == "sqlite":
             logger.warning(
@@ -119,47 +117,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "生产环境建议改用 MySQL/PostgreSQL，并可设置 "
                 "GATEWAY_AUDIT_REQUIRE_SERVER_BACKEND=true 强制校验"
             )
-        # A local SQLite file has no network transient to wait out; fail fast on a bad path.
-        attempts = 1 if resolved.management_backend == "sqlite" else 30
-        await wait_for_db(services.engine, attempts=attempts)
-        await ensure_schema(services.engine)
-        async with services.session_factory() as session:
-            await seed_admin(session, resolved)
-        # Freeze startup-time objects to avoid gen2 full-heap scans under concurrency (hundred-millisecond pauses).
-        gc.collect()
-        gc.freeze()
+        # Register cleanup before opening the database so startup failures also dispose it.
+        async with AsyncExitStack() as stack:
+            stack.push_async_callback(services.close)
+            attempts = 1 if resolved.management_backend == "sqlite" else 30
+            await wait_for_db(services.engine, attempts=attempts)
+            await ensure_schema(services.engine)
+            async with services.session_factory() as session:
+                await seed_admin(session, resolved)
+            # Freeze startup objects to avoid full-heap scans under concurrency.
+            gc.collect()
+            gc.freeze()
 
-        stop_event = asyncio.Event()
-        cleanup_task = asyncio.create_task(cleanup_loop(services, stop_event))
-        health_task = asyncio.create_task(health_loop(services, stop_event))
-        report_task = asyncio.create_task(report_loop(services, stop_event))
-        if resolved.mysql_export_enabled:
-            # Import the protocol layer only when enabled; a disabled process carries no mysql-mimic patches.
-            from app.mysql.server import build_export_server, start as start_export
+            if resolved.mysql_export_enabled:
+                # Bind before launching background work. A busy port must abort startup.
+                from app.mysql.server import build_export_server, start as start_export, stop as stop_export
 
-            export_server = build_export_server(services)
-            app.state.export_server = export_server
-            # Startup failures such as a busy port propagate; no degradation.
-            await start_export(export_server)
-            logger.info(
-                "MySQL 导出通道已监听 %s:%s",
-                resolved.mysql_export_host,
-                resolved.mysql_export_port,
-            )
-        logger.info("BaseWard 启动完成")
-        try:
+                export_server = build_export_server(services)
+                await start_export(export_server)
+                stack.push_async_callback(stop_export, export_server)
+                app.state.export_server = export_server
+                logger.info(
+                    "MySQL 导出通道已监听 %s:%s",
+                    resolved.mysql_export_host,
+                    resolved.mysql_export_port,
+                )
+
+            stop_event = asyncio.Event()
+            cleanup_task = asyncio.create_task(cleanup_loop(services, stop_event))
+            health_task = asyncio.create_task(health_loop(services, stop_event))
+            report_task = asyncio.create_task(report_loop(services, stop_event))
+            stack.push_async_callback(_stop_background_tasks, stop_event, cleanup_task, health_task, report_task)
             async with mcp.session_manager.run():
+                logger.info("BaseWard 启动完成")
                 yield
-        finally:
-            try:
-                await _stop_background_tasks(stop_event, cleanup_task, health_task, report_task)
-            finally:
-                if export_server is not None:
-                    from app.mysql.server import stop as stop_export
-
-                    await stop_export(export_server)
-                await services.close()
-            logger.info("BaseWard 已停止")
+        logger.info("BaseWard 已停止")
 
     app = FastAPI(title="BaseWard", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.add_middleware(_McpPathNormalizer)
@@ -184,6 +176,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/healthz")
     async def healthz() -> JSONResponse:
         allow = await services.export_allowlist.snapshot()
+        export_server = app.state.export_server
         export_status = {
             "enabled": resolved.mysql_export_enabled,
             # Report the listening socket's actual state instead of echoing config: a mismatch means startup went wrong.
