@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
@@ -39,6 +39,20 @@ from app.security.mcp_auth import BearerAuthMiddleware
 from app.services import Services
 
 logger = logging.getLogger(__name__)
+BACKGROUND_SHUTDOWN_GRACE_SECONDS = 1.0
+
+
+async def _stop_background_tasks(stop_event: asyncio.Event, *tasks: asyncio.Task[None]) -> None:
+    # Cancelling aiosqlite while its worker opens a handle can orphan it before
+    # the pool takes ownership. Let the loops finish their current work first.
+    stop_event.set()
+    _, pending = await asyncio.wait(tasks, timeout=BACKGROUND_SHUTDOWN_GRACE_SECONDS)
+    for task in pending:
+        task.cancel()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+            raise result
 
 
 def _admin_login_next(request: Request) -> str:
@@ -137,21 +151,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             async with mcp.session_manager.run():
                 yield
         finally:
-            stop_event.set()
-            cleanup_task.cancel()
-            health_task.cancel()
-            report_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await cleanup_task
-            with suppress(asyncio.CancelledError):
-                await health_task
-            with suppress(asyncio.CancelledError):
-                await report_task
-            if export_server is not None:
-                from app.mysql.server import stop as stop_export
+            try:
+                await _stop_background_tasks(stop_event, cleanup_task, health_task, report_task)
+            finally:
+                if export_server is not None:
+                    from app.mysql.server import stop as stop_export
 
-                await stop_export(export_server)
-            await services.close()
+                    await stop_export(export_server)
+                await services.close()
             logger.info("BaseWard 已停止")
 
     app = FastAPI(title="BaseWard", docs_url=None, redoc_url=None, lifespan=lifespan)

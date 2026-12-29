@@ -53,7 +53,7 @@ async def cleanup_loop(services: "Services", stop_event: asyncio.Event) -> None:
     The catch-up keeps retention enforced on processes that restart more often than once
     per day; the persisted timestamp prevents every replica from re-running it at boot.
     """
-    if await services.audit.cleanup_due():
+    if await services.audit.cleanup_due() and not stop_event.is_set():
         await _run_cleanups(services)
     while not stop_event.is_set():
         try:

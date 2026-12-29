@@ -229,9 +229,8 @@ def test_policy_and_scope_messages_follow_runtime_locale():
         assert policy.evaluate("", default_database="shop", read_only_for=lambda db: False).message == "SQL 不能为空"
 
 
-def test_cron_and_llm_errors_localize_without_cjk_mixing(monkeypatch):
-    import asyncio
-
+@pytest.mark.asyncio
+async def test_cron_and_llm_errors_localize_without_cjk_mixing(monkeypatch):
     from app.aireport import client as llm_client
     from app.aireport.cron import parse_cron
     from app.i18n import using_locale
@@ -263,19 +262,15 @@ def test_cron_and_llm_errors_localize_without_cjk_mixing(monkeypatch):
         assert not CJK.search(wrapped), wrapped
 
         with pytest.raises(llm_client.LLMError) as llm_exc:
-            asyncio.run(
-                llm_client.complete_chat(
-                    credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
-                )
+            await llm_client.complete_chat(
+                credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
             )
         assert not CJK.search(str(llm_exc.value)), str(llm_exc.value)
         # Retry-exhausted message also localizes
         with pytest.raises(llm_client.LLMError) as llm_exc2:
             monkeypatch.setattr(llm_client, "MAX_ATTEMPTS", 2)
-            asyncio.run(
-                llm_client.complete_chat(
-                    credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
-                )
+            await llm_client.complete_chat(
+                credentials=creds, system_prompt="s", user_prompt="u", timeout_seconds=1, max_tokens=10
             )
         assert "retried 2 times" in str(llm_exc2.value) and not CJK.search(str(llm_exc2.value))
 
