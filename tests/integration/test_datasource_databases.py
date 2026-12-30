@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from app.errors import ValidationError
 from app.tokens.scope import TableRef, TokenScope
 from tests.integration.conftest import admin_login
 
@@ -217,6 +218,66 @@ async def test_edit_refresh_uses_form_values_when_saved_connection_is_broken(env
         data={"_csrf": csrf, "host": env.db_host, "port": "abc", "username": env.db_user},
     )
     assert incomplete.status_code == 400
+
+
+async def test_legacy_writable_default_retains_policy_when_annotated(env):
+    service = env.services.datasources
+    args = dict(name="legacy-remarks", host=env.db_host, port=env.db_port,
+                username=env.db_user, password=env.db_password, default_database=env.biz_db)
+    ds = await service.create(**args)
+    await service.set_read_only(ds.id, False)
+    await service.update(ds.id, **args, databases=[env.biz_db, "report"],
+                         database_remarks={env.biz_db: "业务"})
+    policies = {p.name: p for p in await service.list_databases(ds.id)}
+    assert not policies[env.biz_db].is_read_only
+    assert policies["report"].is_read_only
+    await admin_login(env)
+    params = {"datasource_id": ds.id, "database": env.biz_db}
+    for endpoint, key in (("tables", "database"), ("databases", "name")):
+        response = await env.client.get(f"/admin/tokens/scope/{endpoint}", params=params)
+        assert response.status_code == 200
+        rows = {row[key]: row for row in response.json()["databases"]}
+        assert rows[env.biz_db]["description"] == "业务"
+        assert "description" not in rows.get("report", {})
+
+
+async def test_database_remarks_round_trip_and_validation(env):
+    service = env.services.datasources
+    args = dict(
+        name="remark-ds",
+        host=env.db_host,
+        port=env.db_port,
+        username=env.db_user,
+        password=env.db_password,
+        default_database=env.biz_db,
+        databases=[env.biz_db, "report"],
+        remark="数据源备注",
+    )
+    with pytest.raises(ValidationError):
+        await service.create(**args, database_remarks={env.biz_db: "字" * 257})
+    assert await service.get_by_name(args["name"]) is None
+
+    ds = await service.create(
+        **args, database_remarks={env.biz_db: "  业务  ", "report": "字" * 256}
+    )
+    assert ds.remark == "数据源备注"
+    await service.set_read_only(ds.id, False)
+    await service.set_database_read_only(ds.id, "report", False)
+    await service.update(ds.id, **args)
+    policies = {p.name: p for p in await service.list_databases(ds.id)}
+    assert policies[env.biz_db].remark == "业务"
+    assert policies["report"].remark == "字" * 256
+
+    await service.update(
+        ds.id, **{**args, "databases": None}, database_remarks={"report": "报表"}
+    )
+    await service.update(ds.id, **args, database_remarks={env.biz_db: ""})
+    with pytest.raises(ValidationError):
+        await service.update(ds.id, **args, database_remarks={"outside": "非法"})
+    policies = {p.name: p for p in await service.list_databases(ds.id)}
+    assert policies[env.biz_db].remark is None
+    assert policies["report"].remark == "报表"
+    assert not policies["report"].is_read_only
 
 
 async def test_database_names_are_validated(env):

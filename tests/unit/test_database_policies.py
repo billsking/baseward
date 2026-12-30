@@ -97,15 +97,15 @@ async def test_list_exposed_empty() -> None:
 
 async def test_load_policies_merges_datasource_switch() -> None:
     factory = FakeFactory()
-    factory.row_sets = [[("main", 0, 0), ("report", 1, 0)]]
+    factory.row_sets = [[("main", 0, 0, None), ("report", 1, 0, "报表")]]
     policies = await load_policies(factory, 7)
     assert policies == [
         DatabasePolicy("main", False),
-        DatabasePolicy("report", True),
+        DatabasePolicy("report", True, "报表"),
     ]
 
     readonly = FakeFactory()
-    readonly.row_sets = [[("main", 0, 1), ("report", 0, 1)]]
+    readonly.row_sets = [[("main", 0, 1, None), ("report", 0, 1, "报表")]]
     assert all(p.is_read_only for p in await load_policies(readonly, 7))
     params = list(readonly.statements[0].compile().params.values())
     assert 7 in params
@@ -203,6 +203,33 @@ async def test_sync_on_save_adds_keeps_and_deletes() -> None:
     assert added.name == "report"
     assert added.is_read_only == 1
     assert added.datasource_id == 7
+
+
+async def test_sync_remarks_preserves_omitted_values_and_writable_policy() -> None:
+    factory = FakeFactory()
+    main = _row("main", 0)
+    main.remark = "保留"
+    report = _row("report", 0)
+    report.remark = "清空"
+    factory.row_sets = [[main, report]]
+    await sync_on_save(
+        factory, 7, ["main", "report", "new"], "main",
+        database_remarks={"report": "  ", "new": "  新库  "},
+    )
+    assert main.remark == "保留"
+    assert main.updated_at == _NOW
+    assert report.remark is None
+    assert report.is_read_only == 0
+    assert factory.added[0].remark == "新库"
+    assert factory.added[0].is_read_only == 1
+
+
+@pytest.mark.parametrize("remarks", [{"other": "x"}, {"main": "字" * 257}, {"main": 1}])
+async def test_sync_on_save_rejects_invalid_remarks(remarks) -> None:
+    factory = FakeFactory()
+    with pytest.raises(ValidationError):
+        await sync_on_save(factory, 7, ["main"], "main", database_remarks=remarks)
+    assert factory.commits == 0
 
 
 async def test_sync_on_save_rejects_default_database_outside_selection() -> None:

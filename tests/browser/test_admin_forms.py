@@ -24,9 +24,21 @@ def browser_page():
             route.fulfill(path=BASE_DIR / "static" / url.path.split("/")[-1], content_type="application/javascript")
         elif url.path == "/admin/static/app.css":
             route.fulfill(path=BASE_DIR / "static" / "app.css", content_type="text/css")
+        elif url.path == "/admin/datasources/1/edit":
+            request = Request(dict(type="http", method="GET", path=url.path, headers=[], query_string=b""))
+            html = render(request, "datasource_form.html", {
+                "session": {"username": "admin", "csrf": "test"}, "mode": "edit", "datasource": sources[0],
+                "values": dict(sources[0], host="localhost", username="reader", databases=["sales", "logs"]),
+                "database_remarks": {"sales": "John's <sales>"},
+            }).body
+            route.fulfill(body=html, content_type="text/html")
+        elif url.path == "/admin/datasources/1/databases/refresh":
+            route.fulfill(json=dict(databases=["logs", "sales", "archive"]))
         elif url.path == "/admin/tokens/scope/databases":
             selected = int(parse_qs(url.query)["datasource_id"][0])
-            route.fulfill(json={"databases": [{"name": sources[selected - 1]["default_database"]}]})
+            route.fulfill(json={"databases": [
+                {"name": sources[selected - 1]["default_database"], "description": "Orders <daily>"}
+            ]})
         elif url.path == "/admin/tokens/7/edit":
             request = Request(dict(type="http", method="GET", path=url.path, headers=[], query_string=b""))
             draft = dict(datasources=[1], tables=[[1, "sales", "orders"]],
@@ -53,7 +65,8 @@ def browser_page():
             route.fulfill(json=dict(datasources=sources, datasource_id=selected,
                                     databases=[database], database=database))
         elif url.path == "/admin/tokens/scope/tables":
-            route.fulfill(json=dict(total=1, databases=[dict(database="sales", total=1)], tables=[dict(database="sales", table="orders")]))
+            route.fulfill(json=dict(total=1, databases=[dict(database="sales", total=1, description="Orders <daily>")],
+                                    tables=[dict(database="sales", table="orders")]))
         elif url.path in ("/admin/tokens", "/admin/credentials/new"):
             request = Request(dict(type="http", method="GET", path=url.path, headers=[], query_string=b""))
             html = render(request, "tokens.html" if url.path.endswith("tokens") else "credentials_new.html", {
@@ -76,6 +89,109 @@ def browser_page():
         yield page
         browser.close()
         assert not errors
+
+
+def test_database_remark_drafts_and_filters(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/datasources/1/edit")
+    sales = page.locator('.db-option:has([value="sales"])')
+    remark = sales.locator("[data-db-remark]")
+    payload = page.locator('[name="database_remarks"]')
+    assert remark.input_value() == "John's <sales>"
+    remark.fill("Retail")
+    page.click("[data-db-refresh]")
+    page.wait_for_selector('[name="databases"][value="archive"]')
+    assert remark.input_value() == "Retail"
+    assert page.input_value("[data-db-default]") == "sales"
+    page.fill("[data-db-filter]", "retail")
+    assert page.locator(".db-option:visible").count() == 1
+    assert "1/3" in page.inner_text("[data-db-count]")
+    page.click("[data-db-clear]")
+    assert json.loads(payload.input_value()) == {"logs": ""}
+    page.click("[data-db-all]")
+    assert json.loads(payload.input_value()) == {"logs": "", "sales": "Retail"}
+    page.fill("[data-db-filter]", "")
+    page.select_option("[data-db-view]", "missing")
+    assert page.locator(".db-option:visible .mono").all_text_contents() == ["logs"]
+    page.select_option("[data-db-view]", "noted")
+    sales.locator("[data-db-erase]").click()
+    assert json.loads(payload.input_value()) == {"logs": "", "sales": ""}
+
+
+def test_database_remark_unicode_limit_matches_batch_and_server(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/datasources/1/edit")
+    field = page.locator('.db-option:has([value="sales"]) [data-db-remark]')
+    valid = "📊" * 256
+    field.fill(valid)
+    assert field.input_value() == valid and field.evaluate("el => el.checkValidity()")
+    field.fill(valid + "x")
+    page.fill("[data-db-filter]", "unrelated")
+    assert field.is_visible() and not field.evaluate("el => el.checkValidity()")
+    page.click(".db-batch summary")
+    page.fill("[data-db-paste]", "sales\t" + valid)
+    page.click("[data-db-preview]")
+    page.click("[data-db-apply]")
+    assert field.evaluate("el => el.checkValidity()")
+    assert json.loads(page.input_value('[name="database_remarks"]'))["sales"] == valid
+
+
+def test_refresh_preserves_missing_selected_database_and_default(browser_page):
+    page = browser_page
+    page.route("**/databases/refresh", lambda route: route.fulfill(json={"databases": ["logs"]}))
+    page.goto("http://test.invalid/admin/datasources/1/edit")
+    page.locator("[data-db-remark]").first.fill("Sales draft")
+    page.click("[data-db-refresh]")
+    page.locator(".db-option .error-text").wait_for()
+    assert page.is_checked('[name="databases"][value="sales"]')
+    assert page.input_value("[data-db-default]") == "sales"
+    assert json.loads(page.input_value('[name="database_remarks"]'))["sales"] == "Sales draft"
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_refresh_holds_save_and_preserves_edits_on_failure(browser_page, changed):
+    page = browser_page
+    pending = []
+    page.route("**/databases/refresh", lambda route: pending.append(route))
+    page.goto("http://test.invalid/admin/datasources/1/edit")
+    save = page.locator('[data-db-form] button[type="submit"]')
+    with page.expect_request("**/databases/refresh"):
+        page.click("[data-db-refresh]")
+    assert save.is_disabled()
+    page.locator("[data-db-remark]").first.fill("Still here")
+    if changed:
+        page.fill('[name="host"]', "other-host")
+        pending[0].fulfill(json={"databases": ["stale"]})
+    else:
+        pending[0].fulfill(status=400, json={"error": {"message": "Unavailable"}})
+    page.locator("[data-db-status].error-text").wait_for()
+    assert save.is_enabled()
+    assert not page.locator('[name="databases"][value="stale"]').count()
+    assert json.loads(page.input_value('[name="database_remarks"]'))["sales"] == "Still here"
+
+
+def test_database_remark_batch_requires_current_preview(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/datasources/1/edit")
+    page.click(".db-batch summary")
+    page.fill("[data-db-paste]", "sales\tA\nsales\tB\nlogs\t" + "x" * 257)
+    page.click("[data-db-preview]")
+    assert page.is_disabled("[data-db-apply]")
+    page.fill("[data-db-paste]", "sales\t\nlogs\t<new>\narchive\tinvalid")
+    page.click("[data-db-preview]")
+    assert page.locator("[data-db-changes] .error-text").count() == 1
+    assert page.is_enabled("[data-db-apply]")
+    page.uncheck('[name="databases"][value="logs"]')
+    assert page.is_disabled("[data-db-apply]")
+    page.check('[name="databases"][value="logs"]')
+    page.click("[data-db-preview]")
+    payload = page.locator('[name="database_remarks"]')
+    assert json.loads(payload.input_value()) == {"sales": "John's <sales>", "logs": ""}
+    page.click("[data-db-apply]")
+    assert json.loads(payload.input_value()) == {"sales": "", "logs": "<new>"}
+    assert page.is_disabled("[data-db-apply]")
+    fields = page.locator("[data-db-form]").evaluate("form => new FormData(form).getAll('database_remarks')")
+    assert len(fields) == 1 and json.loads(fields[0]) == {"sales": "", "logs": "<new>"}
 
 
 def test_credential_form_preserves_inputs(browser_page):
@@ -123,7 +239,9 @@ def test_token_scope_modules_render_and_serialize(browser_page):
     assert json.loads(page.input_value('[name="scope_payload"]'))["datasources"] == [1]
     page.locator('[data-ds-pick]').first.click()
     page.check('[name="scope_table_mode"][value="list"]')
-    page.get_by_text("orders", exact=False).first.wait_for()
+    page.locator(".scope-table-row code", has_text="sales.orders").wait_for()
+    option = page.locator('.scope-select option[value="sales"]').first
+    assert option.text_content() == "sales · Orders <daily> (1)"
     page.keyboard.press("Escape")
     page.locator('[data-scope-preview]').click()
     page.locator('[role="dialog"]').wait_for()
@@ -162,6 +280,7 @@ def test_scope_simulation_checks_draft_and_discards_stale_responses(browser_page
     result = page.locator(".scope-check-result")
     assert run.is_disabled()
     page.fill(".scope-textarea", "SELECT * FROM users")
+    assert page.locator('.scope-check-fields option[value="sales"]').text_content() == "sales · Orders <daily>"
     run.click()
     result.locator("code").wait_for()
     assert "#1 phone" in result.inner_text()

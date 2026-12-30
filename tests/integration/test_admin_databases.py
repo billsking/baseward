@@ -9,7 +9,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.tokens.scope import TableRef, TokenScope
-from tests.integration.conftest import admin_login
+from tests.integration.conftest import admin_login, business_engine
 
 pytestmark = pytest.mark.integration
 
@@ -49,7 +49,7 @@ async def test_picker_save_list_display_and_scope(env):
         assert page.status_code == 200
         assert "data-db-picker" in page.text
         assert "读取库清单" in page.text
-        assert "按库名过滤" in page.text
+        assert "按库名或备注过滤" in page.text
         assert "全选" in page.text and "清空" in page.text
 
         refreshed = await env.client.post(
@@ -104,6 +104,33 @@ async def test_picker_save_list_display_and_scope(env):
         assert [item["name"] for item in entries] == sorted([env.biz_db, report_db])
         assert hidden_db not in {item["name"] for item in entries}
         assert all(item["state"] == "all" for item in entries)
+
+        # The same upstream account can see this schema, but the administrator
+        # did not expose it. Neither picker nor TSV resolution may enumerate it.
+        engine = business_engine(env)
+        try:
+            async with engine.begin() as conn:
+                await conn.exec_driver_sql(f"CREATE TABLE `{hidden_db}`.hidden_records (id INT)")
+        finally:
+            await engine.dispose()
+        base = "/admin/tokens/scope"
+        params = {"datasource_id": datasource.id}
+        tables = await env.client.get(f"{base}/tables", params=params)
+        assert tables.status_code == 200
+        assert hidden_db not in tables.text and "hidden_records" not in tables.text
+        assert all(item["database"] in {env.biz_db, report_db} for item in tables.json()["databases"])
+        for path in ("tables", "columns"):
+            denied = await env.client.get(f"{base}/{path}", params={
+                **params, "database": hidden_db, "table": "hidden_records",
+            })
+            assert denied.status_code == 400
+            assert denied.json()["error"]["code"] == "DATABASE_NOT_EXPOSED"
+        hidden_items = [[hidden_db, "hidden_records"], [hidden_db, "hidden_records", "id"]]
+        resolved = await env.client.post(
+            f"{base}/resolve", headers={"X-CSRF-Token": csrf},
+            json={**params, "items": [[env.biz_db, "users"], *hidden_items]},
+        )
+        assert resolved.json() == {"matched": [[env.biz_db, "users"]], "missing": hidden_items}
 
         edit_page = await env.client.get(f"/admin/datasources/{datasource.id}/edit")
         assert edit_page.status_code == 200

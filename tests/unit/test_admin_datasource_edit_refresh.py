@@ -139,3 +139,45 @@ async def test_edit_refresh_rejects_incomplete_connection_fields(env) -> None:
     )
     assert response.status_code == 400
     assert "连接参数" in response.text
+
+
+async def test_database_remarks_round_trip_and_confirmation(env, monkeypatch) -> None:
+    client, csrf, datasource_id, _ = env
+
+    async def connected(*args, **kwargs):
+        return 1
+
+    monkeypatch.setattr("app.datasources.service.test_connection", connected)
+    url = f"/admin/datasources/{datasource_id}/edit"
+    form = {
+        "_csrf": csrf, "name": "broken-ds", "host": "localhost", "port": "3306",
+        "username": "reader", "default_database": "demo", "databases": ["demo", "archive"],
+    }
+    remarks = '{"demo":"orders <script>bad()</script>","archive":"archive-history-note"}'
+    saved = await client.post(url, data={**form, "database_remarks": remarks})
+    assert saved.status_code == 302, saved.text
+    assert (await client.post(url, data=form)).status_code == 302
+    page = await client.get(url)
+    assert "orders" in page.text and "archive-history-note" in page.text
+    assert "<script>bad()</script>" not in page.text
+
+    for invalid in (
+        '[1]', '{', '{"demo":42}', '{"other":"note"}', '{"demo":"' + 'x' * 257 + '"}',
+        '{"demo":"old","demo":"overwrite"}', r'{"demo":"\ud800"}', r'{"demo":"one\ntwo"}',
+        r'{"demo":"nul\u0000value"}',
+    ):
+        rejected = await client.post(url, data={**form, "database_remarks": invalid})
+        assert rejected.status_code == 400
+    assert "orders" in (await client.get(url)).text
+
+    narrowed = {**form, "databases": ["demo"], "database_remarks": '{"demo":"new-note"}'}
+    preview = await client.post(url, data=narrowed)
+    assert preview.status_code == 400
+    assert "new-note" in preview.text and "archive" in preview.text
+    assert "archive-history-note" in (await client.get(url)).text
+    assert (await client.post(url, data={**narrowed, "confirm": "1"})).status_code == 302
+    page = await client.get(url)
+    assert "new-note" in page.text and "archive-history-note" not in page.text
+    cleared = await client.post(url, data={**narrowed, "database_remarks": '{"demo":""}'})
+    assert cleared.status_code == 302
+    assert "new-note" not in (await client.get(url)).text

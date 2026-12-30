@@ -323,9 +323,8 @@ function createPickers({metaById, ensureSource, render, csrfToken}) {
       databaseSelect.textContent = "";
       databaseSelect.appendChild(new Option(tr("scope.all_databases"), ""));
       databases.forEach(function (item) {
-        databaseSelect.appendChild(
-          new Option(item.database + " (" + item.total + ")", item.database)
-        );
+        var label = item.database + (item.description ? " · " + item.description : "");
+        databaseSelect.appendChild(new Option(label + " (" + item.total + ")", item.database));
       });
       databaseSelect.value = current;
     }

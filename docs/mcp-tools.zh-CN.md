@@ -14,10 +14,12 @@
 {"request_id": "...", "count": 1,
  "datasources": [{"name": "demo", "description": "示例业务库", "default_database": "demo",
                   "is_read_only": true,
-                  "databases": [{"name": "demo", "read_only": true}, {"name": "report", "read_only": false}]}]}
+                  "databases": [{"name": "demo", "read_only": true}, {"name": "report", "read_only": false, "description": "财务月报"}]}]}
 ```
 
+- 当 Token 无权访问默认库时，`list_datasources` 和 `describe_datasource` 的 `default_database` 返回 `null`。
 - `databases[]` 是该 Token 在该数据源下的**可用库**（可访问 ∩ 已授权），`read_only` 为合并了数据源总开关的**有效**策略；Token 在该数据源下无任何可用库时为 `[]`。
+- `list_datasources`、`describe_datasource` 和 `search_objects` 仅对有非空备注的可用库返回 `databases[].description`（管理员填写，最多 256 个字符）。与数据源描述不同，库备注只用于辅助选库，不能作为别名。`database` 参数应传 `databases[].name`，例如查询财务月报时传 `report`。备注不改变访问或读写权限。
 - `is_read_only` 保留但降级为**数据源聚合字段**（总开关只读，或全部可用库都只读），不随 Token 变化；判断单个库能否写请看 `databases[].read_only`。
 
 ### describe_datasource

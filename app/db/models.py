@@ -116,6 +116,7 @@ class DataSourceDatabase(Base):
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     is_read_only: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    remark: Mapped[str | None] = mapped_column(String(256), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 

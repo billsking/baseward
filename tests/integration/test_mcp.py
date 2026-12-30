@@ -829,7 +829,12 @@ async def test_unqualified_table_missing_suggests_candidates(env):
 async def test_token_database_scope_consistency(env):
     """AC47: all three tools expose only the token's usable databases; two-level denials and an empty array."""
     async with _report_database(env, [(1, "r1")]) as report_db:
-        ds = await env.services.datasources.create(**_multi_db_payload(env, report_db))
+        ds = await env.services.datasources.create(
+            **_multi_db_payload(env, report_db),
+            remark="Multi-database source",
+            database_remarks={env.biz_db: "业务数据", report_db: "private-report-note"},
+        )
+        expected = [{"name": env.biz_db, "read_only": True, "description": "业务数据"}]
         try:
             # Matches the frontend payload "explicit datasource + whole-database grant": unrestricted_tables is an empty set,
             # and must not fall into the legacy "empty tables means all" semantics (W9).
@@ -844,8 +849,18 @@ async def test_token_database_scope_consistency(env):
                 assert failed is False, payload
                 assert len(payload["datasources"]) == 1
                 item = payload["datasources"][0]
-                assert item["databases"] == [{"name": env.biz_db, "read_only": True}]
+                assert item["description"] == "Multi-database source"
+                assert item["databases"] == expected
                 assert item["is_read_only"] is True
+                assert "private-report-note" not in json.dumps(payload)
+
+                failed, payload = await call_tool(
+                    session, "describe_datasource", {"datasource": "multi-ds"}
+                )
+                assert failed is False, payload
+                assert payload["description"] == "Multi-database source"
+                assert payload["databases"] == expected
+                assert "private-report-note" not in json.dumps(payload)
 
                 failed, payload = await call_tool(
                     session,
@@ -854,9 +869,8 @@ async def test_token_database_scope_consistency(env):
                 )
                 assert failed is False, payload
                 assert payload["database"] is None
-                assert payload["databases"] == [
-                    {"name": env.biz_db, "read_only": True}
-                ]
+                assert payload["databases"] == expected
+                assert "private-report-note" not in json.dumps(payload)
                 assert {row["database"] for row in payload["objects"]} == {env.biz_db}
 
                 for tool, arguments in (

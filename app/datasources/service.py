@@ -129,6 +129,7 @@ class DataSourceService:
         databases: Sequence[str] | None = None,
         tls_mode: str = TLS_MODE_DISABLE,
         tls_ca: str | None = None,
+        database_remarks: dict[str, str] | None = None,
     ) -> DataSource:
         tls_mode, tls_ca = validate_tls_settings(tls_mode, tls_ca)
         name = _text("名称", name, NAME_LIMIT)
@@ -139,8 +140,9 @@ class DataSourceService:
         database_names = (
             _normalize_databases(databases, default_database)
             if databases is not None
-            else None
+            else [default_database]
         )
+        remarks = databases_module.normalize_database_remarks(database_names, database_remarks)
         password = password or ""
         if not password:
             raise ValidationError("密码不能为空")
@@ -177,16 +179,17 @@ class DataSourceService:
         async with self._session_factory() as session:
             session.add(row)
             try:
+                if databases is not None or remarks.get(default_database):
+                    await session.flush()
+                    await databases_module.sync_in_session(
+                        session, row.id, set(database_names), remarks
+                    )
                 await session.commit()
             except IntegrityError as exc:
                 await session.rollback()
                 raise ValidationError("数据源名称已存在") from exc
             await session.refresh(row)
 
-        if database_names is not None:
-            await databases_module.sync_on_save(
-                self._session_factory, row.id, database_names, default_database
-            )
         return row
 
     async def update(
@@ -202,6 +205,7 @@ class DataSourceService:
         databases: Sequence[str] | None = None,
         tls_mode: str = TLS_MODE_DISABLE,
         tls_ca: str | None = None,
+        database_remarks: dict[str, str] | None = None,
     ) -> DataSource:
         tls_mode, tls_ca = validate_tls_settings(tls_mode, tls_ca)
         name = _text("名称", name, NAME_LIMIT)
@@ -212,12 +216,13 @@ class DataSourceService:
         if databases is not None:
             database_names = _normalize_databases(databases, default_database)
         else:
-            database_names = None
             existing = await databases_module.list_exposed(
                 self._session_factory, datasource_id
             )
             if existing and default_database not in existing:
                 raise ValidationError("默认库必须在可访问库内")
+            database_names = existing or [default_database]
+        remarks = databases_module.normalize_database_remarks(database_names, database_remarks)
         remark = (remark or "").strip()[:REMARK_LIMIT] or None
 
         async with self._session_factory() as session:
@@ -241,6 +246,7 @@ class DataSourceService:
                 tls_ca=tls_ca,
             )
 
+            legacy_default = databases_module.DatabasePolicy(row.default_database, bool(row.is_read_only))
             row.name = name
             row.host = host
             row.port = port
@@ -253,16 +259,20 @@ class DataSourceService:
                 row.password_cipher = encrypt_secret(password, self._master_key)
             row.updated_at = utcnow()
             try:
+                if databases is not None or remarks:
+                    await databases_module.sync_in_session(
+                        session,
+                        datasource_id,
+                        set(database_names) if databases is not None else None,
+                        remarks,
+                        legacy_default=legacy_default,
+                    )
                 await session.commit()
             except IntegrityError as exc:
                 await session.rollback()
                 raise ValidationError("数据源名称已存在") from exc
             await session.refresh(row)
 
-        if database_names is not None:
-            await databases_module.sync_on_save(
-                self._session_factory, datasource_id, database_names, default_database
-            )
         await self._pool.invalidate(datasource_id)
         await self._export_pool.invalidate(datasource_id)
         return row

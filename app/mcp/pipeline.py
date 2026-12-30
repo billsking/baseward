@@ -674,6 +674,16 @@ def _scope_allowed_columns(
     return sorted(tables - narrowed), explicit, sorted(databases)
 
 
+def _database_entries(available: list[databases.DatabasePolicy]) -> list[dict]:
+    entries = []
+    for policy in available:
+        entry = {"name": policy.name, "read_only": policy.is_read_only}
+        if policy.remark:
+            entry["description"] = policy.remark
+        entries.append(entry)
+    return entries
+
+
 async def search_objects(
     services,
     principal: Principal,
@@ -834,10 +844,7 @@ async def search_objects(
         "request_id": request_id,
         "datasource": ds.name,
         "database": database,
-        "databases": [
-            {"name": item.name, "read_only": item.is_read_only}
-            for item in available
-        ],
+        "databases": _database_entries(available),
         "objects": payload_objects,
         "truncated": truncated,
     }
@@ -866,14 +873,13 @@ async def list_datasources(
                 {
                     "name": item.name,
                     "description": item.remark,
-                    "default_database": item.default_database,
+                    "default_database": next(
+                        (p.name for p in available if p.name == item.default_database), None
+                    ),
                     # Aggregate field independent of the token (A29/D70); check databases[] for per-database decisions.
                     "is_read_only": bool(item.is_read_only)
                     or all(policy.is_read_only for policy in policies),
-                    "databases": [
-                        {"name": policy.name, "read_only": policy.is_read_only}
-                        for policy in available
-                    ],
+                    "databases": _database_entries(available),
                 }
             )
         duration = query_pipeline.elapsed_ms(query_started)
@@ -1087,13 +1093,10 @@ async def describe_datasource(
         "request_id": request_id,
         "datasource": ds.name,
         "description": getattr(ds, "remark", None),
-        "default_database": ds.default_database,
+        "default_database": next((p.name for p in available if p.name == ds.default_database), None),
         "is_read_only": bool(ds.is_read_only)
         or all(policy.is_read_only for policy in policies),
-        "databases": [
-            {"name": item.name, "read_only": item.is_read_only}
-            for item in available
-        ],
+        "databases": _database_entries(available),
         "tables": tables,
         "truncated": truncated,
     }

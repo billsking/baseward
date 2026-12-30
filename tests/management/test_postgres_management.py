@@ -26,6 +26,7 @@ from app.security import admin_accounts
 from app.security.admin_auth import authenticate_admin
 from app.security.admin_rbac import ROLE_OPERATOR
 from app.tokens.scope import TokenScope
+from tests.remark_upgrade import check_remark_upgrade
 
 PG_URL = os.environ.get("TEST_PG_URL", "")
 
@@ -62,6 +63,10 @@ async def pg_engine():
     finally:
         await _reset_public_schema(engine)
         await engine.dispose()
+
+
+async def test_postgres_remark_upgrade(pg_engine):
+    await check_remark_upgrade(pg_engine)
 
 
 async def test_postgres_upgrade_widens_columns_syncs_uniques_and_backfills_defaults(pg_engine) -> None:
