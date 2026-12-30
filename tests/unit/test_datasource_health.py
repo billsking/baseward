@@ -120,7 +120,7 @@ class _FakeServices:
         self.datasources = self
         self.rows = rows
         self.interval = interval
-        self.interval_reads = 0
+        self.interval_read = asyncio.Event()
         self.settings = SimpleNamespace(master_key_bytes=b"k" * 32)
         self.datasource_health = HealthRegistry()
 
@@ -128,7 +128,7 @@ class _FakeServices:
         return list(self.rows)
 
     async def get_health_interval_seconds(self) -> int:
-        self.interval_reads += 1
+        self.interval_read.set()
         return self.interval
 
 
@@ -162,11 +162,12 @@ async def test_loop_skips_rounds_when_disabled(monkeypatch) -> None:
     services = _FakeServices([], interval=0)
     stop = asyncio.Event()
     task = asyncio.create_task(health_loop(services, stop))
-    await asyncio.sleep(0.05)
-    stop.set()
-    await asyncio.wait_for(task, timeout=1)
+    try:
+        await asyncio.wait_for(services.interval_read.wait(), timeout=1)
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, timeout=1)
     assert calls == []
-    assert services.interval_reads >= 1
 
 
 async def test_loop_runs_immediately_then_stops(monkeypatch) -> None:

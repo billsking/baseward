@@ -57,34 +57,34 @@ def _services(audit: _FakeAudit) -> SimpleNamespace:
     )
 
 
-async def test_loop_waits_before_first_cleanup(monkeypatch) -> None:
-    monkeypatch.setattr(module, "seconds_until_next_run", lambda now=None: 30)
-
-    audit = _FakeAudit(due=False)
+async def _run_until_scheduled(monkeypatch, audit):
+    scheduled = asyncio.Event()
     stop = asyncio.Event()
 
-    task = asyncio.create_task(module.cleanup_loop(_services(audit), stop))
-    await asyncio.sleep(0.05)
-    assert audit.calls == 0
+    def next_run():
+        scheduled.set()
+        return 3600
 
-    stop.set()
-    await asyncio.wait_for(task, timeout=1)
+    monkeypatch.setattr(module, "seconds_until_next_run", next_run)
+    task = asyncio.create_task(module.cleanup_loop(_services(audit), stop))
+    try:
+        await asyncio.wait_for(scheduled.wait(), timeout=1)
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, timeout=1)
+
+
+async def test_loop_waits_before_first_cleanup(monkeypatch) -> None:
+    audit = _FakeAudit(due=False)
+    await _run_until_scheduled(monkeypatch, audit)
     assert audit.calls == 0
 
 
 async def test_loop_runs_catchup_when_overdue(monkeypatch) -> None:
-    monkeypatch.setattr(module, "seconds_until_next_run", lambda now=None: 3600)
-
     audit = _FakeAudit(due=True)
-    stop = asyncio.Event()
-
-    task = asyncio.create_task(module.cleanup_loop(_services(audit), stop))
-    await asyncio.sleep(0.05)
+    await _run_until_scheduled(monkeypatch, audit)
     assert audit.calls == 1
     assert audit.marks == 1
-
-    stop.set()
-    await asyncio.wait_for(task, timeout=1)
 
 
 async def test_loop_keeps_running_after_failure(monkeypatch) -> None:
