@@ -169,13 +169,22 @@ async def test_database_remarks_round_trip_and_confirmation(env, monkeypatch) ->
         rejected = await client.post(url, data={**form, "database_remarks": invalid})
         assert rejected.status_code == 400
     assert "orders" in (await client.get(url)).text
+    repeated = await client.post(url, data={**form, "database_remarks": [remarks, '{"demo":""}']})
+    assert repeated.status_code == 400
+    assert "orders" in (await client.get(url)).text
 
     narrowed = {**form, "databases": ["demo"], "database_remarks": '{"demo":"new-note"}'}
     preview = await client.post(url, data=narrowed)
     assert preview.status_code == 400
     assert "new-note" in preview.text and "archive" in preview.text
     assert "archive-history-note" in (await client.get(url)).text
-    assert (await client.post(url, data={**narrowed, "confirm": "1"})).status_code == 302
+    assert 'name="confirm_removed" value="archive"' in preview.text
+    for stale in ({}, {"confirm_removed": "other"}, {"confirm_removed": ["archive", "other"]}):
+        retry = await client.post(url, data={**narrowed, "confirm": "1", **stale})
+        assert retry.status_code == 400
+        assert "new-note" in retry.text and "archive-history-note" in (await client.get(url)).text
+    confirmed = {**narrowed, "confirm": "1", "confirm_removed": "archive"}
+    assert (await client.post(url, data=confirmed)).status_code == 302
     page = await client.get(url)
     assert "new-note" in page.text and "archive-history-note" not in page.text
     cleared = await client.post(url, data={**narrowed, "database_remarks": '{"demo":""}'})

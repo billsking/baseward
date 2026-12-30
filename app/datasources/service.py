@@ -206,6 +206,7 @@ class DataSourceService:
         tls_mode: str = TLS_MODE_DISABLE,
         tls_ca: str | None = None,
         database_remarks: dict[str, str] | None = None,
+        confirmed_removals: set[str] | None = None,
     ) -> DataSource:
         tls_mode, tls_ca = validate_tls_settings(tls_mode, tls_ca)
         name = _text("名称", name, NAME_LIMIT)
@@ -266,6 +267,7 @@ class DataSourceService:
                         set(database_names) if databases is not None else None,
                         remarks,
                         legacy_default=legacy_default,
+                        confirmed_removals=confirmed_removals,
                     )
                 await session.commit()
             except IntegrityError as exc:

@@ -35,6 +35,9 @@
         <li>{{ t("datasource.narrowing_credentials", n=narrowing.credentials) }}</li>
         <li>{{ t("datasource.narrowing_databases", n=narrowing.databases) }}</li>
       </ul>
+      {% for name in narrowing.removed %}
+      <input type="hidden" name="confirm_removed" value="{{ name }}">
+      {% endfor %}
       <label class="check"><input type="checkbox" name="confirm" value="1" required> {{ t("datasource.narrowing_confirm") }}</label>
     </div>
     {% endif %}

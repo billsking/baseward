@@ -241,6 +241,29 @@ async def test_legacy_writable_default_retains_policy_when_annotated(env):
         assert "description" not in rows.get("report", {})
 
 
+async def test_concurrent_addition_during_probe_requires_new_confirmation(env, monkeypatch):
+    service = env.services.datasources
+    args = dict(name="concurrent-remarks", host=env.db_host, port=env.db_port,
+                username=env.db_user, password=env.db_password, default_database=env.biz_db)
+    ds = await service.create(**args, databases=[env.biz_db, "archive"])
+
+    async def add_during_probe(*_args, **_kwargs):
+        # A second connection commits after the editor has read its datasource.
+        async with env.services.engine.begin() as conn:
+            await conn.execute(text(
+                "INSERT INTO datasource_database "
+                "(datasource_id, name, is_read_only, remark, created_at, updated_at) "
+                "VALUES (:ds, 'extra', 1, 'new-note', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            ), {"ds": ds.id})
+
+    monkeypatch.setattr("app.datasources.service.test_connection", add_during_probe)
+    with pytest.raises(ValidationError):
+        await service.update(ds.id, **args, databases=[env.biz_db], confirmed_removals={"archive"},
+                             database_remarks={env.biz_db: "pending"})
+    policies = {p.name: p.remark for p in await service.list_databases(ds.id)}
+    assert policies == {env.biz_db: None, "archive": None, "extra": "new-note"}
+
+
 async def test_database_remarks_round_trip_and_validation(env):
     service = env.services.datasources
     args = dict(
@@ -358,7 +381,7 @@ async def test_removing_database_needs_confirm_and_deletes_policy_rows(env):
 
         confirmed = await env.client.post(
             f"/admin/datasources/{datasource.id}/edit",
-            data={**edit, "confirm": "1"},
+            data={**edit, "confirm": "1", "confirm_removed": report_db},
         )
         assert confirmed.status_code == 302, confirmed.text
         remaining = await env.services.datasources.list_databases(datasource.id)

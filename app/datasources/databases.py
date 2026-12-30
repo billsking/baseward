@@ -197,15 +197,23 @@ async def sync_in_session(
     remarks: dict[str, str | None],
     *,
     legacy_default: DatabasePolicy | None = None,
+    confirmed_removals: set[str] | None = None,
 ) -> None:
     """Apply membership and normalized remark changes in the datasource transaction."""
-    result = await session.execute(
-        select(DataSourceDatabase).where(DataSourceDatabase.datasource_id == datasource_id)
-    )
+    query = select(DataSourceDatabase).where(DataSourceDatabase.datasource_id == datasource_id)
+    if confirmed_removals is not None:
+        # MySQL's repeatable-read snapshot can predate the connection probe.
+        query = query.with_for_update()
+    result = await session.execute(query)
     existing = {row.name: row for row in result.scalars().all()}
     # Materializing a legacy default must preserve its effective write policy.
     # Never transfer that policy to a different default or a newly added database.
     inherited = legacy_default if not existing else None
+    if target is not None and confirmed_removals is not None:
+        # Recheck after the connection probe, before deleting any policies or remarks.
+        current = {inherited.name} if inherited else set(existing)
+        if current - target != confirmed_removals:
+            raise ValidationError(t("error.datasource.database_list_changed"))
     if target is None:
         # A remark-only update must not replace a concurrently modified database list.
         target = set(existing)

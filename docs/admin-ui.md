@@ -73,7 +73,7 @@ A datasource still corresponds to one host plus one connection account, but it c
    - Add an optional business remark (up to 256 characters) to each selected database, for example “Monthly financial reports”. Refreshing the database list preserves your edits. MCP exposes remarks to tokens authorized for the corresponding database, so omit sensitive information.
    - For bulk edits, paste two spreadsheet columns as TSV (`database name<Tab>remark` per line), preview the changes, then apply and save. Only checked databases are updated. All rows with a duplicate name are skipped. A blank second column clears the remark. Preview again after changing a selection or a remark.
    - The token scope picker and simulator display remarks next to database names. Grants and queries always use the actual names. Table and column lookups and import validation only consider exposed databases.
-   - Unchecking a database and saving deletes its remark. Selecting it again will not restore the remark.
+   - Unchecking a database and confirming removal deletes its remark. Selecting it again will not restore the remark. If the set of databases to remove changes, review and confirm it again.
 3. The edit page displays the saved list even when the upstream is offline. A refresh flags selected databases missing from the response and preserves their selections and remarks. Check upstream access before unchecking a database and saving to remove it.
 
 **Semantics**

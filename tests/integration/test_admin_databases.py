@@ -157,7 +157,7 @@ async def test_picker_save_list_display_and_scope(env):
 
         removed = await env.client.post(
             f"/admin/datasources/{datasource.id}/edit",
-            data={**edit_form, "confirm": "1"},
+            data={**edit_form, "confirm": "1", "confirm_removed": report_db},
         )
         assert removed.status_code == 302, removed.text
         assert [item.name for item in await env.services.datasources.list_databases(datasource.id)] == [

@@ -15,6 +15,7 @@ from app.datasources.databases import (
     load_stored_read_only,
     narrowing_impact,
     read_only_summary,
+    sync_in_session,
     sync_on_save,
     use_statement,
 )
@@ -188,6 +189,20 @@ def test_read_only_summary_texts() -> None:
         )
         == "可写 1 个库"
     )
+
+
+async def test_changed_removals_abort_before_any_policy_or_remark_updates() -> None:
+    factory = FakeFactory()
+    main = _row("main", 0)
+    main.remark = "original"
+    factory.row_sets = [[main, _row("archive", 1), _row("newly_exposed", 1)]]
+    async with factory() as session:
+        with pytest.raises(ValidationError):
+            await sync_in_session(
+                session, 7, {"main"}, {"main": "edited"}, confirmed_removals={"archive"}
+            )
+    assert not factory.deleted and not factory.added
+    assert main.remark == "original"
 
 
 async def test_sync_on_save_adds_keeps_and_deletes() -> None:

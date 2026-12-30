@@ -1071,6 +1071,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "{field} is required and must be at most {limit} characters",
     },
     "error.field.invalid": {"zh-CN": "{field}格式错误", "en": "Invalid {field}"},
+    "error.datasource.database_list_changed": {
+        "zh-CN": "可访问库清单已变更，请重新核对要移除的库后再保存。",
+        "en": "The accessible databases changed. Review the databases to remove before saving again.",
+    },
     "error.datasource.database_remark_too_long": {
         "zh-CN": "库备注长度不能超过 {limit} 个字符",
         "en": "Database remarks cannot exceed {limit} characters.",

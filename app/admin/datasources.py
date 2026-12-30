@@ -111,6 +111,8 @@ def _form_database_remarks(form) -> dict[str, str] | None:
     if "database_remarks" not in form:
         return None
     error = t("datasource.invalid_database_remarks")
+    if len(form.getlist("database_remarks")) != 1:
+        raise ValidationError(error)
 
     def unique_entries(pairs):
         result = dict(pairs)
@@ -288,7 +290,9 @@ async def datasource_edit_submit(request: Request, datasource_id: int) -> Respon
         remarks = _form_database_remarks(form)
         context["database_remarks"].update(remarks or {})
         removed = sorted(set(current) - set(selected))
-        if removed and str(form.get("confirm") or "") != "1":
+        # The list may have changed in this form or in another administrator's session.
+        confirmed = form.get("confirm") == "1" and sorted(map(str, form.getlist("confirm_removed"))) == removed
+        if removed and not confirmed:
             context["narrowing"] = {
                 **await services.datasources.narrowing_impact(datasource_id, removed),
                 "removed": removed,
@@ -299,6 +303,7 @@ async def datasource_edit_submit(request: Request, datasource_id: int) -> Respon
         await services.datasources.update(
             datasource_id,
             database_remarks=remarks,
+            confirmed_removals=set(removed),
             name=values["name"],
             host=values["host"],
             port=_int_field(form, "port"),
