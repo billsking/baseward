@@ -4,6 +4,7 @@
 
 - **Least privilege for upstream database accounts**: read-only datasources use an account with only `SELECT/SHOW`; writable sources are granted DML only on the tables that need it. The policy engine is not a substitute for database privileges.
 - **HTTPS is mandatory in production**: the gateway itself only listens on HTTP, so terminate TLS in a reverse proxy on the internal network in front of it and set `GATEWAY_COOKIE_SECURE=true`. Tokens and SQL cross the network; plaintext HTTP is only acceptable in an isolated internal-network debugging environment.
+- **Clock synchronization**: token and export credential expiry checks use the application node's UTC clock. For multiple instances, synchronize all nodes and database hosts with a reliable time source (such as NTP) and monitor clock skew to avoid early or late expiry across nodes.
 - **Master key backup**: once `GATEWAY_MASTER_KEY` is lost, the stored datasource passwords cannot be recovered; do not keep it in the same place as the database backups.
 - **Audit records contain full SQL literals**: the audit database is sensitive data, so restrict database access and encrypt backups. Audit retention defaults to 180 days and is cleaned up automatically every day at 03:00 (Asia/Shanghai); cleanup can also be run manually in the admin console.
 - **Logs**: application logs do not record Authorization, plaintext tokens, passwords, decrypted datasource passwords or query result values; raw database errors are written only to the audit detail, which is visible to admins only.
