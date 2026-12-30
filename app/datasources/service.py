@@ -236,16 +236,27 @@ class DataSourceService:
             if duplicate is not None:
                 raise ValidationError("数据源名称已存在")
 
-            new_password = password or decrypt_secret(row.password_cipher, self._master_key)
-            await test_connection(
-                host,
-                port,
-                username,
-                new_password,
-                default_database,
-                tls_mode=tls_mode,
-                tls_ca=tls_ca,
-            )
+            original_cipher = row.password_cipher
+            original_version = row.updated_at
+
+        # Do not hold a management transaction across the upstream probe. A
+        # MariaDB locking read on a stale snapshot can raise ER_CHECKREAD.
+        await test_connection(
+            host,
+            port,
+            username,
+            password or decrypt_secret(original_cipher, self._master_key),
+            default_database,
+            tls_mode=tls_mode,
+            tls_ca=tls_ca,
+        )
+
+        async with self._session_factory() as session:
+            row = await session.get(DataSource, datasource_id, with_for_update=True)
+            if row is None:
+                raise NotFound("数据源不存在")
+            if row.updated_at != original_version or row.password_cipher != original_cipher:
+                raise ValidationError(t("error.datasource.changed_during_probe"))
 
             legacy_default = databases_module.DatabasePolicy(row.default_database, bool(row.is_read_only))
             row.name = name

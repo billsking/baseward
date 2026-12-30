@@ -1071,6 +1071,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "{field} is required and must be at most {limit} characters",
     },
     "error.field.invalid": {"zh-CN": "{field}格式错误", "en": "Invalid {field}"},
+    "error.datasource.changed_during_probe": {
+        "zh-CN": "连接检查期间数据源已变更，请重新加载并核对后再保存。",
+        "en": "The datasource changed during the connection test. Reload and review it before saving.",
+    },
     "error.datasource.database_list_changed": {
         "zh-CN": "可访问库清单已变更，请重新核对要移除的库后再保存。",
         "en": "The accessible databases changed. Review the databases to remove before saving again.",

@@ -264,6 +264,25 @@ async def test_concurrent_addition_during_probe_requires_new_confirmation(env, m
     assert policies == {env.biz_db: None, "archive": None, "extra": "new-note"}
 
 
+async def test_connection_change_during_probe_does_not_apply_stale_remarks(env, monkeypatch):
+    service = env.services.datasources
+    args = dict(name="edited-connection", host=env.db_host, port=env.db_port,
+                username=env.db_user, password=env.db_password, default_database=env.biz_db)
+    ds = await service.create(**args, databases=[env.biz_db], database_remarks={env.biz_db: "old"})
+
+    async def change_password(*_args, **_kwargs):
+        async with env.services.engine.begin() as conn:
+            await conn.execute(text("UPDATE datasource SET password_cipher = :value WHERE id = :ds"),
+                               {"value": "concurrent-change", "ds": ds.id})
+
+    monkeypatch.setattr("app.datasources.service.test_connection", change_password)
+    with pytest.raises(ValidationError):
+        await service.update(ds.id, **{**args, "password": ""}, databases=[env.biz_db],
+                             database_remarks={env.biz_db: "pending"})
+    assert (await service.get(ds.id)).password_cipher == "concurrent-change"
+    assert (await service.list_databases(ds.id))[0].remark == "old"
+
+
 async def test_database_remarks_round_trip_and_validation(env):
     service = env.services.datasources
     args = dict(

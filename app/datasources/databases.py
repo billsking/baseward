@@ -202,7 +202,7 @@ async def sync_in_session(
     """Apply membership and normalized remark changes in the datasource transaction."""
     query = select(DataSourceDatabase).where(DataSourceDatabase.datasource_id == datasource_id)
     if confirmed_removals is not None:
-        # MySQL's repeatable-read snapshot can predate the connection probe.
+        # Check the current membership and keep the rows locked through commit.
         query = query.with_for_update()
     result = await session.execute(query)
     existing = {row.name: row for row in result.scalars().all()}
