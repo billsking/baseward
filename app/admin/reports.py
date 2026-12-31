@@ -14,6 +14,7 @@ from app.admin.common import (
     AUDIT_PAGE_SIZE,
     REPORT_PAGE_SIZE,
     _current,
+    _int_field,
     _page,
     _parse_local_datetime,
     _secured_form,
@@ -29,6 +30,8 @@ from app.errors import (
     ValidationError,
 )
 from app.i18n import get_locale, t
+from app.tokens.history import grants
+from app.tokens.scope import TokenScope
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +96,35 @@ async def audit_list(request: Request) -> Response:
     )
 
 
+def _grant_detail(change, params, back, *, issued: bool):
+    try:
+        before = grants(TokenScope.from_json(change.before_json)) if change.before_json else set()
+        after = grants(TokenScope.from_json(change.after_json))
+    except (ValueError, ValidationError):
+        return None
+    sections = {"added": after - before, "removed": before - after, "after": after}
+    if change.before_json:
+        sections["before"] = before
+    elif not issued:
+        sections = {"after": after}
+    view = params.get("view")
+    if view not in sections:
+        view = next(key for key, items in sections.items() if items)
+    size = 100
+    pages = max(1, ceil(len(sections[view]) / size))
+    page = max(1, min(_int_field(params, "page", 1), pages))
+
+    def url(key, number=1):
+        return "?" + urlencode({"view": key, "page": number, "back": back})
+
+    return {
+        "change": change, "view": view,
+        "tabs": [(key, len(items), url(key)) for key, items in sections.items()],
+        "items": sorted(sections[view])[(page - 1) * size:page * size],
+        "page": page, "pages": pages, "prev": url(view, page - 1), "next": url(view, page + 1),
+    }
+
+
 @router.get("/audit/{request_id}")
 async def audit_detail(request: Request, request_id: str) -> Response:
     services = _services(request)
@@ -106,6 +138,8 @@ async def audit_detail(request: Request, request_id: str) -> Response:
         or back.startswith("/admin/audit?")
     ) or "\\" in back or any(ord(ch) < 32 for ch in back):
         back = "/admin/audit"
+    scope_event = row.event_type in {"token_issued", "token_scope_changed"}
+    change = await services.audit.scope_change(row.request_id) if scope_event else None
     return _page(
         request,
         "audit_detail.html",
@@ -114,6 +148,10 @@ async def audit_detail(request: Request, request_id: str) -> Response:
             "page_title": t("page.audit_detail"),
             "row": row,
             "back_url": back,
+            "scope_event": scope_event,
+            "detail": _grant_detail(
+                change, request.query_params, back, issued=row.event_type == "token_issued"
+            ) if change else None,
         },
     )
 

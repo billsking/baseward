@@ -195,6 +195,25 @@ async def test_admin_lifecycle_and_rbac_end_to_end(tmp_path) -> None:
                 assert (await aud_client.get("/admin/credentials/new")).status_code == 403
 
                 aud_csrf = await _csrf(aud_client)
+                created = await op_client.post("/admin/tokens/new", data={
+                    "_csrf": op_csrf, "user_name": "readonly-view", "scope_ds_mode": "all",
+                    "scope_payload": '{"datasources":[]}', "reason": "request-462",
+                })
+                assert created.status_code == 303
+                token = (await services.tokens.list_all())[0]
+                path = f"/admin/tokens/{token.id}"
+                listing = (await aud_client.get("/admin/tokens")).text
+                assert f"{path}/history" in listing
+                assert all(f"{path}/{action}" not in listing for action in ("edit", "disable", "delete"))
+                history = await aud_client.get(f"{path}/history")
+                assert history.status_code == 200
+                assert "request-462" in history.text and "op1" in history.text
+                assert f"{path}/edit" not in history.text
+                record = (await services.tokens.history_page(token.id, 1))[3]
+                detail = await aud_client.get(f"/admin/audit/{record.request_id}")
+                assert detail.status_code == 200 and "request-462" in detail.text
+                assert (await aud_client.post(f"{path}/scope", data={"_csrf": aud_csrf})).status_code == 403
+
                 tok_new = await aud_client.post(
                     "/admin/tokens/new", data={"_csrf": aud_csrf, "user_name": "bad"}
                 )
@@ -205,6 +224,7 @@ async def test_admin_lifecycle_and_rbac_end_to_end(tmp_path) -> None:
                     transport=httpx.ASGITransport(app=app), base_url="http://test"
                 )
                 async with unauth_json:
+                    assert (await unauth_json.get(f"{path}/history")).status_code in (302, 401)
                     r401 = await unauth_json.get("/admin/credentials/options")
                 assert r401.status_code == 401
                 assert r401.headers["content-type"].startswith("application/json")

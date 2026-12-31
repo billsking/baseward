@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("history.title") }}</h1>
+  <div class="page-actions">
+    {% if session.role != 'auditor' %}<a class="btn btn-secondary" href="/admin/tokens/{{ token.id }}/edit">{{ t("token.grant") }}</a>{% endif %}
+    <a class="btn btn-secondary" href="/admin/tokens">{{ t("common.back_to_list") }}</a>
+  </div>
+</div>
+<section class="card">
+  <div class="token-meta">
+    <span class="strong">{{ token.user_name }}</span><span class="mono muted">Token #{{ token.id }}</span>
+  </div>
+  {% if first %}
+  <p class="muted">{{ t("history.since", time=first.created_at|dt) }}
+    {% if first.event_type != "token_issued" %}{{ t("history.partial") }}{% endif %}
+  </p>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr>
+        <th>{{ t("common.time") }}</th><th>{{ t("history.admin") }}</th><th>{{ t("audit.table.event") }}</th>
+        <th>{{ t("history.reason") }}</th><th>{{ t("history.diff") }}</th><th>{{ t("common.details") }}</th>
+      </tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td class="mono cell-dt">{{ row.created_at|dt }}</td><td>{{ row.user_name }}</td>
+          <td>{{ event_labels[row.event_type] }}</td>
+          <td class="scope-preview-line">{{ row.reason or '—' }}</td>
+          <td>
+            {% if row.event_type != "token_issued" and not row.has_before %}
+              <span class="badge badge-writable">{{ t("history.unknown") }}</span>
+            {% else %}
+              <span class="badge badge-success">{{ t("history.added") }} +{{ row.added_count }}</span>
+              <span class="badge badge-denied">{{ t("history.removed") }} −{{ row.removed_count }}</span>
+              {% if row.expanded %}<span class="badge badge-writable">{{ t("history.expanded") }}</span>{% endif %}
+            {% endif %}
+          </td>
+          <td><a class="link" href="/admin/audit/{{ row.request_id }}">{{ t("common.details") }}</a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if pages > 1 %}
+  <div class="pagination">
+    {% if page > 1 %}<a href="?page={{ page - 1 }}">{{ t("common.prev") }}</a>{% endif %}
+    <span>{{ t("common.page_of", page=page, pages=pages) }}</span>
+    {% if page < pages %}<a href="?page={{ page + 1 }}">{{ t("common.next") }}</a>{% endif %}
+  </div>
+  {% endif %}
+  {% else %}<p class="empty">{{ t("history.empty") }}</p>{% endif %}
+</section>
+{% endblock %}

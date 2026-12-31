@@ -231,6 +231,18 @@ def test_short_credentials_ignore_invalid_long_fields(browser_page):
     assert not form.evaluate("form => form.checkValidity()")
 
 
+@pytest.mark.parametrize("path", ["/admin/tokens", "/admin/tokens/7/edit"])
+def test_grant_reason_preserved_across_picker_changes(browser_page, path):
+    page = browser_page
+    page.goto("http://test.invalid" + path)
+    form = page.locator("[data-scope-form]")
+    reason = form.locator('[name="reason"]')
+    reason.fill("ticket-42")
+    page.locator('.scope-ds-checkbox[data-ds="1"]').click()
+    assert form.evaluate("el => new FormData(el).get('reason')") == "ticket-42"
+    assert reason.get_attribute("maxlength") == "256"
+
+
 def test_token_scope_modules_render_and_serialize(browser_page):
     page = browser_page
     page.goto("http://test.invalid/admin/tokens")

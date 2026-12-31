@@ -3,6 +3,7 @@
 <div class="page-head">
   <h1>{{ t("page.token_edit") }}</h1>
   <div class="page-actions">
+    <a class="btn btn-secondary" href="/admin/tokens/{{ token.id }}/history">{{ t("history.title") }}</a>
     <a class="btn btn-secondary" href="/admin/tokens">{{ t("common.back_to_list") }}</a>
   </div>
 </div>
@@ -19,6 +20,7 @@
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
     {% set scope_default_mode = 'all' %}
     {% include "_scope_picker.html" %}
+    {% include "_scope_reason.html" %}
     <div class="form-actions">
       <button type="submit" class="btn btn-primary" data-scope-submit disabled>{{ t("token.save_scope") }}</button>
       <a class="btn btn-secondary" href="/admin/tokens">{{ t("common.cancel") }}</a>
