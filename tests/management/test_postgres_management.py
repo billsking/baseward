@@ -254,3 +254,8 @@ async def test_postgres_scope_simulation_only_changes_grants_on_save(pg_engine, 
         assert (await client.get(url)).json()["scope"] == saved.to_dict()
         assert (await client.post(url, data=dict(**fields, _csrf=csrf))).status_code == 302
         assert (await client.get(url)).json()["scope"] == draft
+        rows, total, _, first = await services.tokens.history_page(token.id, 1)
+        assert total == 2 and first.event_type == "token_issued"
+        assert rows[0].user_name == "pg_admin" and not rows[0].expanded
+        detail = await client.get(f"/admin/audit/{rows[0].request_id}?view=removed")
+        assert detail.status_code == 200 and "phone" in detail.text and "archive" in detail.text

@@ -54,11 +54,19 @@ from app.query.simulation import simulate
 from app.security.admin_auth import (
     verify_csrf,
 )
+from app.tokens.history import validate_reason
 from app.tokens.scope import UNRESTRICTED, TokenScope
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _reason_for_retry(form) -> str:
+    try:
+        return validate_reason(str(form.get("reason") or ""))
+    except ValidationError:
+        return ""
 
 
 def _parse_scope(form) -> TokenScope:
@@ -165,6 +173,8 @@ async def token_create(request: Request) -> Response:
                 token_kind,
                 expires_at,
                 allow_unmasked_export=allow_unmasked_export,
+                admin_username=session.username, client_ip=_client_ip(request),
+                reason=str(form.get("reason") or ""),
             )
         except ValidationError as exc:
             error = str(exc)
@@ -189,6 +199,7 @@ async def token_create(request: Request) -> Response:
                 "expires_at": raw_expires_at,
                 "allow_unmasked_export": allow_unmasked_export,
             },
+            "reason": _reason_for_retry(form),
             "scope_json": scope.to_json() if scope is not None else "",
             "scope_default_mode": (
                 "specified" if scope is None or scope.restricted else "all"
@@ -667,6 +678,24 @@ async def token_scope_resolve(request: Request) -> Response:
     return JSONResponse({"matched": matched, "missing": missing})
 
 
+@router.get("/tokens/{token_id}/history")
+async def token_history(request: Request, token_id: int) -> Response:
+    services = _services(request)
+    session = await _current(request)
+    try:
+        token = await services.tokens.get(token_id)
+    except NotFound as exc:
+        return _not_found(request, exc)
+    size = 20
+    rows, total, page, first = await services.tokens.history_page(
+        token_id, _int_field(request.query_params, "page", 1), size
+    )
+    return _page(request, "token_history.html", {
+        "session": session, "page_title": t("history.title"), "token": token,
+        "rows": rows, "first": first, "page": page, "pages": ceil(total / size),
+    })
+
+
 @router.get("/tokens/{token_id}/edit")
 async def token_edit_page(request: Request, token_id: int) -> Response:
     services = _services(request)
@@ -699,7 +728,10 @@ async def token_scope_update(request: Request, token_id: int) -> Response:
     scope = None
     try:
         scope = _parse_scope(form)
-        await services.tokens.update_scope(token_id, scope)
+        await services.tokens.update_scope(
+            token_id, scope, admin_username=session.username, client_ip=_client_ip(request),
+            reason=str(form.get("reason") or ""),
+        )
     except NotFound as exc:
         return _not_found(request, exc)
     except ValidationError as exc:
@@ -720,6 +752,7 @@ async def token_scope_update(request: Request, token_id: int) -> Response:
                 "now": utcnow(),
                 "scope_json": scope.to_json(),
                 "saved_scope_json": saved_scope.to_json(),
+                "reason": _reason_for_retry(form),
                 "datasources": await services.datasources.list_all(),
                 "error": str(exc),
             },

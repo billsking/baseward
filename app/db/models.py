@@ -214,6 +214,26 @@ class AuditLog(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class TokenScopeHistory(Base):
+    """Audit-owned snapshots. Deleting a token unlinks it, retention removes the snapshots."""
+
+    __tablename__ = "token_scope_history"
+    __table_args__ = (Index("idx_history_token", "token_id", "audit_id"),)
+
+    audit_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("audit_log.id", ondelete="CASCADE"), primary_key=True
+    )
+    token_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("api_token.id", ondelete="SET NULL"), nullable=True
+    )
+    reason: Mapped[str] = mapped_column(String(256))
+    before_json: Mapped[str | None] = mapped_column(Text().with_variant(MEDIUMTEXT(), "mysql"))
+    after_json: Mapped[str] = mapped_column(Text().with_variant(MEDIUMTEXT(), "mysql"))
+    added_count: Mapped[int] = mapped_column(Integer)
+    removed_count: Mapped[int] = mapped_column(Integer)
+    expanded: Mapped[int] = mapped_column(Integer)
+
+
 class SystemSetting(Base):
     __tablename__ = "system_setting"
 

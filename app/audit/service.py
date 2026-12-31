@@ -11,7 +11,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import SHANGHAI, utcnow
-from app.db.models import AdminLoginEvent, AdminUser, AuditLog, SystemSetting
+from app.db.models import AdminLoginEvent, AdminUser, AuditLog, SystemSetting, TokenScopeHistory
 from app.errors import AuditUnavailableError
 from app.sanitize import validate_retention_days
 from app.security.actor import current_actor
@@ -642,6 +642,12 @@ class AuditService:
                 )
             ).all()
         return list(rows), int(total or 0)
+
+    async def scope_change(self, request_id: str) -> TokenScopeHistory | None:
+        async with self._session_factory() as session:
+            return await session.scalar(
+                select(TokenScopeHistory).join(AuditLog).where(AuditLog.request_id == request_id)
+            )
 
     async def get(self, request_id: str) -> AuditLog | None:
         async with self._session_factory() as session:

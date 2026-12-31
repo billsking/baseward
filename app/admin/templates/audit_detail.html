@@ -39,6 +39,9 @@
   </dl>
 </section>
 
+{% if scope_event %}
+{% include "_scope_change.html" %}
+{% else %}
 <section class="card">
   <div class="card-head"><h2>SQL</h2></div>
   {% if row.sql_text %}
@@ -48,6 +51,7 @@
   {% endif %}
 </section>
 
+{% endif %}
 {% if row.error_message %}
 <section class="card">
   <div class="card-head"><h2>{{ t("audit.detail.error") }}</h2></div>

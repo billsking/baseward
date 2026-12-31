@@ -20,6 +20,7 @@ from app.clock import utcnow
 from app.config import Settings
 from app.db.models import ApiToken, AuditLog, DataSource, ShortCredential, TokenScopeRow
 from app.main import create_app
+from app.tokens.scope import UNRESTRICTED
 
 MASTER_KEY = base64.b64encode(b"k" * 32).decode("ascii")
 ACTOR_HEADERS = {
@@ -122,6 +123,63 @@ async def test_invalid_saved_grant_lists_deny_authentication_and_show_broken_sco
     response = await client.get(f"/admin/tokens/{token.id}/scope")
     assert response.json()["scope"]["datasources"] == [0]
 
+    await services.tokens.update_scope(token.id, UNRESTRICTED)
+    record = (await services.tokens.history_page(token.id, 1))[0][0]
+    detail = await client.get(f"/admin/audit/{record.request_id}?view=added")
+    assert "变更前范围不可用" in detail.text and "全部数据源" in detail.text
+    assert re.findall(r'href="\?view=(\w+)[^"]*#grants"', detail.text) == ["after"]
+
+
+async def test_scope_history_detail_large_grant_and_legacy_boundary(env):
+    services, client, csrf = env
+    now = utcnow()
+    async with services.session_factory() as db:
+        source = DataSource(name="sales", host="localhost", username="test", password_cipher="x",
+                            default_database="sales", enabled=1, created_at=now, updated_at=now)
+        db.add(source)
+        await db.commit()
+    scope = dict(
+        datasources=[source.id], unrestricted_tables=[], unrestricted_databases=[],
+        tables=[[source.id, "sales", "orders"]],
+        columns=[[source.id, "sales", "orders", f"col_{i:04d}"] for i in range(2500)],
+    )
+    post = await client.post("/admin/tokens/new", data={
+        "_csrf": csrf, "user_name": "reader", "scope_payload": json.dumps(scope),
+        "scope_ds_mode": "specified", "reason": "<script>bad()</script>",
+    })
+    assert post.status_code == 303
+    token = (await services.tokens.list_all())[0]
+    url = f"/admin/tokens/{token.id}/history"
+    assert (await client.get("/admin/tokens/99999/history")).status_code == 404
+    assert url in (await client.get(f"/admin/tokens/{token.id}/edit")).text
+    issued = await client.get(url)
+    assert issued.status_code == 200 and "+2501" in issued.text
+    assert "&lt;script&gt;" in issued.text and "<script>bad()" not in issued.text
+    rows, _, _, _ = await services.tokens.history_page(token.id, 1)
+    assert rows[0].user_name == "admin"
+    path = f"/admin/audit/{rows[0].request_id}"
+    first = await client.get(path)
+    assert "col_0000" in first.text and "col_2499" not in first.text
+    last = await client.get(path + "?view=after&page=999")
+    assert "col_2499" in last.text and "col_0000" not in last.text
+    async with services.session_factory() as db:
+        await db.execute(text("DELETE FROM audit_log WHERE event_type='token_issued'"))
+        await db.commit()
+    assert "暂无可查记录" in (await client.get(url)).text
+    result = await client.post(f"/admin/tokens/{token.id}/scope", data={
+        "_csrf": csrf, "scope_ds_mode": "all", "scope_payload": '{"datasources":[]}',
+        "reason": "ticket-12",
+    })
+    assert result.status_code == 302
+    history = await client.get(url)
+    for value in ("缺少签发记录", "范围扩大", "ticket-12", "−2501"):
+        assert value in history.text
+    first = (await services.tokens.history_page(token.id, 1))[3]
+    path = f"/admin/audit/{first.request_id}"
+    assert "col_2499" in (await client.get(path + "?view=before&page=26")).text
+    assert "col_0000" in (await client.get(path + "?view=removed")).text
+    assert "全部数据源" in (await client.get(path + "?view=added")).text
+
 
 async def test_scope_simulation_does_not_expose_connection_failures(env, monkeypatch):
     services, client, csrf = env
@@ -140,12 +198,26 @@ async def test_failed_scope_save_preserves_saved_baseline_and_draft(env):
     token = (await services.tokens.list_all())[0]
     response = await client.post(
         f"/admin/tokens/{token.id}/scope",
-        data={"_csrf": csrf, "scope_payload": '{"datasources":[999]}', "scope_ds_mode": "specified"},
+        data={"_csrf": csrf, "scope_payload": '{"datasources":[999]}', "scope_ds_mode": "specified",
+              "reason": "review-321"},
     )
     assert response.status_code == 400
+    assert 'value="review-321"' in response.text
     for attr, expected in (("saved", []), ("initial", [999])):
         raw = re.search(fr'data-{attr}="([^"]*)"', response.text).group(1)
         assert json.loads(html.unescape(raw))["datasources"] == expected
+
+
+async def test_secret_in_reason_is_rejected_without_echo_or_audit(env):
+    services, client, csrf = env
+    secret, _ = await services.tokens.create("existing")
+    response = await client.post("/admin/tokens/new", data={
+        "_csrf": csrf, "user_name": "other", "scope_payload": '{"datasources":[]}',
+        "scope_ds_mode": "all", "reason": f"Bearer {secret}",
+    })
+    assert response.status_code == 400 and secret not in response.text
+    assert len(await services.tokens.list_all()) == 1
+    assert secret not in str([vars(row) for row in await services.audit.recent(50)])
 
 
 async def test_create_exchange_token_forces_require(env) -> None:

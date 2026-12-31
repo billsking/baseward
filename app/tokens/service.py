@@ -13,11 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.audit.service import AuditService
 from app.clock import utcnow
 from app.db.pagination import page_rows
-from app.db.models import ApiToken, DataSource, TokenScopeRow
+from app.db.models import ApiToken, AuditLog, DataSource, TokenScopeHistory, TokenScopeRow
 from app.errors import NotFound, ValidationError
 from app.i18n import t
 from app.security.crypto import generate_token, hash_token, token_prefix
 from app.security.principal import Principal
+from app.tokens.history import record_scope
 from app.tokens.scope import BROKEN_SCOPE, UNRESTRICTED, TokenScope
 
 logger = logging.getLogger(__name__)
@@ -118,6 +119,7 @@ class TokenService:
         token_kind: str = "access",
         expires_at: datetime | None = None,
         allow_unmasked_export: bool = False,
+        *, admin_username: str = "system", client_ip: str = "", reason: str = "",
     ) -> tuple[str, ApiToken]:
         user_name = (user_name or "").strip()
         if not 1 <= len(user_name) <= USERNAME_LIMIT:
@@ -174,6 +176,9 @@ class TokenService:
                             updated_at=now,
                         )
                     )
+                await record_scope(
+                    session, row.id, None, resolved, admin_username, client_ip, reason
+                )
                 await session.commit()
             except IntegrityError as exc:
                 await session.rollback()
@@ -275,13 +280,22 @@ class TokenService:
             row.allow_unmasked_export = 1 if allowed else 0
             await session.commit()
 
-    async def update_scope(self, token_id: int, scope: TokenScope) -> None:
+    async def update_scope(
+        self, token_id: int, scope: TokenScope, *, admin_username: str = "system",
+        client_ip: str = "", reason: str = "",
+    ) -> None:
         async with self._session_factory() as session:
             row = await lock_token(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             await self._require_datasources(session, scope)
             existing = await session.get(TokenScopeRow, token_id)
+            try:
+                before = TokenScope.from_json(existing.scope_json) if existing else UNRESTRICTED
+            except (ValueError, ValidationError):
+                before = BROKEN_SCOPE
+            if before == scope:
+                return
             now = utcnow()
             if scope.restricted:
                 if existing is None:
@@ -298,7 +312,29 @@ class TokenService:
                     existing.updated_at = now
             elif existing is not None:
                 await session.delete(existing)
+            await record_scope(session, token_id, before, scope, admin_username, client_ip, reason)
             await session.commit()
+
+    async def history_page(self, token_id: int, page: int, page_size: int = 20):
+        # Project only summaries. A single before/after pair may span several megabytes.
+        history = TokenScopeHistory
+        query = (
+            select(
+                AuditLog.request_id, AuditLog.created_at, AuditLog.user_name, AuditLog.event_type,
+                history.reason, history.added_count, history.removed_count, history.expanded,
+                history.before_json.is_not(None).label("has_before"),
+            )
+            .select_from(history).join(AuditLog, AuditLog.id == history.audit_id)
+            .where(history.token_id == token_id)
+        )
+        async with self._session_factory() as session:
+            first = (await session.execute(
+                query.order_by(history.audit_id).limit(1)
+            )).first()
+            rows, total, page = await page_rows(
+                session, query.order_by(history.audit_id.desc()), page, page_size
+            )
+            return rows.all(), total, page, first
 
     async def scope_for(self, token_id: int) -> TokenScope:
         try:

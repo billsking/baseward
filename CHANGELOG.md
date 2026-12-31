@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Record token issuance and grant changes atomically with the audit log. Grant history
+  shows the administrator, reason, saved scopes and access expansions. The new
+  `token_scope_history` table follows audit retention.
 - Add business remarks to individual databases or paste two-column TSV updates with a preview.
   Token grant and simulation pickers display the remarks. MCP clients receive descriptions
   only for databases available to the token. The management store adds a nullable

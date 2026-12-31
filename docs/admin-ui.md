@@ -41,6 +41,24 @@ It may read column metadata but never executes the submitted statement or issues
 If a wildcard cannot be resolved reliably, list the columns explicitly and check again.
 Passing the check does not verify login, source IP, upstream permissions or SQL execution.
 
+**Review saved grants.** Super admins and operators can add an optional reason of up to 256
+characters when issuing a token or changing its scope. Use a ticket reference and keep secrets
+out of this field. The gateway saves the change and its audit record in one transaction.
+Saving the same scope again creates no additional event.
+
+Open **Tokens → Grant history** from a token row or the grant editor. Auditors can read
+history and audit details, while editing requires an operator or super admin. The list shows
+20 events per page, newest first, with Shanghai time, administrator and reason. Automated
+changes use the name `system`. Select **Details** for added and removed grants and the saved
+snapshots, 100 grants per page. Issuance has only an initial snapshot. Datasource IDs identify
+sources even after a rename. Selecting a datasource and granting its database objects count
+separately. For example, replacing an entire database with two tables adds two entries and
+removes one. **Access expanded** appears only when the new scope reaches beyond the old one.
+
+The list identifies the earliest retained event. Grants from before the upgrade have no
+synthetic issuance record. If a damaged scope is repaired, the previous grants may be unavailable.
+Deleting a token leaves its events in **Audit**. Audit retention applies to snapshots as well.
+
 Complete authenticator setup in the session that started it within five minutes. Start a new
 setup if you had an unfinished enrollment before upgrading.
 

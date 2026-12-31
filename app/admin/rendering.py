@@ -87,6 +87,8 @@ EVENT_LABELS = {
     "mysql_auth": "audit.event.mysql_auth",
     "credential_lifecycle": "audit.event.credential_lifecycle",
     "exchange": "audit.event.exchange",
+    "token_issued": "audit.event.token_issued",
+    "token_scope_changed": "audit.event.token_scope_changed",
     "setting_change": "audit.event.setting_change",
     "policy_change": "audit.event.policy_change",
     "admin_login": "audit.event.admin_login",

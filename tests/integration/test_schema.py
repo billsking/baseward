@@ -18,6 +18,7 @@ EXPECTED_TABLES = {
     "masking_rule",
     "api_token",
     "token_scope",
+    "token_scope_history",
     "audit_log",
     "system_setting",
     "export_credential",
@@ -67,6 +68,7 @@ async def test_schema_tables_and_idempotent(env):
 async def test_ensure_schema_upgrades_v13_database(env):
     """A database with the v1.3 schema: missing tables and columns are added, and re-running raises nothing."""
     async with env.services.engine.begin() as conn:
+        await conn.exec_driver_sql("DROP TABLE token_scope_history")
         await conn.exec_driver_sql("DROP TABLE export_credential")
         await conn.exec_driver_sql("ALTER TABLE audit_log DROP COLUMN credential_account")
     assert "export_credential" not in await _table_names(env)
@@ -75,6 +77,7 @@ async def test_ensure_schema_upgrades_v13_database(env):
     await ensure_schema(env.services.engine)
     await ensure_schema(env.services.engine)
 
+    assert "token_scope_history" in await _table_names(env)
     assert "export_credential" in await _table_names(env)
     columns = await _column_names(env, "audit_log")
     assert columns.count("credential_account") == 1

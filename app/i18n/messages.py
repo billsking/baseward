@@ -781,6 +781,126 @@ MESSAGES: dict[str, dict[str, str]] = {
     "audit.event.mysql_auth": {"zh-CN": "导出认证", "en": "Export authentication"},
     "audit.event.credential_lifecycle": {"zh-CN": "凭证生命周期", "en": "Credential lifecycle"},
     "audit.event.exchange": {"zh-CN": "凭证换发", "en": "Credential exchange"},
+    "audit.event.token_issued": {
+        "zh-CN": "Token 签发",
+        "en": "Token issued",
+    },
+    "audit.event.token_scope_changed": {
+        "zh-CN": "Token 授权调整",
+        "en": "Token grants changed",
+    },
+    "history.title": {
+        "zh-CN": "授权历史",
+        "en": "Grant history",
+    },
+    "history.reason": {
+        "zh-CN": "变更原因",
+        "en": "Reason for change",
+    },
+    "history.hint": {
+        "zh-CN": "选填，最多 256 字。请勿填写令牌、密码等敏感信息。",
+        "en": "Optional, up to 256 characters. Keep tokens, passwords and other secrets out.",
+    },
+    "history.admin": {
+        "zh-CN": "操作人",
+        "en": "Changed by",
+    },
+    "history.since": {
+        "zh-CN": "最早可查记录为 {time}（上海时间）。",
+        "en": "The earliest retained record is from {time} (Shanghai time).",
+    },
+    "history.partial": {
+        "zh-CN": "缺少签发记录，更早的变更可能发生在升级前或已超出审计保留期。",
+        "en": "The issuance record is unavailable. Earlier changes may predate the upgrade or have expired under audit retention.",
+    },
+    "history.empty": {
+        "zh-CN": "暂无可查记录。升级前的授权不会补录，超出审计保留期的记录会被清理。可从下一次授权变更开始追溯。",
+        "en": "No retained history. Grants predating the upgrade are not backfilled and old records expire with audit retention. Tracking resumes with the next grant change.",
+    },
+    "history.diff": {
+        "zh-CN": "授权差异",
+        "en": "Grant changes",
+    },
+    "history.unknown": {
+        "zh-CN": "变更前范围不可用，无法比较",
+        "en": "Previous grants unavailable for comparison",
+    },
+    "history.added": {
+        "zh-CN": "新增",
+        "en": "Added",
+    },
+    "history.removed": {
+        "zh-CN": "移除",
+        "en": "Removed",
+    },
+    "history.before": {
+        "zh-CN": "变更前",
+        "en": "Before",
+    },
+    "history.after": {
+        "zh-CN": "变更后",
+        "en": "After",
+    },
+    "history.expanded": {
+        "zh-CN": "范围扩大",
+        "en": "Access expanded",
+    },
+    "history.all": {
+        "zh-CN": "全部数据源",
+        "en": "All datasources",
+    },
+    "history.all_tables": {
+        "zh-CN": "全部库表",
+        "en": "All databases and tables",
+    },
+    "history.database": {
+        "zh-CN": "整库",
+        "en": "Entire database",
+    },
+    "history.table": {
+        "zh-CN": "整表",
+        "en": "Entire table",
+    },
+    "history.source": {
+        "zh-CN": "选中数据源",
+        "en": "Selected datasource",
+    },
+    "history.column": {
+        "zh-CN": "字段",
+        "en": "Column",
+    },
+    "history.level": {
+        "zh-CN": "授权项",
+        "en": "Grant",
+    },
+    "history.path": {
+        "zh-CN": "资源路径",
+        "en": "Resource path",
+    },
+    "history.explain": {
+        "zh-CN": "按保存的授权项对比。选中数据源与授予库表权限分开计数。",
+        "en": "Comparison uses saved grants. Datasource selection is counted separately from database and table grants.",
+    },
+    "history.no_items": {
+        "zh-CN": "此项无记录",
+        "en": "No grants in this view",
+    },
+    "history.unavailable": {
+        "zh-CN": "授权快照不可用。",
+        "en": "Grant snapshots unavailable.",
+    },
+    "history.invalid_reason": {
+        "zh-CN": "变更原因限 256 字，不能包含控制字符。",
+        "en": "Use up to 256 characters without control characters for the reason.",
+    },
+    "history.secret": {
+        "zh-CN": "请移除授权信息中的令牌明文。",
+        "en": "Remove plaintext tokens from the grant information.",
+    },
+    "history.write_failed": {
+        "zh-CN": "授权审计写入失败，变更未保存。",
+        "en": "Could not write the grant audit. No changes were saved.",
+    },
     "audit.event.setting_change": {"zh-CN": "设置变更", "en": "Setting change"},
     "audit.event.policy_change": {"zh-CN": "策略变更", "en": "Policy change"},
     "audit.event.admin_login": {"zh-CN": "管理员登录", "en": "Admin sign-in"},

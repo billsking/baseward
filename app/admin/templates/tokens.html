@@ -64,6 +64,7 @@
     {% endif %}
     {% set scope_default_mode = scope_default_mode or 'specified' %}
     {% include "_scope_picker.html" %}
+    {% include "_scope_reason.html" %}
     <p class="muted">{{ t("token.one_enabled_hint") }}</p>
     <p class="muted">{{ t("token.expires_hint") }}</p>
     <p class="muted">{{ t("token.exchange_hint") }}</p>
@@ -124,6 +125,8 @@
           {{ dt_cell(row.last_used_at) }}
           {{ dt_cell(row.disabled_at) }}
           <td class="right actions">
+            <a class="btn btn-small btn-secondary" href="/admin/tokens/{{ row.id }}/history">{{ t("history.title") }}</a>
+            {% if session.role|default('super_admin') != 'auditor' %}
             <a class="btn btn-small btn-secondary" href="/admin/tokens/{{ row.id }}/edit">{{ t("token.grant") }}</a>
             {% if row.enabled %}
             <form method="post" action="/admin/tokens/{{ row.id }}/disable" class="inline-form" data-confirm="{{ t('token.confirm_disable') }}">
@@ -140,6 +143,7 @@
               <input type="hidden" name="_csrf" value="{{ session.csrf }}">
               <button type="submit" class="btn btn-small btn-danger">{{ t("common.delete") }}</button>
             </form>
+            {% endif %}
           </td>
         </tr>
         {% endfor %}

@@ -1,0 +1,49 @@
+<section class="card" id="grants">
+  <div class="card-head">
+    <h2>{{ t("history.diff") }} · Token #{{ row.token_id }}</h2>
+    {% if detail and detail.change.token_id %}
+    <a class="link" href="/admin/tokens/{{ detail.change.token_id }}/history">{{ t("history.title") }}</a>
+    {% endif %}
+  </div>
+  {% if detail %}
+  <dl class="detail-grid">
+    <dt>{{ t("history.admin") }}</dt><dd>{{ row.user_name }}</dd>
+    <dt>{{ t("history.reason") }}</dt><dd>{{ detail.change.reason or '—' }}</dd>
+  </dl>
+  {% if detail.change.expanded %}<span class="badge badge-writable">{{ t("history.expanded") }}</span>{% endif %}
+  {% if row.event_type != 'token_issued' and not detail.change.before_json %}
+    <p class="muted">{{ t("history.unknown") }}</p>
+  {% else %}
+    <p class="muted">{{ t("history.explain") }}</p>
+  {% endif %}
+  <div class="form-actions">
+    {% for key, count, href in detail.tabs %}
+    <a class="btn btn-small {{ 'btn-primary' if key == detail.view else 'btn-secondary' }}" href="{{ href }}#grants"{% if key == detail.view %} aria-current="page"{% endif %}>{{ t("history." ~ key) }} ({{ count }})</a>
+    {% endfor %}
+  </div>
+  {% if detail['items'] %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>{{ t("history.level") }}</th><th>{{ t("history.path") }}</th></tr></thead>
+      <tbody>
+        {% for grant in detail['items'] %}
+        <tr><td>{{ t("history." ~ grant.kind) }}</td>
+          <td class="mono scope-preview-line">
+            {% if grant.source %}#{{ grant.source }}{% else %}{{ t("history.all") }}{% endif %}
+            {% for part in [grant.database, grant.table, grant.column] if part %} / {{ part }}{% endfor %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if detail.pages > 1 %}
+  <div class="pagination">
+    {% if detail.page > 1 %}<a href="{{ detail.prev }}#grants">{{ t("common.prev") }}</a>{% endif %}
+    <span>{{ t("common.page_of", page=detail.page, pages=detail.pages) }}</span>
+    {% if detail.page < detail.pages %}<a href="{{ detail.next }}#grants">{{ t("common.next") }}</a>{% endif %}
+  </div>
+  {% endif %}
+  {% else %}<p class="empty">{{ t("history.no_items") }}</p>{% endif %}
+  {% else %}<p class="empty">{{ t("history.unavailable") }}</p>{% endif %}
+</section>
