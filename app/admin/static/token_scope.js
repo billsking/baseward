@@ -1,7 +1,7 @@
 import { requestJson } from "./scope_api.js";
 import { make, note, setBusy, openDialog, addFootButton } from "./scope_dialog.js";
 import { compareArrays, newSource, hydrate, collectScope, parsePermissions, isExpansion, validScopeSnapshot } from "./scope_model.js?v=20261229.3";
-import { openSimulation, renderDiff, grantRows, appendRows } from "./scope_review.js?v=20261230";
+import { openSimulation, renderDiff, grantRows, appendRows } from "./scope_review.js?v=20261231";
 import { createPickers } from "./scope_pickers.js?v=20261230";
 
 (function () {
@@ -14,6 +14,10 @@ import { createPickers } from "./scope_pickers.js?v=20261230";
   var tr = window.tr;
 
   var form = root.closest("form");
+  var submitButton = form ? form.querySelector("[data-scope-submit]") : null;
+  var conflictConfirm = root.querySelector("[data-scope-conflict-confirm]");
+  var conflictMode =
+    root.getAttribute("data-conflict") === "1" || Boolean(conflictConfirm);
   var payloadInput = root.querySelector('input[name="scope_payload"]');
   var csrfToken = root.getAttribute("data-csrf") || "";
   var defaultMode =
@@ -63,6 +67,13 @@ import { createPickers } from "./scope_pickers.js?v=20261230";
     }
     formErrorEl.hidden = true;
     formErrorEl.textContent = "";
+  }
+
+  function syncConflictGate() {
+    if (!submitButton) {
+      return;
+    }
+    submitButton.disabled = conflictConfirm ? !conflictConfirm.checked : false;
   }
 
   function showError(text) {
@@ -398,7 +409,12 @@ import { createPickers } from "./scope_pickers.js?v=20261230";
     if (diff) {
       var invalid = specified && !payload.datasources.length;
       renderDiff(diff, savedRows, payload, metaById, invalid,
-        !invalid && isExpansion(initialPermissions, parsePermissions(payload)));
+        !invalid && isExpansion(initialPermissions, parsePermissions(payload)),
+        conflictMode);
+      if (conflictMode && !invalid && diff.hidden) {
+        diff.hidden = false;
+        diff.appendChild(note(tr("scope.conflict_same"), "muted"));
+      }
     }
     payloadInput.value = JSON.stringify(payload);
   }
@@ -977,6 +993,11 @@ import { createPickers } from "./scope_pickers.js?v=20261230";
   root.addEventListener("change", function (event) {
     var target = event.target;
 
+    if (target === conflictConfirm || target.closest("[data-scope-conflict-confirm]")) {
+      syncConflictGate();
+      return;
+    }
+
     if (target.classList.contains("scope-ds-checkbox")) {
       var row = target.closest(".scope-ds");
       var id = Number(row.getAttribute("data-ds-id"));
@@ -1080,6 +1101,11 @@ import { createPickers } from "./scope_pickers.js?v=20261230";
 
   if (form) {
     form.addEventListener("submit", function (event) {
+      if (conflictConfirm && !conflictConfirm.checked) {
+        event.preventDefault();
+        showError(tr("scope.conflict_required"));
+        return;
+      }
       var payload = collectScope(state);
       var problem = validatePayload(payload);
       if (problem) {
@@ -1152,5 +1178,5 @@ import { createPickers } from "./scope_pickers.js?v=20261230";
     }
   }
   render();
-  form.querySelector("[data-scope-submit]").disabled = false;
+  syncConflictGate();
 })();

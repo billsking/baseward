@@ -251,6 +251,7 @@ async def test_admin_creates_and_edits_scoped_token(env):
         f"/admin/tokens/{row.id}/scope",
         data={
             "_csrf": csrf,
+            "scope_version": "0",
             "scope_payload": json.dumps(
                 {
                     "datasources": [],
@@ -270,6 +271,7 @@ async def test_admin_creates_and_edits_scoped_token(env):
         f"/admin/tokens/{row.id}/scope",
         data={
             "_csrf": csrf,
+            "scope_version": "0",
             "scope_payload": _scope_payload(
                 env, ds.id, "users", ["phone", "email"]
             ),
@@ -284,20 +286,23 @@ async def test_admin_creates_and_edits_scoped_token(env):
 
     incomplete = await env.client.post(
         f"/admin/tokens/{row.id}/scope",
-        data={"_csrf": csrf, "scope_payload": ""},
+        data={"_csrf": csrf, "scope_version": "1", "scope_payload": ""},
     )
     assert incomplete.status_code == 400
     assert (await env.services.tokens.scope_for(row.id)) == scope
     unrestricted = await env.client.post(
         f"/admin/tokens/{row.id}/scope",
-        data={"_csrf": csrf, "scope_ds_mode": "all", "scope_payload": "{}"},
+        data={
+            "_csrf": csrf, "scope_version": "1",
+            "scope_ds_mode": "all", "scope_payload": "{}",
+        },
     )
     assert unrestricted.status_code == 302
     assert not (await env.services.tokens.scope_for(row.id)).restricted
 
     broken = await env.client.post(
         f"/admin/tokens/{row.id}/scope",
-        data={"_csrf": csrf, "scope_payload": "{not-json"},
+        data={"_csrf": csrf, "scope_version": "2", "scope_payload": "{not-json"},
     )
     assert broken.status_code == 400
     assert "授权范围格式不正确" in broken.text

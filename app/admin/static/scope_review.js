@@ -53,7 +53,7 @@ export function grantRows(payload, meta) {
   return rows;
 }
 
-export function renderDiff(box, saved, payload, meta, invalid, widening) {
+export function renderDiff(box, saved, payload, meta, invalid, widening, conflict = false) {
   box.replaceChildren();
   if (invalid) {
     box.hidden = false;
@@ -75,7 +75,7 @@ export function renderDiff(box, saved, payload, meta, invalid, widening) {
   group("scope.removed", saved, draft, "−", "scope-note-warning");
   box.hidden = !grid.childElementCount;
   if (box.hidden) return;
-  box.append(make("strong", "", tr("scope.diff")));
+  box.append(make("strong", "", tr(conflict ? "scope.conflict_diff" : "scope.diff")));
   if (widening) box.append(note(tr("scope.widening"), "scope-note-warning"));
   box.append(grid);
 }
