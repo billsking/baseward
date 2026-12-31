@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Raise the minimum SQLAlchemy version to 2.0.59. Verify pooled MySQL connections
+  on reuse and check that replacements start with autocommit disabled.
+
 ### Added
 
 - Add business remarks to individual databases or paste two-column TSV updates with a preview.
