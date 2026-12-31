@@ -318,10 +318,11 @@ def _engine_for(env: GatewayEnv, database: str | None = None):
 async def expire_credential(env: GatewayEnv, account: str) -> None:
     """Use the same UTC clock as authentication, independent of the database host."""
     async with env.services.session_factory() as session:
-        await session.execute(
+        result = await session.execute(
             text("UPDATE export_credential SET expires_at = :expiry WHERE account_name = :account"),
             {"expiry": utcnow() - timedelta(seconds=1), "account": account},
         )
+        assert result.rowcount == 1, "Expected exactly one export credential to expire"
         await session.commit()
 
 

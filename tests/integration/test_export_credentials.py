@@ -8,6 +8,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import text
 
+from app.clock import utcnow
 from app.credentials.service import (
     CREDENTIAL_EXPIRED,
     CREDENTIAL_ISSUE_DENIED,
@@ -276,25 +277,32 @@ async def test_revoke_is_idempotent_and_blocks_auth(env):
 
 async def test_expired_credential_is_rejected_at_auth_time(env):
     account, _ = await _issue(env)
+    other, _ = await _issue(env)
     await expire_credential(env, account)
 
     rec, code = await env.services.credentials.get_for_auth(account)
     assert rec is not None and code == CREDENTIAL_EXPIRED
     assert await env.services.credentials.get_active(account) is None
+    assert await env.services.credentials.get_active(other) is not None
+
+
+async def test_expiry_fixture_rejects_unknown_account(env):
+    with pytest.raises(AssertionError, match="exactly one export credential"):
+        await expire_credential(env, "exp_doesnotexist")
 
 
 @pytest.mark.parametrize("skew", [-60, 60])
 async def test_expiry_fixture_ignores_database_clock_skew(env, monkeypatch, skew):
     account, _ = await _issue(env)
-    from app.clock import utcnow
-
     now = (utcnow() + timedelta(seconds=skew)).replace(microsecond=0)
     monkeypatch.setattr("tests.integration.conftest.utcnow", lambda: now)
     monkeypatch.setattr("app.credentials.service.utcnow", lambda: now)
     await expire_credential(env, account)
     row, code = await env.services.credentials.get_for_auth(account)
+    assert row is not None
     assert row.expires_at == now - timedelta(seconds=1)
     assert code == CREDENTIAL_EXPIRED
+    assert await env.services.credentials.get_active(account) is None
 
 
 async def test_expiry_boundary_uses_application_clock(env, monkeypatch):
