@@ -394,6 +394,16 @@ async def test_audit_cleanup_catchup_state_roundtrip(sqlite_settings) -> None:
         await engine.dispose()
 
 
+async def test_sqlite_remark_upgrade(sqlite_settings):
+    from tests.remark_upgrade import check_remark_upgrade
+
+    engine = create_management_engine(sqlite_settings[0])
+    try:
+        await check_remark_upgrade(engine)
+    finally:
+        await engine.dispose()
+
+
 async def test_mfa_upgrade_adds_nullable_fields_and_trust_index(sqlite_settings):
     engine = create_management_engine(sqlite_settings[0])
     try:

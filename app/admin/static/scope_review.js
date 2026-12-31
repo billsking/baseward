@@ -156,9 +156,11 @@ export function openSimulation(sources, payload, mode, csrf) {
       const data = await requestJson("/admin/tokens/scope/databases?datasource_id=" + item.id);
       if (version !== databaseVersion) return;
       database.replaceChildren();
-      const names = data.databases.map(db => db.name);
-      if (!names.length) names.push(item.defaultDb);
-      for (const name of names) database.add(new Option(name, name));
+      const options = data.databases.length ? data.databases : [{ name: item.defaultDb }];
+      const names = options.map(db => db.name);
+      for (const db of options) {
+        database.add(new Option(db.description ? db.name + " · " + db.description : db.name, db.name));
+      }
       const grants = [...(payload.unrestricted_databases || []), ...payload.tables];
       const granted = new Set(grants.filter(path => path[0] === item.id).map(path => path[1]));
       const preferred = names.filter(name => granted.has(name));

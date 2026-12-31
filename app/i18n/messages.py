@@ -322,7 +322,32 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
     },
     "datasource.read_databases": {"zh-CN": "读取库清单", "en": "Load databases"},
-    "datasource.filter_databases": {"zh-CN": "按库名过滤", "en": "Filter by database name"},
+    "datasource.filter_databases": {"zh-CN": "按库名或备注过滤", "en": "Filter by database name or remark"},
+    "datasource.invalid_database_remarks": {
+        "zh-CN": "数据库备注格式无效，请检查库名及备注内容",
+        "en": "Invalid database remarks. Check the database names and remarks.",
+    },
+    "datasource.narrowing_remarks": {
+        "zh-CN": "以下库的备注也将被删除：{names}",
+        "en": "Remarks for these databases will also be deleted: {names}",
+    },
+    "datasource.db_remark": {"zh-CN": "库备注（选填）", "en": "Database remark (optional)"},
+    "datasource.db_remark_hint": {
+        "zh-CN": "仅保存已选库的备注，每条最多 256 个字符。备注会展示给 AI，请勿填写敏感信息。",
+        "en": "Only remarks for selected databases are saved (up to 256 characters each). Remarks are shown to AI. Do not include sensitive information.",
+    },
+    "datasource.db_view": {"zh-CN": "按备注状态筛选", "en": "Filter by remark status"},
+    "datasource.db_all": {"zh-CN": "全部库", "en": "All databases"},
+    "datasource.db_selected": {"zh-CN": "仅已选", "en": "Selected only"},
+    "datasource.db_missing": {"zh-CN": "已选 · 无备注", "en": "Selected without remarks"},
+    "datasource.db_noted": {"zh-CN": "已选 · 有备注", "en": "Selected with remarks"},
+    "datasource.db_batch": {"zh-CN": "批量粘贴备注", "en": "Paste remarks in bulk"},
+    "datasource.db_batch_hint": {
+        "zh-CN": "从表格粘贴两列：库名和备注，以制表符分隔，每行一个库。仅精确匹配已选库，空备注会清空原值。",
+        "en": "Paste two tab-separated columns: database name and remark, one database per line. Only exact matches among selected databases apply. A blank remark clears the previous value.",
+    },
+    "datasource.db_preview": {"zh-CN": "预览匹配", "en": "Preview matches"},
+    "datasource.db_apply": {"zh-CN": "确认应用", "en": "Apply changes"},
     "datasource.empty_new": {
         "zh-CN": "先填写上方连接参数，再点「读取库清单」。",
         "en": "Fill in the connection fields above, then click “Load databases”.",
@@ -1046,6 +1071,22 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "{field} is required and must be at most {limit} characters",
     },
     "error.field.invalid": {"zh-CN": "{field}格式错误", "en": "Invalid {field}"},
+    "error.datasource.changed_during_probe": {
+        "zh-CN": "连接检查期间数据源已变更，请重新加载并核对后再保存。",
+        "en": "The datasource changed during the connection test. Reload and review it before saving.",
+    },
+    "error.datasource.database_list_changed": {
+        "zh-CN": "可访问库清单已变更，请重新核对要移除的库后再保存。",
+        "en": "The accessible databases changed. Review the databases to remove before saving again.",
+    },
+    "error.datasource.database_remark_too_long": {
+        "zh-CN": "库备注长度不能超过 {limit} 个字符",
+        "en": "Database remarks cannot exceed {limit} characters.",
+    },
+    "error.datasource.invalid_database_remark": {
+        "zh-CN": "库备注必须为可访问库对应的文本",
+        "en": "Each database remark must be text for an accessible database.",
+    },
     "error.datasource.database_name_too_long": {
         "zh-CN": "库名 {name}… 长度不能超过 {limit}",
         "en": "Database name {name}… exceeds {limit} characters",
@@ -1356,8 +1397,36 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "复制失败，请手动复制：",
         "en": "Copy failed; copy manually:",
     },
+    "js.db_count": {
+        "zh-CN": "显示 {visible}/{total} · 已选 {selected} · 有备注 {noted} · 无备注 {missing}",
+        "en": "Showing {visible}/{total} · Selected {selected} · With remarks {noted} · Without remarks {missing}",
+    },
+    "js.db_bad_row": {
+        "zh-CN": "格式错误或备注超过 256 个字符",
+        "en": "Invalid format or remark exceeds 256 characters",
+    },
+    "js.db_duplicate_row": {"zh-CN": "库名重复，已跳过", "en": "Duplicate database name; skipped"},
+    "js.db_not_selected": {"zh-CN": "未匹配已选库", "en": "No matching selected database"},
+    "js.db_erase": {"zh-CN": "清空备注", "en": "Clear remark"},
+    "js.db_preview_count": {
+        "zh-CN": "可应用 {n} 条，跳过 {skipped} 条",
+        "en": "Ready to apply: {n} · Skipped: {skipped}",
+    },
+    "js.db_applied": {
+        "zh-CN": "已应用 {n} 条，请保存表单。",
+        "en": "Applied {n} remarks. Save the form to finish.",
+    },
     "js.db_loading": {"zh-CN": "正在读取…", "en": "Loading…"},
     "js.db_loaded": {"zh-CN": "已读取 {n} 个库", "en": "Loaded {n} databases"},
+    "js.db_unavailable": {"zh-CN": "本次未读到", "en": "Missing from refresh"},
+    "js.db_retained": {
+        "zh-CN": "另有 {n} 个已选库本次未读到，已保留勾选和备注，请核对",
+        "en": "Kept {n} selected databases missing from this refresh. Review their selections and remarks.",
+    },
+    "js.db_refresh_changed": {
+        "zh-CN": "连接参数已更改，请重新读取库清单",
+        "en": "Connection settings changed. Load the database list again.",
+    },
     "js.db_load_failed": {
         "zh-CN": "读取库清单失败，请检查网络或连接参数",
         "en": "Failed to load databases; check the network or connection settings",

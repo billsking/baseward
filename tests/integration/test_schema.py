@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.db.schema import ensure_schema, seed_admin
+from tests.remark_upgrade import check_remark_upgrade
 
 pytestmark = pytest.mark.integration
 
@@ -118,6 +119,10 @@ async def test_non_tolerated_schema_error_raises(env, tmp_path, monkeypatch):
 async def test_retention_default_seeded(env):
     days = await env.services.audit.get_retention_days()
     assert 1 <= days <= 3650
+
+
+async def test_mysql_remark_upgrade(env):
+    await check_remark_upgrade(env.services.engine)
 
 
 async def test_multidb_migration_backfills_and_inherits_read_only(env):

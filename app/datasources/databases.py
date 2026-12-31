@@ -30,6 +30,7 @@ from app.security.crypto import decrypt_secret
 from app.tokens.scope import TokenScope
 
 DATABASE_LIMIT = 128
+DATABASE_REMARK_LIMIT = 256
 # TiDB and OceanBase add their own system schemas and report some names in uppercase,
 # so every consumer matches case-insensitively against this lowercase set.
 SYSTEM_DATABASES = frozenset(
@@ -58,6 +59,7 @@ def exclude_system_schemas(column: str) -> str:
 class DatabasePolicy:
     name: str
     is_read_only: bool
+    remark: str | None = None
 
 
 async def list_exposed(
@@ -83,14 +85,15 @@ async def load_policies(
                 DataSourceDatabase.name,
                 DataSourceDatabase.is_read_only,
                 DataSource.is_read_only,
+                DataSourceDatabase.remark,
             )
             .join(DataSource, DataSource.id == DataSourceDatabase.datasource_id)
             .where(DataSourceDatabase.datasource_id == datasource_id)
             .order_by(DataSourceDatabase.name.asc())
         )
         return [
-            DatabasePolicy(name=row[0], is_read_only=bool(row[2]) or bool(row[1]))
-            for row in result.all()
+            DatabasePolicy(name, bool(master) or bool(read_only), remark)
+            for name, read_only, master, remark in result.all()
         ]
 
 
@@ -152,34 +155,92 @@ async def sync_on_save(
     datasource_id: int,
     names: Iterable[str],
     default_database: str,
+    database_remarks: dict[str, str] | None = None,
 ) -> None:
-    """Add / keep / delete database rows from the submitted set; new databases are read-only."""
-    target = list(dict.fromkeys(name for name in names if name))
+    """Synchronize database policies independently of a datasource edit."""
+    target = {name for name in names if name}
     if default_database not in target:
         raise ValidationError("默认库必须在可访问库内")
-    target_set = set(target)
-    now = utcnow()
+    remarks = normalize_database_remarks(target, database_remarks)
     async with session_factory() as session:
-        result = await session.execute(
-            select(DataSourceDatabase).where(
-                DataSourceDatabase.datasource_id == datasource_id
+        await sync_in_session(session, datasource_id, target, remarks)
+        await session.commit()
+
+
+def normalize_database_remarks(
+    names: Iterable[str], database_remarks: dict[str, str] | None
+) -> dict[str, str | None]:
+    """Omitted keys preserve previous values; a blank value explicitly clears one."""
+    target = set(names)
+    remarks: dict[str, str | None] = {}
+    if database_remarks is not None:
+        if not isinstance(database_remarks, dict):
+            raise ValidationError(t("error.datasource.invalid_database_remark"))
+        for name, value in database_remarks.items():
+            if name not in target or not isinstance(value, str):
+                raise ValidationError(t("error.datasource.invalid_database_remark"))
+            if any(c in "\x00\r\n\t" or "\ud800" <= c <= "\udfff" for c in value):
+                raise ValidationError(t("error.datasource.invalid_database_remark"))
+            value = value.strip()
+            if len(value) > DATABASE_REMARK_LIMIT:
+                raise ValidationError(
+                    t("error.datasource.database_remark_too_long", limit=DATABASE_REMARK_LIMIT)
+                )
+            remarks[name] = value or None
+    return remarks
+
+
+async def sync_in_session(
+    session: AsyncSession,
+    datasource_id: int,
+    target: set[str] | None,
+    remarks: dict[str, str | None],
+    *,
+    legacy_default: DatabasePolicy | None = None,
+    confirmed_removals: set[str] | None = None,
+) -> None:
+    """Apply membership and normalized remark changes in the datasource transaction."""
+    query = select(DataSourceDatabase).where(DataSourceDatabase.datasource_id == datasource_id)
+    if confirmed_removals is not None:
+        # Check the current membership and keep the rows locked through commit.
+        query = query.with_for_update()
+    result = await session.execute(query)
+    existing = {row.name: row for row in result.scalars().all()}
+    # Materializing a legacy default must preserve its effective write policy.
+    # Never transfer that policy to a different default or a newly added database.
+    inherited = legacy_default if not existing else None
+    if target is not None and confirmed_removals is not None:
+        # Recheck after the connection probe, before deleting any policies or remarks.
+        current = {inherited.name} if inherited else set(existing)
+        if current - target != confirmed_removals:
+            raise ValidationError(t("error.datasource.database_list_changed"))
+    if target is None:
+        # A remark-only update must not replace a concurrently modified database list.
+        target = set(existing)
+        if inherited is not None:
+            if not any(remarks.values()):
+                return
+            target.add(inherited.name)
+        if not remarks.keys() <= target:
+            raise ValidationError(t("error.datasource.invalid_database_remark"))
+    now = utcnow()
+    for name in target - existing.keys():
+        session.add(
+            DataSourceDatabase(
+                datasource_id=datasource_id,
+                name=name,
+                is_read_only=int(inherited.is_read_only) if inherited and name == inherited.name else 1,
+                remark=remarks.get(name),
+                created_at=now,
+                updated_at=now,
             )
         )
-        existing = {row.name: row for row in result.scalars().all()}
-        for name in target_set - set(existing):
-            session.add(
-                DataSourceDatabase(
-                    datasource_id=datasource_id,
-                    name=name,
-                    is_read_only=1,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        for name, row in existing.items():
-            if name not in target_set:
-                await session.delete(row)
-        await session.commit()
+    for name, row in existing.items():
+        if name not in target:
+            await session.delete(row)
+        elif name in remarks and row.remark != remarks[name]:
+            row.remark = remarks[name]
+            row.updated_at = now
 
 
 def _scope_touches(

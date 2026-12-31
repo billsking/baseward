@@ -201,6 +201,13 @@ async def token_create(request: Request) -> Response:
     )
 
 
+async def _scope_databases(services, datasource_id: int) -> dict[str, databases_module.DatabasePolicy]:
+    return {
+        p.name: p for p in await services.datasources.list_databases(datasource_id)
+        if p.name.lower() not in databases_module.SYSTEM_DATABASES
+    }
+
+
 @router.get("/tokens/scope/databases")
 async def token_scope_databases(request: Request) -> Response:
     denied = await _metadata_denied(request)
@@ -218,15 +225,16 @@ async def token_scope_databases(request: Request) -> Response:
     scope = UNRESTRICTED
     if token_id > 0:
         scope = await services.tokens.scope_for(token_id)
-    policies = await services.datasources.list_databases(datasource_id)
+    policies = await _scope_databases(services, datasource_id)
     return JSONResponse(
         {
             "databases": [
                 {
                     "name": policy.name,
+                    **({"description": policy.remark} if policy.remark else {}),
                     "state": scope.database_state(datasource_id, policy.name),
                 }
-                for policy in policies
+                for policy in policies.values()
             ]
         }
     )
@@ -259,11 +267,14 @@ async def token_scope_tables(request: Request) -> Response:
     except NotFound:
         return _metadata_error("NOT_FOUND", "数据源不存在", 404)
 
-    where = [databases_module.exclude_system_schemas("t.table_schema")]
-    params: list[object] = []
-    if database:
-        where.append("t.table_schema = %s")
-        params.append(database)
+    policies = await _scope_databases(services, datasource_id)
+    if database and database not in policies:
+        return _metadata_error("DATABASE_NOT_EXPOSED", t("policy.not_exposed"), 400)
+    # Apply exposure before counting and paginating. Metadata collations can be
+    # case-insensitive even when database names differ by case.
+    params: list[object] = [database] if database else list(policies)
+    placeholders = ",".join(["%s"] * len(params))
+    where = [f"CAST(t.table_schema AS BINARY) IN ({placeholders})" if params else "1=0"]
     if term:
         if match == "column":
             where.append(
@@ -342,6 +353,7 @@ async def token_scope_tables(request: Request) -> Response:
         logger.exception("管理端读取数据源表清单失败 datasource_id=%s", datasource_id)
         return _metadata_error("METADATA_UNAVAILABLE", "读取数据表失败，请检查数据源连接", 502)
 
+    remarks = {p.name: p.remark for p in policies.values() if p.remark}
     has_more = offset + len(rows) < total
     return JSONResponse(
         {
@@ -361,7 +373,11 @@ async def token_scope_tables(request: Request) -> Response:
                 for schema, table, comment in rows
             ],
             "databases": [
-                {"database": schema, "total": int(count)}
+                {
+                    "database": schema,
+                    "total": int(count),
+                    **({"description": remarks[schema]} if schema in remarks else {}),
+                }
                 for schema, count in database_rows
             ],
             "total": total,
@@ -401,7 +417,9 @@ async def token_scope_columns(request: Request) -> Response:
     except NotFound:
         return _metadata_error("NOT_FOUND", "数据源不存在", 404)
 
-    where = "table_schema = %s AND table_name = %s"
+    if database not in await _scope_databases(services, datasource_id):
+        return _metadata_error("DATABASE_NOT_EXPOSED", t("policy.not_exposed"), 400)
+    where = "CAST(table_schema AS BINARY) = %s AND table_name = %s"
     params: list[object] = [database, table]
     if term:
         where += (
@@ -597,8 +615,9 @@ async def token_scope_resolve(request: Request) -> Response:
     except NotFound:
         return _metadata_error("NOT_FOUND", "数据源不存在", 404)
 
-    table_keys = sorted({(db, table) for db, table, _ in parsed})
-    column_keys = sorted({item for item in parsed if item[2] is not None})
+    policies = await _scope_databases(services, datasource_id)
+    table_keys = sorted({(db, table) for db, table, _ in parsed if db in policies})
+    column_keys = sorted({item for item in parsed if item[0] in policies and item[2] is not None})
     tables_found: set[tuple[str, str]] = set()
     columns_found: set[tuple[str, str, str]] = set()
     try:
@@ -643,7 +662,7 @@ async def token_scope_resolve(request: Request) -> Response:
             ok = (db, table) in tables_found
         else:
             ok = (db, table, column) in columns_found
-        target = matched if ok else missing
+        target = matched if db in policies and ok else missing
         target.append([db, table] if column is None else [db, table, column])
     return JSONResponse({"matched": matched, "missing": missing})
 

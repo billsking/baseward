@@ -1,4 +1,14 @@
 {% extends "base.html" %}
+{% macro database_row(name='', remark='') %}
+<div class="db-option">
+  <label><input type="checkbox" name="databases" value="{{ name }}" checked>
+    <span class="mono">{{ name }}</span>
+  </label>
+  <input type="text" data-db-remark disabled autocomplete="off" value="{{ remark or '' }}"
+         placeholder="{{ t('datasource.db_remark') }}" aria-label="{{ name }} · {{ t('datasource.db_remark') }}">
+  <button type="button" class="btn btn-small btn-secondary" data-db-erase>{{ t('common.clear') }}</button>
+</div>
+{% endmacro %}
 {% block content %}
 <div class="page-head">
   <h1>{{ t("page.datasource_new") if mode == 'new' else t("page.datasource_edit") }}</h1>
@@ -18,10 +28,16 @@
       <p class="strong">{{ t("datasource.narrowing_title") }}</p>
       <ul>
         <li>{{ t("datasource.narrowing_removed", names=narrowing.removed|join(t("common.list_separator"))) }}</li>
+        {% if narrowing.removed_with_remarks %}
+        <li>{{ t("datasource.narrowing_remarks", names=narrowing.removed_with_remarks|join(t("common.list_separator"))) }}</li>
+        {% endif %}
         <li>{{ t("datasource.narrowing_tokens", n=narrowing.tokens) }}</li>
         <li>{{ t("datasource.narrowing_credentials", n=narrowing.credentials) }}</li>
         <li>{{ t("datasource.narrowing_databases", n=narrowing.databases) }}</li>
       </ul>
+      {% for name in narrowing.removed %}
+      <input type="hidden" name="confirm_removed" value="{{ name }}">
+      {% endfor %}
       <label class="check"><input type="checkbox" name="confirm" value="1" required> {{ t("datasource.narrowing_confirm") }}</label>
     </div>
     {% endif %}
@@ -75,14 +91,34 @@
         <input type="search" class="db-filter" data-db-filter placeholder="{{ t('datasource.filter_databases') }}" aria-label="{{ t('datasource.filter_databases') }}" autocomplete="off">
         <button type="button" class="btn btn-small btn-secondary" data-db-all>{{ t("common.select_all") }}</button>
         <button type="button" class="btn btn-small btn-secondary" data-db-clear>{{ t("common.clear") }}</button>
-        <span class="db-status muted" data-db-status></span>
+        <select class="db-filter" data-db-view aria-label="{{ t('datasource.db_view') }}">
+          <option value="all">{{ t('datasource.db_all') }}</option>
+          <option value="selected">{{ t('datasource.db_selected') }}</option>
+          <option value="missing">{{ t('datasource.db_missing') }}</option>
+          <option value="noted">{{ t('datasource.db_noted') }}</option>
+        </select>
+        <span class="db-status muted" data-db-status role="status"></span>
       </div>
+      <p class="db-status" data-db-count role="status"></p>
+      <p class="db-status muted">{{ t('datasource.db_remark_hint') }}</p>
+      <details class="db-batch">
+        <summary>{{ t('datasource.db_batch') }}</summary>
+        <label class="field">
+          <span>{{ t('datasource.db_batch_hint') }}</span>
+          <textarea rows="4" data-db-paste spellcheck="false"></textarea>
+        </label>
+        <div class="db-tools">
+          <button type="button" class="btn btn-small btn-secondary" data-db-preview>{{ t('datasource.db_preview') }}</button>
+          <button type="button" class="btn btn-small btn-primary" data-db-apply disabled>{{ t('datasource.db_apply') }}</button>
+          <span data-db-result role="status"></span>
+        </div>
+        <ul data-db-changes></ul>
+      </details>
+      <template data-db-row>{{ database_row() }}</template>
+      <input type="hidden" name="database_remarks" disabled value='{{ database_remarks|default({})|tojson }}'>
       <div class="db-options" data-db-options>
         {% for name in values.databases or [] %}
-        <label class="db-option">
-          <input type="checkbox" name="databases" value="{{ name }}" checked>
-          <span class="mono">{{ name }}</span>
-        </label>
+        {{ database_row(name, (database_remarks|default({})).get(name)) }}
         {% else %}
         <p class="empty" data-db-empty>
           {{ t("datasource.empty_new") if mode == 'new' else t("datasource.empty_edit") }}
@@ -122,5 +158,5 @@
 </section>
 {% endblock %}
 {% block scripts %}
-<script src="/admin/static/datasource_databases.js?v=20261207a"></script>
+<script src="/admin/static/datasource_databases.js?v=20261230"></script>
 {% endblock %}

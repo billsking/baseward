@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from types import SimpleNamespace
 
@@ -91,6 +92,7 @@ async def datasource_new_page(request: Request) -> Response:
             "page_title": t("page.datasource_new"),
             "mode": "new",
             "values": {"port": 3306, "databases": [], "tls_mode": "disable"},
+            "database_remarks": {},
             **message_context(request),
         },
     )
@@ -103,6 +105,34 @@ def _form_databases(form) -> list[str] | None:
     if str(form.get("db_picker") or ""):
         return []
     return None
+
+
+def _form_database_remarks(form) -> dict[str, str] | None:
+    if "database_remarks" not in form:
+        return None
+    error = t("datasource.invalid_database_remarks")
+    if len(form.getlist("database_remarks")) != 1:
+        raise ValidationError(error)
+
+    def unique_entries(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValidationError(error)
+        return result
+
+    try:
+        remarks = json.loads(str(form["database_remarks"]), object_pairs_hook=unique_entries)
+    except (ValueError, RecursionError) as exc:
+        raise ValidationError(error) from exc
+    if not isinstance(remarks, dict) or not all(isinstance(v, str) for v in remarks.values()):
+        raise ValidationError(error)
+    # Reject lone surrogate escapes before echoing a draft in the HTML form.
+    try:
+        for value in remarks.values():
+            value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValidationError(error) from exc
+    return remarks
 
 
 @router.post("/datasources/new")
@@ -123,8 +153,11 @@ async def datasource_new_submit(request: Request) -> Response:
     database_names = _form_databases(form)
     values["databases"] = database_names or []
     error = None
+    remarks = None
     try:
+        remarks = _form_database_remarks(form)
         await services.datasources.create(
+            database_remarks=remarks,
             name=values["name"],
             host=values["host"],
             port=_int_field(form, "port"),
@@ -147,6 +180,7 @@ async def datasource_new_submit(request: Request) -> Response:
             "session": session,
             "page_title": t("page.datasource_new"),
             "mode": "new",
+            "database_remarks": remarks or {},
             "values": values,
             "error": error,
         },
@@ -214,6 +248,7 @@ async def datasource_edit_page(request: Request, datasource_id: int) -> Response
             "page_title": t("page.datasource_edit_named", name=ds.name),
             "mode": "edit",
             "datasource": ds,
+            "database_remarks": {p.name: p.remark for p in policies if p.remark},
             "values": values,
         },
     )
@@ -236,34 +271,39 @@ async def datasource_edit_submit(request: Request, datasource_id: int) -> Respon
     }
     database_names = _form_databases(form)
     try:
-        current = [
-            policy.name
-            for policy in await services.datasources.list_databases(datasource_id)
-        ]
+        policies = await services.datasources.list_databases(datasource_id)
     except NotFound as exc:
         return _not_found(request, exc)
-    values["databases"] = database_names if database_names is not None else current
-
-    removed = sorted(set(current) - set(database_names or [])) if database_names is not None else []
-    if removed and str(form.get("confirm") or "") != "1":
-        narrowing = await services.datasources.narrowing_impact(datasource_id, removed)
-        return _page(
-            request,
-            "datasource_form.html",
-            {
-                "session": session,
-                "page_title": t("page.datasource_edit"),
-                "mode": "edit",
-                "datasource": SimpleNamespace(id=datasource_id, name=values["name"]),
-                "values": values,
-                "narrowing": {**narrowing, "removed": removed},
-            },
-            status_code=400,
-        )
-
+    current = [p.name for p in policies]
+    stored = {p.name: p.remark for p in policies if p.remark}
+    selected = database_names if database_names is not None else current
+    values["databases"] = selected
+    context = {
+        "session": session,
+        "page_title": t("page.datasource_edit"),
+        "mode": "edit",
+        "datasource": SimpleNamespace(id=datasource_id, name=values["name"]),
+        "values": values,
+        "database_remarks": stored.copy(),
+    }
     try:
+        remarks = _form_database_remarks(form)
+        context["database_remarks"].update(remarks or {})
+        removed = sorted(set(current) - set(selected))
+        # The list may have changed in this form or in another administrator's session.
+        confirmed = form.get("confirm") == "1" and sorted(map(str, form.getlist("confirm_removed"))) == removed
+        if removed and not confirmed:
+            context["narrowing"] = {
+                **await services.datasources.narrowing_impact(datasource_id, removed),
+                "removed": removed,
+                "removed_with_remarks": [name for name in removed if name in stored],
+            }
+            return _page(request, "datasource_form.html", context, status_code=400)
+
         await services.datasources.update(
             datasource_id,
+            database_remarks=remarks,
+            confirmed_removals=set(removed),
             name=values["name"],
             host=values["host"],
             port=_int_field(form, "port"),
@@ -278,19 +318,8 @@ async def datasource_edit_submit(request: Request, datasource_id: int) -> Respon
     except NotFound as exc:
         return _not_found(request, exc)
     except (ValidationError, DataSourceConnectionError) as exc:
-        return _page(
-            request,
-            "datasource_form.html",
-            {
-                "session": session,
-                "page_title": t("page.datasource_edit"),
-                "mode": "edit",
-                "datasource": SimpleNamespace(id=datasource_id, name=values["name"]),
-                "values": values,
-                "error": str(exc),
-            },
-            status_code=400,
-        )
+        context["error"] = str(exc)
+        return _page(request, "datasource_form.html", context, status_code=400)
     return RedirectResponse("/admin/datasources?msg=datasource_updated", status_code=302)
 
 

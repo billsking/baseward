@@ -1,8 +1,8 @@
 import { requestJson } from "./scope_api.js";
 import { make, note, setBusy, openDialog, addFootButton } from "./scope_dialog.js";
 import { compareArrays, newSource, hydrate, collectScope, parsePermissions, isExpansion, validScopeSnapshot } from "./scope_model.js?v=20261229.3";
-import { openSimulation, renderDiff, grantRows, appendRows } from "./scope_review.js?v=20261229.2";
-import { createPickers } from "./scope_pickers.js?v=20261228.1";
+import { openSimulation, renderDiff, grantRows, appendRows } from "./scope_review.js?v=20261230";
+import { createPickers } from "./scope_pickers.js?v=20261230";
 
 (function () {
   "use strict";

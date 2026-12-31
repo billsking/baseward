@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add business remarks to individual databases or paste two-column TSV updates with a preview.
+  Token grant and simulation pickers display the remarks. MCP clients receive descriptions
+  only for databases available to the token. The management store adds a nullable
+  `datasource_database.remark` column on startup.
+
+### Fixed
+
+- Restrict table and column pickers and grant import checks to exposed databases.
+  Preserve the write policy of a legacy default database when saving its first remark.
+
 ## [0.2.0] - 2026-12-29
 
 Review a token's permissions before saving. Super admins and operators can inspect

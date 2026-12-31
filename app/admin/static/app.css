@@ -775,14 +775,25 @@ pre.report-content {
 }
 .db-options {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 6px 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   margin-top: 12px;
-  max-height: 260px;
+  max-height: 340px;
   overflow-y: auto;
 }
-.db-option { display: flex; gap: 6px; align-items: center; font-size: 13px; }
-.db-option[hidden] { display: none; }
+.db-option { display: grid; grid-template-columns: 32% 1fr auto; gap: 6px; align-items: center; font-size: 13px; }
+.db-option label { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.db-option [data-db-remark] { min-width: 0; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 7px; }
+.db-option [data-db-remark]:invalid { border-color: var(--danger); }
+.db-batch { font-size: 13px; }
+.db-batch summary { cursor: pointer; color: var(--primary); }
+.db-batch .field { margin: 8px 0; }
+.db-batch ul { max-height: 180px; overflow: auto; overflow-wrap: anywhere; padding-left: 20px; }
+.db-batch ul:empty { display: none; }
+@media (max-width: 600px) {
+  .db-option { grid-template-columns: 1fr auto; }
+  .db-option label { grid-column: 1 / -1; }
+}
 .db-options .empty { grid-column: 1 / -1; }
 .db-status { font-size: 12px; }
 .error-text { color: var(--danger); }

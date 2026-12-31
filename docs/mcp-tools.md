@@ -14,10 +14,12 @@ No parameters. Returns the enabled datasources the current token can access:
 {"request_id": "...", "count": 1,
  "datasources": [{"name": "demo", "description": "示例业务库", "default_database": "demo",
                   "is_read_only": true,
-                  "databases": [{"name": "demo", "read_only": true}, {"name": "report", "read_only": false}]}]}
+                  "databases": [{"name": "demo", "read_only": true}, {"name": "report", "read_only": false, "description": "Monthly financial reports"}]}]}
 ```
 
+- `list_datasources` and `describe_datasource` return `null` for `default_database` when the token cannot access it.
 - `databases[]` is the token's **available databases** on that datasource (accessible ∩ authorized), and `read_only` is the **effective** policy, merged with the datasource master switch; it is `[]` when the token has no available databases on that datasource.
+- `list_datasources`, `describe_datasource` and `search_objects` include `databases[].description` only for available databases with a nonempty admin remark (up to 256 characters). Unlike the datasource description, this is a hint for choosing a database, not an alias. Pass `databases[].name` as `database`, e.g. `report` for monthly financial reports. Remarks do not change access or write permissions.
 - `is_read_only` is retained but demoted to a **datasource aggregate field** (the master switch is read-only, or all available databases are read-only) and does not vary by token; to tell whether a single database is writable, look at `databases[].read_only`.
 
 ### describe_datasource

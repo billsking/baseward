@@ -12,6 +12,9 @@ from asgi_lifespan import LifespanManager
 from app.config import Settings
 from app.datasources import databases as databases_module
 from app.main import create_app
+from app.mcp.pipeline import list_datasources
+from app.security.principal import Principal
+from app.tokens.scope import TableRef, TokenScope
 
 MASTER_KEY = base64.b64encode(b"k" * 32).decode("ascii")
 UPSTREAM = ["mall_it", "mall_report"]
@@ -38,8 +41,12 @@ def settings(monkeypatch, tmp_path) -> Settings:
 
 
 @pytest.fixture
-async def env(settings):
-    app = create_app(settings)
+async def app(settings):
+    return create_app(settings)
+
+
+@pytest.fixture
+async def env(app):
     async with LifespanManager(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
@@ -87,6 +94,54 @@ async def test_new_form_default_database_starts_empty(env) -> None:
     )
     assert select is not None
     assert re.findall(r'<option value="([^"]*)"', select.group(0)) == [""]
+
+
+async def test_create_preserves_database_remark_after_validation_error(env, monkeypatch) -> None:
+    client, csrf = env
+
+    async def connected(*args, **kwargs):
+        return 1
+
+    monkeypatch.setattr("app.datasources.service.test_connection", connected)
+    form = _form(
+        csrf, name="mall", default_database="mall_it", databases="mall_it",
+        database_remarks='{"mall_it":"customer-orders"}',
+    )
+    url = "/admin/datasources/new"
+    rejected = await client.post(url, data={**form, "name": ""})
+    assert rejected.status_code == 400
+    assert "customer-orders" in rejected.text
+    assert form["password"] not in rejected.text
+    saved = await client.post(url, data=form)
+    assert saved.status_code == 302, saved.text
+    page = await client.get("/admin/datasources/1/edit")
+    assert "customer-orders" in page.text
+
+
+async def test_admin_remarks_visible_only_to_authorized_mcp_scope(env, app, monkeypatch):
+    client, csrf = env
+
+    async def connected(*args, **kwargs):
+        return 1
+
+    monkeypatch.setattr("app.datasources.service.test_connection", connected)
+    form = _form(
+        csrf, name="mall", default_database="mall_report", databases=UPSTREAM,
+        database_remarks='{"mall_it":"orders", "mall_report":"hidden-note"}',
+    )
+    saved = await client.post("/admin/datasources/new", data=form)
+    assert saved.status_code == 302, saved.text
+    services = app.state.services
+    ds = await services.datasources.get_by_name("mall")
+    scope = TokenScope(tables=frozenset({TableRef(ds.id, "mall_it", "items")}))
+    principal = Principal("reader", 7, "gw_test", scope)
+    payload = await list_datasources(services, principal, "127.0.0.1")
+    assert payload["datasources"][0]["databases"] == [
+        {"name": "mall_it", "read_only": True, "description": "orders"}
+    ]
+    assert payload["datasources"][0]["default_database"] is None
+    assert "mall_report" not in str(payload)
+    assert "hidden-note" not in str(payload)
 
 
 async def test_refresh_accepts_empty_default_database(env, upstream) -> None:
