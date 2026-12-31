@@ -120,7 +120,7 @@ class _FakeServices:
         self.datasources = self
         self.rows = rows
         self.interval = interval
-        self.interval_reads = 0
+        self.interval_read = asyncio.Event()
         self.settings = SimpleNamespace(master_key_bytes=b"k" * 32)
         self.datasource_health = HealthRegistry()
 
@@ -128,7 +128,7 @@ class _FakeServices:
         return list(self.rows)
 
     async def get_health_interval_seconds(self) -> int:
-        self.interval_reads += 1
+        self.interval_read.set()
         return self.interval
 
 
@@ -158,34 +158,38 @@ async def test_loop_skips_rounds_when_disabled(monkeypatch) -> None:
         calls.append(1)
 
     monkeypatch.setattr(module, "run_round", fake_round)
-    monkeypatch.setattr(module, "HEALTH_TICK_SECONDS", 0.01)
     services = _FakeServices([], interval=0)
     stop = asyncio.Event()
     task = asyncio.create_task(health_loop(services, stop))
-    await asyncio.sleep(0.05)
-    stop.set()
-    await asyncio.wait_for(task, timeout=1)
+    try:
+        await asyncio.wait_for(services.interval_read.wait(), timeout=1)
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, timeout=1)
     assert calls == []
-    assert services.interval_reads >= 1
 
 
-async def test_loop_runs_immediately_then_stops(monkeypatch) -> None:
+@pytest.mark.parametrize("initial_interval", [0, 60])
+async def test_loop_runs_as_soon_as_enabled_then_stops(monkeypatch, initial_interval) -> None:
     calls: list[int] = []
-    done = asyncio.Event()
+    services = _FakeServices([], interval=initial_interval)
+    stop = asyncio.Event()
+    reads = 0
+
+    async def read_interval() -> int:
+        nonlocal reads
+        reads += 1
+        return initial_interval if reads == 1 else 60
 
     async def fake_round(services, registry) -> None:
-        calls.append(1)
-        done.set()
+        calls.append(reads)
+        stop.set()
 
+    monkeypatch.setattr(services, "get_health_interval_seconds", read_interval)
     monkeypatch.setattr(module, "run_round", fake_round)
-    monkeypatch.setattr(module, "HEALTH_TICK_SECONDS", 0.01)
-    services = _FakeServices([], interval=60)
-    stop = asyncio.Event()
-    task = asyncio.create_task(health_loop(services, stop))
-    await asyncio.wait_for(done.wait(), timeout=1)
-    stop.set()
-    await asyncio.wait_for(task, timeout=1)
-    assert calls == [1]
+    monkeypatch.setattr(module, "HEALTH_TICK_SECONDS", 0)
+    await asyncio.wait_for(health_loop(services, stop), timeout=1)
+    assert calls == [1 if initial_interval else 2]
 
 
 @pytest.fixture

@@ -15,6 +15,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine
 from sse_starlette import sse
 
+from app.clock import utcnow
 from app.config import Settings
 from app.main import create_app
 from app.netallow import EXPORT_ALLOW_KEY, IpAllowlist
@@ -311,6 +313,17 @@ def _engine_for(env: GatewayEnv, database: str | None = None):
         ),
         connect_args={"connect_timeout": 5},
     )
+
+
+async def expire_credential(env: GatewayEnv, account: str) -> None:
+    """Use the same UTC clock as authentication, independent of the database host."""
+    async with env.services.session_factory() as session:
+        result = await session.execute(
+            text("UPDATE export_credential SET expires_at = :expiry WHERE account_name = :account"),
+            {"expiry": utcnow() - timedelta(seconds=1), "account": account},
+        )
+        assert result.rowcount == 1, "Expected exactly one export credential to expire"
+        await session.commit()
 
 
 def business_engine(env: GatewayEnv):

@@ -17,6 +17,7 @@ from tests.integration.conftest import (
     call_tool,
     connect_export,
     create_datasource,
+    expire_credential,
     export_server,
     export_settings,
     extra_database,
@@ -265,15 +266,7 @@ async def test_auto_credential_ttl_expiry_and_token_disable(env) -> None:
             await asyncio.to_thread(connection.close)
 
         # After expiry, reuse the v1.4 denial semantics: clients always get 1045
-        async with env.services.session_factory() as session_db:
-            await session_db.execute(
-                text(
-                    "UPDATE export_credential SET expires_at = UTC_TIMESTAMP() - INTERVAL 1 SECOND "
-                    "WHERE account_name = :name"
-                ),
-                {"name": export["user"]},
-            )
-            await session_db.commit()
+        await expire_credential(env, export["user"])
 
         with pytest.raises(pymysql.err.OperationalError) as excinfo:
             await asyncio.to_thread(

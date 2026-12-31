@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
 
+from app.clock import utcnow
 from app.credentials.service import (
     CREDENTIAL_EXPIRED,
     CREDENTIAL_ISSUE_DENIED,
@@ -24,7 +26,7 @@ from app.db.models import ExportCredential
 from app.errors import NotFound, ValidationError
 from app.security.crypto import native_auth_string
 from app.tokens.scope import TokenScope
-from tests.integration.conftest import create_datasource, extra_database
+from tests.integration.conftest import create_datasource, expire_credential, extra_database
 
 pytestmark = pytest.mark.integration
 
@@ -84,16 +86,6 @@ async def _audit_rows(env, event_type: str):
                 {"event": event_type},
             )
         ).all()
-
-
-async def _expire_now(env, account: str) -> None:
-    async with env.services.session_factory() as session:
-        await session.execute(
-            text("UPDATE export_credential SET expires_at = UTC_TIMESTAMP(3) - INTERVAL 1 SECOND "
-                 "WHERE account_name = :account"),
-            {"account": account},
-        )
-        await session.commit()
 
 
 async def test_issue_returns_password_once_and_stores_only_auth_string(env, caplog):
@@ -285,11 +277,47 @@ async def test_revoke_is_idempotent_and_blocks_auth(env):
 
 async def test_expired_credential_is_rejected_at_auth_time(env):
     account, _ = await _issue(env)
-    await _expire_now(env, account)
+    other, _ = await _issue(env)
+    await expire_credential(env, account)
 
     rec, code = await env.services.credentials.get_for_auth(account)
     assert rec is not None and code == CREDENTIAL_EXPIRED
     assert await env.services.credentials.get_active(account) is None
+    assert await env.services.credentials.get_active(other) is not None
+
+
+async def test_expiry_fixture_rejects_unknown_account(env):
+    with pytest.raises(AssertionError, match="exactly one export credential"):
+        await expire_credential(env, "exp_doesnotexist")
+
+
+@pytest.mark.parametrize("skew", [-60, 60])
+async def test_expiry_fixture_ignores_database_clock_skew(env, monkeypatch, skew):
+    account, _ = await _issue(env)
+    now = (utcnow() + timedelta(seconds=skew)).replace(microsecond=0)
+    monkeypatch.setattr("tests.integration.conftest.utcnow", lambda: now)
+    monkeypatch.setattr("app.credentials.service.utcnow", lambda: now)
+    await expire_credential(env, account)
+    row, code = await env.services.credentials.get_for_auth(account)
+    assert row is not None
+    assert row.expires_at == now - timedelta(seconds=1)
+    assert code == CREDENTIAL_EXPIRED
+    assert await env.services.credentials.get_active(account) is None
+
+
+async def test_expiry_boundary_uses_application_clock(env, monkeypatch):
+    account, _ = await _issue(env)
+    service = env.services.credentials
+    record = await service.get_active(account)
+    assert record is not None
+    # Move the application clock around the stored millisecond boundary, not the DB clock.
+    for offset in (-1, 0, 1):
+        now = record.expires_at + timedelta(milliseconds=offset)
+        monkeypatch.setattr("app.credentials.service.utcnow", lambda: now)
+        row, code = await service.get_for_auth(account)
+        assert row is not None
+        assert code == (None if offset < 0 else CREDENTIAL_EXPIRED)
+        assert (await service.get_active(account) is not None) == (offset < 0)
 
 
 async def test_unknown_account_returns_not_found_code(env):
@@ -357,7 +385,7 @@ async def test_list_all_exposes_status_without_auth_string(env):
     revoked_record = await _credential_by_account(env, revoked_account)
     assert revoked_record is not None
     await env.services.credentials.revoke(revoked_record.id, env.admin_user, "192.0.2.9")
-    await _expire_now(env, expired_account)
+    await expire_credential(env, expired_account)
 
     views = {item.account_name: item for item in await env.services.credentials.list_all()}
     assert views[account].status == STATUS_ACTIVE
@@ -371,7 +399,7 @@ async def test_list_all_exposes_status_without_auth_string(env):
 async def test_cleanup_expired_deletes_only_expired(env):
     alive_account, _ = await _issue(env)
     expired_account, _ = await _issue(env)
-    await _expire_now(env, expired_account)
+    await expire_credential(env, expired_account)
 
     deleted = await env.services.credentials.cleanup_expired()
     assert deleted == 1
