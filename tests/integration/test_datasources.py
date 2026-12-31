@@ -47,6 +47,42 @@ async def test_create_duplicate_and_connection_failure(env):
     assert await env.services.datasources.get_by_name("bad-port") is None
 
 
+async def test_mysql_pool_reuses_and_pings_connection(env, monkeypatch):
+    engine = await env.services.pool.get(await _get_ds(env))
+    async with engine.connect() as conn:
+        first = (await conn.exec_driver_sql("SELECT CONNECTION_ID()")).scalar_one()
+
+    ping = engine.dialect.do_ping
+    checks = []
+
+    def record_ping(connection):
+        checks.append(ping(connection))
+        return checks[-1]
+
+    monkeypatch.setattr(engine.dialect, "do_ping", record_ping)
+    async with engine.connect() as conn:
+        assert (await conn.exec_driver_sql("SELECT CONNECTION_ID()")).scalar_one() == first
+    assert checks == [True]
+
+
+async def test_mysql_pool_replaces_disconnected_idle_connection(env):
+    engine = await env.services.pool.get(await _get_ds(env))
+    async with engine.connect() as conn:
+        first = (await conn.exec_driver_sql("SELECT CONNECTION_ID()")).scalar_one()
+        driver = (await conn.get_raw_connection()).driver_connection
+
+    # Close only this fixture's idle driver connection. The pool discovers the
+    # disconnect on checkout, before the first application statement is sent.
+    driver.close()
+    assert driver.closed
+    async with engine.connect() as conn:
+        replacement, autocommit = (
+            await conn.exec_driver_sql("SELECT CONNECTION_ID(), @@autocommit")
+        ).one()
+        assert replacement != first
+        assert autocommit == 0
+
+
 async def test_update_keeps_password_and_invalidates_pool(env):
     ds = await _get_ds(env)
     old_cipher = ds.password_cipher
