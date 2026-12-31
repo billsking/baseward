@@ -46,6 +46,14 @@ characters when issuing a token or changing its scope. Use a ticket reference an
 out of this field. The gateway saves the change and its audit record in one transaction.
 Saving the same scope again creates no additional event.
 
+**Concurrent editing.** The edit page and scope snapshot carry the token's grant version, and a
+save checks that version atomically before changing the scope. If another administrator saved a
+change in the meantime, the gateway keeps your local draft, shows its differences from the latest
+saved grants and requires explicit confirmation before saving on top of the new version. If the
+scope changes again before you confirm, the same review repeats with the newer version. Rejected
+conflicts create no audit or grant history records. The management store adds an integer
+`api_token.scope_version` column on startup.
+
 Open **Tokens → Grant history** from a token row or the grant editor. Auditors can read
 history and audit details, while editing requires an operator or super admin. The list shows
 20 events per page, newest first, with Shanghai time, administrator and reason. Automated

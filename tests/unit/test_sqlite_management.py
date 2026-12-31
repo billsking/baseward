@@ -330,6 +330,7 @@ async def test_missing_columns_are_added_to_existing_sqlite_files(sqlite_setting
         await ensure_schema(engine)
         async with engine.begin() as conn:
             await conn.exec_driver_sql("ALTER TABLE audit_log DROP COLUMN credential_account")
+            await conn.exec_driver_sql("ALTER TABLE api_token DROP COLUMN scope_version")
 
         await ensure_schema(engine)
 
@@ -338,7 +339,12 @@ async def test_missing_columns_are_added_to_existing_sqlite_files(sqlite_setting
                 row[1]
                 for row in (await conn.exec_driver_sql("PRAGMA table_info(audit_log)")).fetchall()
             ]
+            token_columns = [
+                row[1]
+                for row in (await conn.exec_driver_sql("PRAGMA table_info(api_token)")).fetchall()
+            ]
         assert columns.count("credential_account") == 1
+        assert token_columns.count("scope_version") == 1
     finally:
         await engine.dispose()
 

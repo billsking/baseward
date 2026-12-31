@@ -244,7 +244,10 @@ async def test_postgres_scope_simulation_only_changes_grants_on_save(pg_engine, 
         assert page.status_code == 200
         csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text).group(1)
         draft = dict(datasources=[ds.id], tables=[], columns=[], unrestricted_tables=[], unrestricted_databases=[])
-        fields = dict(scope_ds_mode="specified", scope_payload=json.dumps(draft))
+        fields = dict(
+            scope_ds_mode="specified", scope_payload=json.dumps(draft),
+            scope_version="0",
+        )
         result = await client.post(
             "/admin/tokens/scope/simulate", headers={"X-CSRF-Token": csrf},
             json=dict(**fields, datasource_id=ds.id, database="sales", sql="SELECT phone FROM users"),

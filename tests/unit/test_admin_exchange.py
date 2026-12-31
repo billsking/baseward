@@ -167,8 +167,8 @@ async def test_scope_history_detail_large_grant_and_legacy_boundary(env):
         await db.commit()
     assert "暂无可查记录" in (await client.get(url)).text
     result = await client.post(f"/admin/tokens/{token.id}/scope", data={
-        "_csrf": csrf, "scope_ds_mode": "all", "scope_payload": '{"datasources":[]}',
-        "reason": "ticket-12",
+        "_csrf": csrf, "scope_version": "0", "scope_ds_mode": "all",
+        "scope_payload": '{"datasources":[]}', "reason": "ticket-12",
     })
     assert result.status_code == 302
     history = await client.get(url)
@@ -198,7 +198,8 @@ async def test_failed_scope_save_preserves_saved_baseline_and_draft(env):
     token = (await services.tokens.list_all())[0]
     response = await client.post(
         f"/admin/tokens/{token.id}/scope",
-        data={"_csrf": csrf, "scope_payload": '{"datasources":[999]}', "scope_ds_mode": "specified",
+        data={"_csrf": csrf, "scope_version": "0",
+              "scope_payload": '{"datasources":[999]}', "scope_ds_mode": "specified",
               "reason": "review-321"},
     )
     assert response.status_code == 400

@@ -55,6 +55,7 @@ async def test_schema_tables_and_idempotent(env):
     assert EXPECTED_TABLES <= tables
     assert "credential_account" in await _column_names(env, "audit_log")
     assert "database_name" in await _column_names(env, "audit_log")
+    assert "scope_version" in await _column_names(env, "api_token")
 
     # Re-running raises nothing and creates no duplicate data.
     await ensure_schema(env.services.engine)

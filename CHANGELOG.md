@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Protect token grant editing with an optimistic version check. Conflicting saves preserve the
+  local draft, show the latest grant differences and require confirmation before saving on top of
+  the newer version. Scope updates, the version bump and audit history still commit in one
+  transaction. The management store adds an integer `api_token.scope_version` column on startup.
 - Record token issuance and grant changes atomically with the audit log. Grant history
   shows the administrator, reason, saved scopes and access expansions. The new
   `token_scope_history` table follows audit retention.

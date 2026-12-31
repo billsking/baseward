@@ -506,6 +506,18 @@ MESSAGES: dict[str, dict[str, str]] = {
     "token.save_scope": {"zh-CN": "保存授权范围", "en": "Save scope"},
     # Scope picker (server-rendered shell)
     "scope.title": {"zh-CN": "授权范围", "en": "Scope"},
+    "scope.conflict_title": {
+        "zh-CN": "授权已被其他管理员更新",
+        "en": "Scope updated by another administrator",
+    },
+    "scope.conflict_hint": {
+        "zh-CN": "你的本地草稿已保留。请查看下方与最新已保存授权的差异，勾选确认后再保存；再次保存将基于最新版本。",
+        "en": "Your local draft has been kept. Review the differences from the latest saved grants below and confirm before saving. Saving again will use the latest version.",
+    },
+    "scope.conflict_confirm": {
+        "zh-CN": "我已核对最新授权差异，确认保存本地草稿",
+        "en": "I reviewed the latest grant differences and want to save this draft",
+    },
     "scope.hint": {
         "zh-CN": "按数据源、库、表和字段授权。选择「全部」会包含以后新增的对象。",
         "en": (
@@ -1248,6 +1260,18 @@ MESSAGES: dict[str, dict[str, str]] = {
     "error.scope.column_limit": {
         "zh-CN": "字段选择不能超过 {limit} 个",
         "en": "At most {limit} columns can be selected",
+    },
+    "error.scope.version_conflict": {
+        "zh-CN": "授权范围已被其他管理员修改，请核对最新配置后重新确认",
+        "en": "The scope was changed by another administrator; review the latest grants and confirm before retrying",
+    },
+    "error.scope.version_invalid": {
+        "zh-CN": "授权版本无效，请刷新页面后重试",
+        "en": "Invalid scope version; reload the page and try again",
+    },
+    "error.scope.confirm_required": {
+        "zh-CN": "请先确认最新授权差异后再保存",
+        "en": "Review and confirm the latest grant differences before saving",
     },
     "error.auth.ip_not_allowed": {
         "zh-CN": "请求来源 IP 不在允许列表中",
@@ -2055,6 +2079,18 @@ MESSAGES: dict[str, dict[str, str]] = {
     "js.scope.strategy_null": {"zh-CN": "置空", "en": "Null"},
     "js.scope.strategy_hash": {"zh-CN": "哈希", "en": "Hash"},
     "js.scope.diff": {"zh-CN": "与已保存的授权配置对比", "en": "Changes to saved grants"},
+    "js.scope.conflict_diff": {
+        "zh-CN": "最新已保存授权与本地草稿的差异",
+        "en": "Differences between the latest saved grants and your draft",
+    },
+    "js.scope.conflict_same": {
+        "zh-CN": "本地草稿与最新已保存授权一致。",
+        "en": "Your draft matches the latest saved grants.",
+    },
+    "js.scope.conflict_required": {
+        "zh-CN": "请先确认最新授权差异后再保存。",
+        "en": "Review and confirm the latest grant differences before saving.",
+    },
     "js.scope.added": {"zh-CN": "新增授权项（{n}）", "en": "Added grants ({n})"},
     "js.scope.removed": {"zh-CN": "移除授权项（{n}）", "en": "Removed grants ({n})"},
     "js.scope.global": {"zh-CN": "全部数据源 · 全部库表和字段", "en": "All datasources, databases, tables and columns"},

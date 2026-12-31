@@ -158,6 +158,10 @@ class ApiToken(Base):
     allow_unmasked_export: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    # Monotonic optimistic-lock version checked when an administrator saves a scope change.
+    scope_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

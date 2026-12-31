@@ -46,6 +46,7 @@ from app.errors import (
     AdminUnauthorized,
     CSRFError,
     NotFound,
+    ScopeConflictError,
     ValidationError,
 )
 from app.i18n import t, translate_error
@@ -84,6 +85,60 @@ def _parse_scope(form) -> TokenScope:
     if mode != ("specified" if scope.restricted else "all"):
         raise ValidationError("授权范围格式不正确，请重新选择")
     return scope if scope.restricted else UNRESTRICTED
+
+
+def _parse_scope_version(form) -> int:
+    raw = str(form.get("scope_version") or "").strip()
+    if not raw or not raw.isdigit():
+        raise ValidationError(t("error.scope.version_invalid"))
+    version = int(raw)
+    if version > 2_147_483_647:
+        raise ValidationError(t("error.scope.version_invalid"))
+    return version
+
+
+def _checked(form, name: str) -> bool:
+    return str(form.get(name) or "").strip().lower() in {"1", "on", "true"}
+
+
+async def _token_edit_page(
+    request: Request,
+    services,
+    session,
+    token_id: int,
+    *,
+    draft: TokenScope | None = None,
+    show_saved: bool = False,
+    conflict: bool = False,
+    reason: str = "",
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    try:
+        token = await services.tokens.get(token_id)
+        saved_scope, saved_version = await services.tokens.scope_and_version(token_id)
+    except NotFound as exc:
+        return _not_found(request, exc)
+    shown_scope = draft if draft is not None else saved_scope
+    context = {
+        "session": session,
+        "page_title": t("page.token_edit"),
+        "token": token,
+        "now": utcnow(),
+        "scope_json": shown_scope.to_json(),
+        "scope_version": saved_version,
+        "datasources": await services.datasources.list_all(),
+        **message_context(request),
+    }
+    if show_saved:
+        context.update({
+            "saved_scope_json": saved_scope.to_json(),
+            "conflict": conflict,
+            "reason": reason,
+        })
+    if error is not None:
+        context["error"] = error
+    return _page(request, "token_edit.html", context, status_code=status_code)
 
 
 def _scope_info_summary(scope: TokenScope) -> dict:
@@ -533,14 +588,15 @@ async def token_scope_get(request: Request, token_id: int) -> Response:
     services = _services(request)
     try:
         token = await services.tokens.get(token_id)
+        scope, version = await services.tokens.scope_and_version(token_id)
     except NotFound:
         return _metadata_error("NOT_FOUND", "Token 不存在", 404)
-    scope = await services.tokens.scope_for(token_id)
     return JSONResponse(
         {
             "token_id": token.id,
             "user_name": token.user_name,
             "enabled": bool(token.enabled),
+            "version": version,
             "scope": scope.to_dict(),
         }
     )
@@ -700,24 +756,7 @@ async def token_history(request: Request, token_id: int) -> Response:
 async def token_edit_page(request: Request, token_id: int) -> Response:
     services = _services(request)
     session = await _current(request)
-    try:
-        token = await services.tokens.get(token_id)
-    except NotFound as exc:
-        return _not_found(request, exc)
-    scope = await services.tokens.scope_for(token_id)
-    return _page(
-        request,
-        "token_edit.html",
-        {
-            "session": session,
-            "page_title": t("page.token_edit"),
-            "token": token,
-            "now": utcnow(),
-            "scope_json": scope.to_json(),
-            "datasources": await services.datasources.list_all(),
-            **message_context(request),
-        },
-    )
+    return await _token_edit_page(request, services, session, token_id)
 
 
 @router.post("/tokens/{token_id}/scope")
@@ -728,34 +767,37 @@ async def token_scope_update(request: Request, token_id: int) -> Response:
     scope = None
     try:
         scope = _parse_scope(form)
+        version = _parse_scope_version(form)
+        if _checked(form, "conflict_confirm_required") and not _checked(
+            form, "conflict_confirmed"
+        ):
+            return await _token_edit_page(
+                request, services, session, token_id,
+                draft=scope, show_saved=True, conflict=True,
+                reason=_reason_for_retry(form),
+                error=t("error.scope.confirm_required"),
+                status_code=400,
+            )
         await services.tokens.update_scope(
-            token_id, scope, admin_username=session.username, client_ip=_client_ip(request),
+            token_id, scope, expected_version=version,
+            admin_username=session.username, client_ip=_client_ip(request),
             reason=str(form.get("reason") or ""),
         )
     except NotFound as exc:
         return _not_found(request, exc)
+    except ScopeConflictError:
+        return await _token_edit_page(
+            request, services, session, token_id,
+            draft=scope, show_saved=True, conflict=True,
+            reason=_reason_for_retry(form),
+            status_code=409,
+        )
     except ValidationError as exc:
-        try:
-            token = await services.tokens.get(token_id)
-            saved_scope = await services.tokens.scope_for(token_id)
-            if scope is None:
-                scope = saved_scope
-        except NotFound as not_found:
-            return _not_found(request, not_found)
-        return _page(
-            request,
-            "token_edit.html",
-            {
-                "session": session,
-                "page_title": t("page.token_edit"),
-                "token": token,
-                "now": utcnow(),
-                "scope_json": scope.to_json(),
-                "saved_scope_json": saved_scope.to_json(),
-                "reason": _reason_for_retry(form),
-                "datasources": await services.datasources.list_all(),
-                "error": str(exc),
-            },
+        return await _token_edit_page(
+            request, services, session, token_id,
+            draft=scope, show_saved=True,
+            reason=_reason_for_retry(form),
+            error=str(exc),
             status_code=400,
         )
     return RedirectResponse("/admin/tokens?msg=token_scope_updated", status_code=302)
@@ -774,19 +816,9 @@ async def token_policy_update(request: Request, token_id: int) -> Response:
         return _not_found(request, exc)
     if not can_grant_unmasked_export(session.role):
         if allow_unmasked_export and not token.allow_unmasked_export:
-            scope = await services.tokens.scope_for(token_id)
-            return _page(
-                request,
-                "token_edit.html",
-                {
-                    "session": session,
-                    "page_title": t("page.token_edit"),
-                    "token": token,
-                    "now": utcnow(),
-                    "scope_json": scope.to_json(),
-                    "datasources": await services.datasources.list_all(),
-                    "error": t("error.admin.unmask_super_only"),
-                },
+            return await _token_edit_page(
+                request, services, session, token_id,
+                error=t("error.admin.unmask_super_only"),
                 status_code=400,
             )
         # Non-super-admins do not see the checkbox; keep any existing grant unchanged.
@@ -798,19 +830,9 @@ async def token_policy_update(request: Request, token_id: int) -> Response:
     except NotFound as exc:
         return _not_found(request, exc)
     except ValidationError as exc:
-        scope = await services.tokens.scope_for(token_id)
-        return _page(
-            request,
-            "token_edit.html",
-            {
-                "session": session,
-                "page_title": t("page.token_edit"),
-                "token": token,
-                "now": utcnow(),
-                "scope_json": scope.to_json(),
-                "datasources": await services.datasources.list_all(),
-                "error": str(exc),
-            },
+        return await _token_edit_page(
+            request, services, session, token_id,
+            error=str(exc),
             status_code=400,
         )
     return RedirectResponse("/admin/tokens?msg=token_policy_updated", status_code=302)

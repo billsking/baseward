@@ -29,6 +29,10 @@ class ValidationError(GatewayError):
     """Form or service parameter validation failed."""
 
 
+class ScopeConflictError(GatewayError):
+    """The token scope changed after the editor loaded its version."""
+
+
 class NotFound(GatewayError):
     """Target record not found."""
 

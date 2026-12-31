@@ -53,11 +53,27 @@ def browser_page():
                 draft = dict(datasources=[1], unrestricted_tables=[1])
             if url.query == "broken":
                 draft = dict(datasources=[0], tables=[], columns=[])
-            html = render(request, "token_edit.html", {
+            context = {
                 "session": {"username": "admin", "csrf": "test"}, "datasources": sources,
                 "token": dict(id=7, user_name="reader", enabled=True),
                 "scope_json": "{" if url.query == "truncated" else json.dumps(draft),
-            }).body
+                "scope_version": 0,
+            }
+            if url.query == "conflict":
+                saved = dict(
+                    datasources=[2], tables=[], columns=[], unrestricted_tables=[],
+                    unrestricted_databases=[[2, "history"]],
+                )
+                context.update({
+                    "scope_json": json.dumps(draft),
+                    "saved_scope_json": json.dumps(saved),
+                    "scope_version": 2,
+                    "conflict": True,
+                    "reason": "ticket-42",
+                })
+            html = render(
+                request, "token_edit.html", context
+            ).body
             route.fulfill(body=html, content_type="text/html")
         elif url.path == "/admin/credentials/options":
             selected = int(parse_qs(url.query)["datasource_id"][0])
@@ -264,6 +280,35 @@ def test_token_creation_disabled_when_scope_module_fails(browser_page):
     page.route("**/scope_model.js*", lambda route: route.abort())
     page.goto("http://test.invalid/admin/tokens")
     assert page.locator("[data-scope-submit]").is_disabled()
+
+
+def test_scope_conflict_keeps_draft_shows_latest_diff_and_requires_confirmation(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/tokens/7/edit?conflict")
+    assert page.locator('input[name="scope_version"]').input_value() == "2"
+    assert json.loads(page.input_value('[name="scope_payload"]'))["datasources"] == [1]
+    assert page.input_value('[name="reason"]') == "ticket-42"
+    diff = page.locator("[data-scope-diff]")
+    assert diff.is_visible()
+    sections = diff.locator("section")
+    assert sections.count() == 2
+    text = diff.inner_text()
+    assert "orders" in text and "history" in text
+    assert "最新已保存授权与本地草稿的差异" in text
+    submit = page.locator("[data-scope-submit]")
+    confirm = page.locator("[data-scope-conflict-confirm]")
+    assert confirm.get_attribute("required") is not None
+    assert submit.is_disabled()
+    confirm.check()
+    assert submit.is_enabled()
+    confirm.uncheck()
+    assert submit.is_disabled()
+    confirm.check()
+    assert submit.is_enabled()
+    page.locator("[data-scope-preview]").click()
+    page.locator('[role="dialog"]').wait_for()
+    page.keyboard.press("Escape")
+    assert submit.is_enabled()
 
 
 def test_scope_simulation_checks_draft_and_discards_stale_responses(browser_page):

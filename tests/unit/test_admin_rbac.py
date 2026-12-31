@@ -352,9 +352,13 @@ async def test_operator_cannot_grant_or_issue_unmasked_export(tmp_path, monkeypa
                 async def fake_scope_for(token_id):
                     return SimpleNamespace(to_json=lambda: "{}")
 
+                async def fake_scope_and_version(token_id):
+                    return SimpleNamespace(to_json=lambda: "{}"), 0
+
                 monkeypatch.setattr(services.tokens, "get", fake_get)
                 monkeypatch.setattr(services.tokens, "update_policy", fake_update_policy)
                 monkeypatch.setattr(services.tokens, "scope_for", fake_scope_for)
+                monkeypatch.setattr(services.tokens, "scope_and_version", fake_scope_and_version)
                 monkeypatch.setattr(services.datasources, "list_all", _async_empty)
                 edit_resp = await op_client.post(
                     "/admin/tokens/7/policy",

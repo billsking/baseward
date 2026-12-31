@@ -58,6 +58,14 @@ def test_duplicate_index_errno_is_ignored_on_replay() -> None:
     """006 replays CREATE INDEX on every startup; MySQL reports 1061 for an existing index."""
     assert 1061 in IGNORED_SCHEMA_ERRNOS
 
+
+def test_scope_version_migration_adds_optimistic_lock_column() -> None:
+    migration = MIGRATIONS_DIR / "021_token_scope_version.sql"
+    assert migration.exists()
+    sql = migration.read_text(encoding="utf-8")
+    assert "ALTER TABLE api_token ADD COLUMN scope_version" in sql
+    assert "NOT NULL DEFAULT 0" in sql
+
 def test_exchange_migration_covers_kind_and_short_credential() -> None:
     migration = MIGRATIONS_DIR / "007_exchange.sql"
     assert migration.exists()

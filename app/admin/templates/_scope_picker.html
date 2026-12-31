@@ -1,4 +1,4 @@
-<div class="scope-picker" data-scope-picker data-initial="{{ scope_json or '' }}" data-default-mode="{{ scope_default_mode or 'all' }}" data-csrf="{{ session.csrf }}"{% if token %} data-token-id="{{ token.id }}"{% endif %}>
+<div class="scope-picker" data-scope-picker data-initial="{{ scope_json or '' }}" data-default-mode="{{ scope_default_mode or 'all' }}" data-csrf="{{ session.csrf }}" data-conflict="{{ '1' if conflict else '0' }}"{% if token %} data-token-id="{{ token.id }}" data-scope-version="{{ scope_version|default(0) }}"{% endif %}>
   <div class="scope-picker-head">
     <div>
       <h3>{{ t("scope.title") }}</h3>
@@ -33,6 +33,17 @@
   </div>
   <div class="alert alert-error scope-form-error" role="alert" tabindex="-1" data-scope-form-error hidden></div>
   <div class="alert alert-success scope-notice" role="status" data-scope-notice hidden></div>
+  {% if conflict %}
+  <div class="alert alert-warning scope-conflict" data-scope-conflict role="alert">
+    <strong>{{ t("scope.conflict_title") }}</strong>
+    <p>{{ t("scope.conflict_hint") }}</p>
+    <label class="check">
+      <input type="checkbox" name="conflict_confirmed" value="1" data-scope-conflict-confirm required>
+      {{ t("scope.conflict_confirm") }}
+    </label>
+    <input type="hidden" name="conflict_confirm_required" value="1">
+  </div>
+  {% endif %}
   <noscript><p class="alert alert-warning">{{ t("scope.noscript") }}</p></noscript>
 
   <div class="scope-all-note" data-scope-all-note hidden>
@@ -76,4 +87,5 @@
   <div class="scope-diff" data-scope-diff data-saved="{{ saved_scope_json or '' }}" aria-live="polite" hidden></div>
   {% endif %}
   <input type="hidden" name="scope_payload" value="{{ scope_json or '' }}">
+  {% if token %}<input type="hidden" name="scope_version" value="{{ scope_version|default(0) }}">{% endif %}
 </div>

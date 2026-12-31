@@ -14,7 +14,7 @@ from app.audit.service import AuditService
 from app.clock import utcnow
 from app.db.pagination import page_rows
 from app.db.models import ApiToken, AuditLog, DataSource, TokenScopeHistory, TokenScopeRow
-from app.errors import NotFound, ValidationError
+from app.errors import NotFound, ScopeConflictError, ValidationError
 from app.i18n import t
 from app.security.crypto import generate_token, hash_token, token_prefix
 from app.security.principal import Principal
@@ -281,13 +281,22 @@ class TokenService:
             await session.commit()
 
     async def update_scope(
-        self, token_id: int, scope: TokenScope, *, admin_username: str = "system",
-        client_ip: str = "", reason: str = "",
+        self, token_id: int, scope: TokenScope, *, expected_version: int | None = None,
+        admin_username: str = "system", client_ip: str = "", reason: str = "",
     ) -> None:
+        if expected_version is not None and (
+            isinstance(expected_version, bool)
+            or not isinstance(expected_version, int)
+            or expected_version < 0
+        ):
+            raise ValidationError(t("error.scope.version_invalid"))
         async with self._session_factory() as session:
             row = await lock_token(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
+            current_version = int(row.scope_version or 0)
+            if expected_version is not None and current_version != expected_version:
+                raise ScopeConflictError(t("error.scope.version_conflict"))
             await self._require_datasources(session, scope)
             existing = await session.get(TokenScopeRow, token_id)
             try:
@@ -296,6 +305,14 @@ class TokenService:
                 before = BROKEN_SCOPE
             if before == scope:
                 return
+            updated = await session.execute(
+                update(ApiToken)
+                .where(ApiToken.id == token_id, ApiToken.scope_version == current_version)
+                .values(scope_version=current_version + 1)
+                .execution_options(synchronize_session=False)
+            )
+            if updated.rowcount != 1:
+                raise ScopeConflictError(t("error.scope.version_conflict"))
             now = utcnow()
             if scope.restricted:
                 if existing is None:
@@ -343,6 +360,19 @@ class TokenService:
         except (ValueError, ValidationError) as exc:
             logger.error("Token %s 授权范围无法解析：%s", token_id, exc)
             return BROKEN_SCOPE
+
+    async def scope_and_version(self, token_id: int) -> tuple[TokenScope, int]:
+        """Read the saved scope and its optimistic-lock version in one transaction."""
+        async with self._session_factory() as session:
+            token = await session.get(ApiToken, token_id)
+            if token is None:
+                raise NotFound("Token 不存在")
+            try:
+                scope = await read_token_scope(session, token_id)
+            except (ValueError, ValidationError) as exc:
+                logger.error("Token %s 授权范围无法解析：%s", token_id, exc)
+                scope = BROKEN_SCOPE
+            return scope, int(token.scope_version or 0)
 
     async def scopes_for(self, token_ids: Sequence[int]) -> dict[int, TokenScope]:
         if not token_ids:
