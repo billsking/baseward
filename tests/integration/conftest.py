@@ -141,6 +141,8 @@ def _parse_env_file(path: Path) -> dict[str, str]:
 @pytest.fixture(scope="session")
 def test_config() -> dict[str, str]:
     if not ENV_FILE.exists():
+        if os.getenv("CI", "").lower() not in {"", "0", "false"}:
+            pytest.fail("CI 缺少集成测试配置文件 .env.test")
         pytest.skip("缺少 .env.test（参考 .env.test.example），跳过集成测试")
     values = {**_parse_env_file(ENV_FILE), **{k: v for k, v in os.environ.items() if k.startswith("TEST_DB_") or k.startswith("TEST_JOIN_DB_") or k in ("TEST_ADMIN_USER", "TEST_ADMIN_PASSWORD")}}
     required = ("TEST_DB_HOST", "TEST_DB_USER", "TEST_DB_PASSWORD")

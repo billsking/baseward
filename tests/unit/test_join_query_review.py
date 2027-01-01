@@ -211,6 +211,42 @@ async def test_business_connection_revalidates_after_pool_wait(join_env, side, m
     assert legs[1].batch_count == 0
 
 
+async def test_join_intent_collision_cannot_finalize_another_request(join_env):
+    from app.observability import reset_request_id, set_request_id
+
+    audit = join_env["services"].audit
+    rid = str(uuid.uuid4())
+    await audit.start_join(
+        rid, "mcp_tool", None, "join_query", None, "127.0.0.1", join_type="left", legs={}
+    )
+    context = set_request_id(rid)
+    try:
+        with pytest.raises(ToolError) as exc_info:
+            await _call(join_env)
+    finally:
+        reset_request_id(context)
+    error = error_payload(exc_info.value)["error"]
+    assert error["code"] == "AUDIT_UNAVAILABLE" and error["request_id"] != rid
+    failed = await audit.get(error["request_id"])
+    assert failed.status == "error" and failed.deny_reason == "AUDIT_UNAVAILABLE"
+    assert (await audit.get(rid)).status == "pending"
+    assert [leg.status for leg in await audit.join_legs(rid)] == ["pending", "pending"]
+    assert not join_env["left_engine"].calls and not join_env["right_engine"].calls
+
+
+async def test_join_valid_long_trace_id_fits_audit(join_env):
+    from app.observability import reset_request_id, set_request_id
+
+    context = set_request_id("a" * 128)
+    try:
+        result = await _call(join_env)
+    finally:
+        reset_request_id(context)
+    rid = result["request_id"]
+    assert len(rid) == 36
+    assert (await join_env["services"].audit.get(rid)).status == "success"
+
+
 async def test_total_deadline_covers_preflight_intent_and_metadata(join_env, monkeypatch):
     services = join_env["services"]
     join_env["settings"].mcp_join_timeout_seconds = 0.15
@@ -241,7 +277,10 @@ async def test_total_deadline_covers_preflight_intent_and_metadata(join_env, mon
     with pytest.raises(ToolError) as exc_info:
         await _call(join_env)
     elapsed = time.monotonic() - started
-    assert error_payload(exc_info.value)["error"]["code"] == "QUERY_TIMEOUT"
+    error = error_payload(exc_info.value)["error"]
+    assert error["code"] == "QUERY_TIMEOUT"
+    main = await services.audit.get(error["request_id"])
+    assert main is not None and main.status == "error" and main.deny_reason == "QUERY_TIMEOUT"
     assert elapsed < 1.0
     assert join_env["left_engine"].calls == [] and join_env["right_engine"].calls == []
     monkeypatch.undo()
@@ -518,6 +557,30 @@ async def test_invisible_unique_index_is_rejected(join_env):
     assert error_payload(exc_info.value)["error"]["code"] == "JOIN_KEY_UNSUPPORTED"
     assert join_env["left_engine"].left_calls == []
     assert any("is_visible" in text.lower() for text, _params in right_engine.calls)
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_join_terminal_write_requires_both_pending_legs(join_env, success):
+    from app.errors import AuditUnavailableError
+
+    services = join_env["services"]
+    audit = services.audit
+    rid = str(uuid.uuid4())
+    await audit.start_join(rid, "mcp_tool", None, "join_query", None, "127.0.0.1",
+                           join_type="left", legs={})
+    main = await audit.get(rid)
+    async with services.session_factory() as session:
+        right = await session.get(AuditJoinLeg, (main.id, "right"))
+        right.status = "interrupted"
+        await session.commit()
+
+    with pytest.raises(AuditUnavailableError):
+        if success:
+            await audit.mark_join_success(rid, 30, 1, {})
+        else:
+            await audit.mark_join_failure(rid, "error", "DB_ERROR", "failed", 30, best_effort=False)
+    assert (await audit.get(rid)).status == "pending"
+    assert [leg.status for leg in await audit.join_legs(rid)] == ["pending", "interrupted"]
 
 
 async def test_failure_audit_preserves_completed_side_and_batch_counts(join_env, monkeypatch):

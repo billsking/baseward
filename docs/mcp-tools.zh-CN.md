@@ -85,7 +85,7 @@
 {"error": {"code": "WRITE_ON_READONLY", "message": "数据源 demo 的库 report 为只读，禁止写操作；跨库写语句的任一目标库只读即拒绝", "request_id": "..."}}
 ```
 
-工具执行、准入控制和缺失身份错误都以 MCP `isError=true` 响应携带这段 JSON。HTTP 鉴权拒绝与 `/api/exchange` 错误也使用相同的 `{"error": {"code", "message", "request_id"}}` 响应体，并返回相应的 HTTP 状态码。`request_id` 与 HTTP 响应的 `X-Request-ID`、该次调用的审计记录、日志行里的 `request_id` 完全一致，一次失败的 Agent 调用可以端到端串联。也可以自行传入 `X-Request-ID`（字母、数字、`.`、`_`、`:`、`-`，最长 128 字符）以延续上游链路 id。
+工具执行、准入控制和缺失身份错误都以 MCP `isError=true` 响应携带这段 JSON。HTTP 鉴权拒绝与 `/api/exchange` 错误也使用相同的 `{"error": {"code", "message", "request_id"}}` 响应体，并返回相应的 HTTP 状态码。`request_id` 通常与 HTTP 响应的 `X-Request-ID`、该次调用的审计记录、日志行里的 `request_id` 完全一致，一次失败的 Agent 调用可以端到端串联。也可以自行传入 `X-Request-ID`（字母、数字、`.`、`_`、`:`、`-`，最长 128 字符）以延续上游链路 id。
 
 ### issue_export_credential
 
@@ -168,6 +168,8 @@
 - 单键等值关联只接受两侧同为 `INT` 或同为 `BIGINT`、符号属性一致的物理列。键名不加表前缀。脱敏键和自动识别的敏感键均不可用，后者即使手动设为 `off` 也会拒绝。
 - 右侧关联键需要完整的单列主键或唯一索引，复合、前缀和表达式索引均不符合要求。网关须从 `information_schema.statistics` 确认 `IS_VISIBLE='YES'`。若引擎缺少该字段，则检查 `IGNORED='NO'`。无法确认可见性时拒绝关联。
 - 网关为左侧加 `LIMIT L+1` 检查溢出，去重非空键后按首次出现顺序分批发送给右侧。无键时跳过右侧业务查询，仍校验权限和元数据。默认上限为 2,000 行、每批 200 个键。单侧投影行宽上限为 64 KiB，不支持 `TEXT`、`BLOB`、`JSON` 等大字段。[预算与总时限](configuration.zh-CN.md#gateway_mcp_join_routes)涵盖整次请求。
+
+建议每次关联调用使用唯一且不超过 36 个字符的 `X-Request-ID`。更长的合法链路 ID 会保留在 HTTP 响应头中，工具为审计另生成 UUID 并在 `request_id` 中返回。若写入意图时 ID 已被占用，网关会在访问上游前停止，尝试用新 UUID 单独记录失败，写入成功时返回该 UUID。查审计时请使用工具返回的 ID。
 
 **失败处理。** MCP 工具失败时检查 `isError` 和错误中的 `error.code`、`error.message`、`error.request_id`。不会返回部分结果或导出凭证。
 

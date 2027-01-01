@@ -9,6 +9,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import SHANGHAI, utcnow
@@ -265,13 +266,14 @@ class AuditService:
         database_name: str | None = None,
         mask_mode: str | None = None,
         status: str = "denied",
-    ) -> None:
-        """Denials are recorded as denied; on failure only log and still return the response."""
+        *,
+        retry_on_conflict: bool = False,
+    ) -> str | None:
+        """Return the stored audit ID on success. Recording a denial is best effort."""
         user_name, token_id, token_prefix = self._principal_fields(principal)
         actor_provider, actor_id, actor_name, actor_trust = self._actor_fields()
         now = utcnow()
-        row = AuditLog(
-            request_id=request_id,
+        fields = dict(
             event_type=event_type,
             mask_mode=mask_mode,
             user_name=user_name,
@@ -295,12 +297,19 @@ class AuditService:
             finished_at=now,
             duration_ms=duration_ms,
         )
-        try:
-            async with self._session_factory() as session:
-                session.add(row)
-                await session.commit()
-        except Exception as exc:  # noqa: BLE001 - SQLAlchemy exceptions can contain audit parameters
-            logger.warning("审计 denied 写入失败 request_id=%s error_type=%s", request_id, type(exc).__name__)
+        for attempt in range(2):
+            try:
+                async with self._session_factory() as session:
+                    session.add(AuditLog(request_id=request_id, **fields))
+                    await session.commit()
+                return request_id
+            except Exception as exc:  # noqa: BLE001 - SQLAlchemy errors can contain audit parameters
+                if retry_on_conflict and attempt == 0 and isinstance(exc, IntegrityError):
+                    # A reused trace ID must never overwrite or hide a separate denial.
+                    request_id = str(uuid4())
+                    continue
+                logger.warning("审计 denied 写入失败 request_id=%s error_type=%s", request_id, type(exc).__name__)
+                return None
 
     async def _insert_best_effort(
         self,
@@ -722,6 +731,7 @@ class AuditService:
                         .where(
                             AuditJoinLeg.audit_id == main.id,
                             AuditJoinLeg.side == side,
+                            AuditJoinLeg.status == "pending",
                         )
                         .values(**values)
                     )
@@ -811,6 +821,7 @@ class AuditService:
                         .where(
                             AuditJoinLeg.audit_id == main.id,
                             AuditJoinLeg.side == side,
+                            AuditJoinLeg.status == "pending",
                         )
                         .values(**leg_values)
                     )
@@ -848,9 +859,9 @@ class AuditService:
         sql_text: str | None = None,
         *,
         status: str = "denied",
-    ) -> None:
+    ) -> str | None:
         """Early rejection before the intent exists: only confirmable main-row fields are written."""
-        await self.record_denied(
+        return await self.record_denied(
             request_id,
             "mcp_tool",
             principal,
@@ -864,6 +875,7 @@ class AuditService:
             credential_account=getattr(principal, "short_prefix", None) if principal else None,
             mask_mode="inherit",
             status=status,
+            retry_on_conflict=True,
         )
 
     async def join_legs(self, request_id: str) -> list[AuditJoinLeg]:
@@ -875,6 +887,10 @@ class AuditService:
                     .where(AuditLog.request_id == request_id)
                 )
             ).all()
+        # Migration 024 gave old rows zero attempts. Completed batches are a known
+        # lower bound. Normalize detached results without rewriting audit history.
+        for leg in rows:
+            leg.attempted_batch_count = max(leg.attempted_batch_count, leg.batch_count)
         order = {"left": 0, "right": 1}
         return sorted(rows, key=lambda item: order.get(item.side, 9))
 

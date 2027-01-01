@@ -18,8 +18,21 @@ from app.db.schema import (
     create_management_engine,
     ensure_schema,
 )
+from tests.join_upgrade import check_join_upgrade
 
 MASTER_KEY = base64.b64encode(b"k" * 32).decode("ascii")
+
+
+async def test_sqlite_join_audit_upgrade(tmp_path):
+    engine = create_management_engine(Settings(
+        _env_file=None, master_key=MASTER_KEY, db_host=None, db_url=None,
+        db_path=str(tmp_path / "joins.db"),
+    ))
+    try:
+        await ensure_schema(engine)
+        await check_join_upgrade(engine)
+    finally:
+        await engine.dispose()
 
 
 async def test_sqlite_missing_named_unique_constraint_is_added_and_enforced(tmp_path) -> None:

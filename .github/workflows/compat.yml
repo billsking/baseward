@@ -1,6 +1,6 @@
 name: Engine Compatibility Matrix
 
-# Nightly and on-demand re-verification of MySQL-family engines against the full integration suite.
+# Nightly and on-demand re-verification of MySQL-family engines against the applicable integration tests.
 # PR CI runs MySQL 8.0 only; this workflow keeps MariaDB, TiDB, MySQL 8.4 and OceanBase verified on
 # current code rather than relying on one-off manual runs. Each leg runs on its own runner and reports
 # pass/fail independently (fail-fast: false, no continue-on-error masking).
@@ -148,10 +148,31 @@ jobs:
           TEST_ADMIN_PASSWORD=admin-test-123
           EOF
 
-      - name: Run full integration suite on target engine
+      - name: Start the independent right instance for MySQL join tests
+        if: ${{ matrix.engine == 'mysql-8.4' && (github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine) }}
+        run: |
+          docker run -d --name baseward-join -p 127.0.0.1:3307:3306 -e MYSQL_ROOT_PASSWORD=root mysql:8.0
+          python scripts/wait_mysql.py --port 3307 --user root --password root --timeout 180
+          cat >> .env.test <<'EOF'
+          TEST_JOIN_DB_HOST=127.0.0.1
+          TEST_JOIN_DB_PORT=3307
+          TEST_JOIN_DB_USER=root
+          TEST_JOIN_DB_PASSWORD=root
+          EOF
+
+      - name: Run target engine integration tests
         id: pytest_run
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
-        run: pytest -q -m integration
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          # The cross-instance suite requires two MySQL server UUIDs.
+          if [[ "$ENGINE" == mysql-8.4 ]]; then
+            pytest -q -m integration
+          else
+            echo "Single-engine run. Dual MySQL tests run in PR CI and the mysql-8.4 job."
+            pytest -q -m integration --ignore=tests/integration/test_join_query.py
+          fi
 
       - name: Record run summary
         if: always() && (github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine)
@@ -173,3 +194,4 @@ jobs:
         run: |
           docker logs --tail 200 baseward-engine || true
           docker rm -f baseward-engine || true
+          docker rm -f baseward-join 2>/dev/null || true
