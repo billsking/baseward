@@ -32,7 +32,7 @@
 1. 准备两个独立的 MySQL 8 实例，用 `SELECT @@server_uuid` 分别核对。两个数据源 ID 只能区分配置，不能证明数据库实例独立。以合成数据、专用只读账号和最小列授权测试。检查左侧键可以传到右库并可能记录在其日志中。
 2. 只配置[示例方向与测试 Token](configuration.zh-CN.md#gateway_mcp_join_routes)，在测试环境打开开关，重新加载环境变量并重建网关进程，再让客户端重新连接。确认 `tools/list` 有六项，按[调用示例](mcp-tools.zh-CN.md#join_query)验证右库独有的标记、脱敏、空匹配、写拒绝和未授权字段拒绝。
 3. 用 `request_id` 核对审计。预检通过后，网关先写一条 `mcp_tool` 主记录和左右两条明细，再访问上游元数据。按任一源可找到同一主记录。核对各侧状态、行数、已尝试与已完成批次、每批键数和失败阶段。预检拒绝仅尝试写主记录，限流不写审计。
-4. 若启用了 `GATEWAY_METRICS_ENABLED`，在受保护的 `/metrics` 查看 `baseward_mcp_join_failures_total` 的阶段和错误码、`baseward_mcp_join_stage_duration_seconds` 的耗时及 `baseward_mcp_tool_calls_total{tool="join_query",outcome="throttled"}` 的限流数。单独测量普通查询基线，再比较四并发关联混跑时的普通查询 P95。原 [Windows 容量测试](perf-report-join.md)的增量超过 100 ms 目标，目标环境通过前保持关闭。若后续批准试点，建议限定为一个方向、一对表和一个 Token，观察至少 48 小时再决定是否扩量。
+4. 若启用了 `GATEWAY_METRICS_ENABLED`，在受保护的 `/metrics` 查看 `baseward_mcp_join_failures_total` 的阶段和错误码、`baseward_mcp_join_stage_duration_seconds` 的耗时及 `baseward_mcp_tool_calls_total{tool="join_query",outcome="throttled"}` 的限流数。单独测量普通查询基线，再比较四并发关联混跑时的普通查询 P95。原 [Windows 容量测试](perf-report-join.md)的增量超过 100 ms 目标。[双 MySQL 复测](join-query-candidate.zh-CN.md)中四并发最高增量为 97.1 ms，建议从两并发开始验收，目标环境通过前保持关闭。若后续批准试点，建议限定为一个方向、一对表和一个 Token，观察至少 48 小时再决定是否扩量。
 
 **功能回退。** 将开关设回 `false`，路由设为 `[]`，重建所有网关进程并让客户端重新连接。确认工具恢复五项、旧客户端调用失败且没有新增业务读取。保留表、字段和历史审计。直接降级旧程序可能使新建 Token 缺少必填标识。
 
