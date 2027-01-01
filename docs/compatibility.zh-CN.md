@@ -99,7 +99,7 @@ MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 在 `0.1.0
 
 验证就是把现有套件对着引擎跑一遍，而不是编写新的断言：
 
-> **CI 自动化（0.1.0 起）**：`.github/workflows/compat.yml`（GitHub Actions「Engine Compatibility Matrix」）在 nightly 定时和手动 `workflow_dispatch` 下，在独立 runner 上用 `scripts/wait_mysql.py` 拉起并完成初始化后，对 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0 与 OceanBase CE 4.4.2.1 运行下面同一条 `pytest -q -m integration` 全量命令，并在 Job Summary 里记录镜像、commit 与结果。该工作流只报告「本次 CI 容器环境运行通过」，不外推到集群拓扑、故障切换或托管服务特有配置；下文 2026-11-09 的手工留档历史保留原样，新的可复现结果以该工作流的运行记录或按同样口径补录的实测行为准。PolarDB 等没有公开可运行镜像的引擎仍需按本节命令在自有云实例上自证。
+> **CI 自动化（0.1.0 起）**：`.github/workflows/compat.yml`（GitHub Actions「Engine Compatibility Matrix」）在 nightly 定时和手动 `workflow_dispatch` 下，在独立 runner 上用 `scripts/wait_mysql.py` 拉起并完成初始化后，对 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0 与 OceanBase CE 4.4.2.1 运行[对应集成套件](development.zh-CN.md)（MySQL 8.4 作业另启 MySQL 8.0 右端，其余作业仅运行单实例测试），并在 Job Summary 里记录镜像、commit 与结果。该工作流只报告「本次 CI 容器环境运行通过」，不外推到集群拓扑、故障切换或托管服务特有配置；下文 2026-11-09 的手工留档历史保留原样，新的可复现结果以该工作流的运行记录或按同样口径补录的实测行为准。PolarDB 等没有公开可运行镜像的引擎仍需按本节命令在自有云实例上自证。
 
 ```bash
 cp .env.test.example .env.test      # TEST_DB_HOST/PORT/USER/PASSWORD against the target engine

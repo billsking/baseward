@@ -85,7 +85,7 @@ Errors are returned with MCP `isError=true`, and the text is JSON:
 {"error": {"code": "WRITE_ON_READONLY", "message": "数据源 demo 的库 report 为只读，禁止写操作；跨库写语句的任一目标库只读即拒绝", "request_id": "..."}}
 ```
 
-Tool execution, admission-control and missing-principal errors use this JSON inside MCP `isError=true` responses. HTTP authentication rejections and `/api/exchange` errors use the same `{"error": {"code", "message", "request_id"}}` body with the appropriate HTTP status. `request_id` equals the HTTP response's `X-Request-ID`, the audit row for that call, and the `request_id` field on log lines, so one failing agent call can be traced end to end. Send your own `X-Request-ID` (letters, digits, `.`, `_`, `:`, `-`, up to 128 characters) to keep an upstream trace id.
+Tool execution, admission-control and missing-principal errors use this JSON inside MCP `isError=true` responses. HTTP authentication rejections and `/api/exchange` errors use the same `{"error": {"code", "message", "request_id"}}` body with the appropriate HTTP status. `request_id` normally equals the HTTP response's `X-Request-ID`, the audit row for that call, and the `request_id` field on log lines, so one failing agent call can be traced end to end. Send your own `X-Request-ID` (letters, digits, `.`, `_`, `:`, `-`, up to 128 characters) to keep an upstream trace id.
 
 ### issue_export_credential
 
@@ -168,6 +168,8 @@ When you already know the result set will exceed the return limit, or that `exec
 - Use one unqualified physical key per side for equality. Both must be `INT` or both `BIGINT` with matching signedness. Masked keys and automatically detected sensitive keys are rejected, even with a manual `off` override for the latter.
 - The right key needs a full single-column primary or unique index. Composite, prefix and expression indexes do not qualify. The gateway checks `information_schema.statistics` for `IS_VISIBLE='YES'`. If that field is unavailable, it checks for `IGNORED='NO'` instead. Unverified visibility blocks the join.
 - The gateway adds `LIMIT L+1` on the left to detect overflow. It batches distinct non-null keys in first-seen order. No keys means no right business query, though authorization and metadata checks still apply. Defaults are 2,000 left rows and 200 keys per batch. Each side has a 64 KiB projected row limit. Large types such as `TEXT`, `BLOB` and `JSON` are rejected. [Budgets and the deadline](configuration.md#gateway_mcp_join_routes) cover the whole request.
+
+Use a unique `X-Request-ID` of at most 36 characters to correlate a join with its audit row. The HTTP header can carry a longer trace ID, but the tool assigns a UUID for the audit row and returns it as `request_id`. If the supplied ID is already in use, the gateway blocks the join before upstream access. It tries to record the failure under a fresh UUID and returns that ID if the insert succeeds. Use the tool result ID for audit lookup.
 
 **Handling failures.** Check MCP `isError` and the error's `error.code`, `error.message` and `error.request_id`. Failures return no partial rows or export credential.
 

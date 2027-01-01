@@ -1132,7 +1132,7 @@ def test_join_config_validation_defaults_and_effective_limits():
     assert default.mcp_join_max_work_bytes == 8_000_000
     assert default.mcp_join_max_result_bytes == 2_000_000
     assert default.mcp_join_timeout_seconds == 30
-    assert default.mcp_join_max_concurrent == 4
+    assert default.mcp_join_max_concurrent == 2
     enabled = make(mcp_join_enabled=True, mcp_join_routes=[route])
     assert enabled.mcp_join_routes[0]["token_bindings"] == [
         {"token_id": 42, "route_subject_id": "rs_42"}

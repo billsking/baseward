@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.db.schema import ensure_schema, seed_admin
+from tests.join_upgrade import check_join_upgrade
 from tests.remark_upgrade import check_remark_upgrade
 
 pytestmark = pytest.mark.integration
@@ -65,6 +66,10 @@ async def test_schema_tables_and_idempotent(env):
     async with env.services.session_factory() as session:
         count = await session.scalar(text("SELECT COUNT(*) FROM admin_user"))
     assert count == 1
+
+
+async def test_mysql_join_audit_upgrade(env):
+    await check_join_upgrade(env.services.engine)
 
 
 async def test_join_upgrade_backfills_unique_stable_route_identities(env):

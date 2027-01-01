@@ -7,13 +7,14 @@ import json
 import logging
 import time
 from typing import Any
+from uuid import uuid4
 
 from mcp.server.fastmcp.exceptions import ToolError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlglot.errors import SqlglotError
 
-from app.audit.service import AuditUnavailableError
+from app.audit.service import AuditUnavailableError, _audit_request_id
 from app.clock import utcnow
 from app.datasources.pool import DataSourcePool
 from app.db.models import (
@@ -83,7 +84,7 @@ def input_schema() -> dict:
 
 async def reject_arguments(services, principal, client_ip, message, metrics):
     await _record_early_failure(
-        services, request_id=new_request_id(), principal=principal, client_ip=client_ip,
+        services, request_id=_audit_request_id(new_request_id()), principal=principal, client_ip=client_ip,
         error=JoinError("INVALID_ARGUMENT", message, stage=STAGE_PREFLIGHT, status="denied"),
         started=time.perf_counter(), sql_text=None, metrics=metrics,
     )
@@ -202,9 +203,10 @@ async def _record_early_failure(
     metrics: Any,
 ) -> None:
     """Write the pre-intent audit row (best effort, bounded) and raise the safe tool error."""
+    recorded_id: str | None = None
     try:
         async with asyncio.timeout(FAILURE_AUDIT_TIMEOUT_SECONDS):
-            await services.audit.record_join_denied(
+            recorded_id = await services.audit.record_join_denied(
                 request_id,
                 principal,
                 client_ip,
@@ -221,8 +223,18 @@ async def _record_early_failure(
             error.code,
             type(exc).__name__,
         )
+    # If the write did not confirm an audit row of our own, the inbound
+    # correlation ID might belong to another request. Never return that ID
+    # as the error's audit handle. A fresh ID does not imply a stored record.
+    if not recorded_id:
+        recorded_id = str(uuid4())
+        logger.warning(
+            "channel=mcp join_early_audit_unconfirmed request_id=%s error_request_id=%s",
+            request_id,
+            recorded_id,
+        )
     _observe_failure(metrics, error.stage, error.code, error.status)
-    raise _tool_error(error.code, error.message, request_id) from None
+    raise _tool_error(error.code, error.message, recorded_id) from None
 
 
 async def _revalidate(
@@ -542,7 +554,7 @@ async def join_query(
     **extra: Any,
 ) -> dict:
     """MCP join_query entry point: one full audit lifecycle and no partial data on failure."""
-    request_id = new_request_id()
+    request_id = _audit_request_id(new_request_id())
     started = time.perf_counter()
     settings = services.settings
     limits = effective_join_limits(settings)
@@ -697,20 +709,18 @@ async def join_query(
     if intent_error is not None:
         stage_times[STAGE_INTENT] = time.perf_counter() - intent_started
         _observe_stage(metrics, STAGE_INTENT, intent_started)
-        await _mark_failure(
+        # No confirmed intent belongs to this call. A duplicate inbound trace ID
+        # may name another pending join, so only attempt an insert, never an update.
+        await _record_early_failure(
             services,
             request_id=request_id,
-            status=intent_error.status,
-            code=intent_error.code,
-            message=intent_error.message,
+            principal=principal,
+            client_ip=client_ip,
+            error=intent_error,
             started=started,
-            failed_stage=STAGE_INTENT,
-            state={},
-            plan=None,
-            request=request,
+            sql_text=request.left_sql,
+            metrics=metrics,
         )
-        _observe_failure(metrics, intent_error.stage, intent_error.code, intent_error.status)
-        raise _tool_error(intent_error.code, intent_error.message, request_id) from None
     stage_times[STAGE_INTENT] = time.perf_counter() - intent_started
     _observe_stage(metrics, STAGE_INTENT, intent_started)
 

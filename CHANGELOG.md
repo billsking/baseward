@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Guard both join audit legs against conflicting terminal updates. A failed intent
+  can no longer finalize another call that used the same trace ID. Long trace IDs
+  and conflicting failure records use a separate audit UUID.
+- Show at least the completed batch count for join attempts recorded before
+  migration 024, preserving the original audit rows.
+- Run the MySQL 8.4 compatibility job with an independent MySQL 8.0 right endpoint.
+- Lower default join concurrency to 2 after the independent local capacity check;
+  four concurrent joins exceeded the ordinary-query P95 interference gate. The
+  feature remains disabled by default.
+
 ## [0.3.0] - 2027-01-01
 
 Agents can now join read-only results across two MySQL instances on an explicitly

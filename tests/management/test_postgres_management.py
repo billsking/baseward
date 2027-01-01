@@ -26,6 +26,7 @@ from app.security import admin_accounts
 from app.security.admin_auth import authenticate_admin
 from app.security.admin_rbac import ROLE_OPERATOR
 from app.tokens.scope import TokenScope
+from tests.join_upgrade import check_join_upgrade
 from tests.remark_upgrade import check_remark_upgrade
 
 PG_URL = os.environ.get("TEST_PG_URL", "")
@@ -63,6 +64,41 @@ async def pg_engine():
     finally:
         await _reset_public_schema(engine)
         await engine.dispose()
+
+
+async def test_postgres_join_audit_upgrade(pg_engine):
+    await ensure_schema(pg_engine)
+    await check_join_upgrade(pg_engine)
+
+
+async def test_postgres_join_route_upgrade(pg_engine):
+    await ensure_schema(pg_engine)
+    async with pg_engine.begin() as conn:
+        await conn.exec_driver_sql("DROP TABLE audit_join_leg")
+        await conn.exec_driver_sql("ALTER TABLE api_token DROP COLUMN route_subject_id")
+        await conn.exec_driver_sql(
+            "INSERT INTO api_token (user_name, token_hash, token_prefix, actor_policy, "
+            "token_kind, enabled, created_at) VALUES "
+            "('a', 'hash-a', 'a', 'ignore', 'access', 1, NOW()), "
+            "('b', 'hash-b', 'b', 'ignore', 'access', 1, NOW())"
+        )
+
+    await ensure_schema(pg_engine)
+    query = "SELECT route_subject_id FROM api_token ORDER BY id"
+    async with pg_engine.connect() as conn:
+        subjects = (await conn.exec_driver_sql(query)).scalars().all()
+        assert len(set(subjects)) == 2 and all(s.startswith("rs_") for s in subjects)
+        assert await conn.scalar(text("SELECT COUNT(*) FROM audit_join_leg")) == 0
+    await ensure_schema(pg_engine)
+    async with pg_engine.begin() as conn:
+        assert (await conn.exec_driver_sql(query)).scalars().all() == subjects
+        for value in (subjects[0], None):
+            with pytest.raises(IntegrityError):
+                async with conn.begin_nested():
+                    await conn.execute(
+                        text("UPDATE api_token SET route_subject_id = :value WHERE user_name = 'b'"),
+                        {"value": value},
+                    )
 
 
 async def test_postgres_remark_upgrade(pg_engine):

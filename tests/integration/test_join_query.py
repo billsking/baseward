@@ -458,8 +458,10 @@ async def test_join_mixed_case_key_and_invisible_index(env, join_config):
         assert "`User_ID`" in legs[1].sql_template
 
 
-@pytest.mark.parametrize("side", ["left", "right"])
-async def test_join_revocation_during_business_pool_wait(env, join_config, monkeypatch, side):
+@pytest.mark.parametrize(
+    ("side", "action"), [("left", "revoke"), ("right", "revoke"), ("right", "disable_join")]
+)
+async def test_join_revocation_during_business_pool_wait(env, join_config, monkeypatch, side, action):
     async with _join_setup(env, join_config) as setup:
         env.services.settings.mcp_join_batch_size = 1
         pool = env.services.pool
@@ -495,7 +497,11 @@ async def test_join_revocation_during_business_pool_wait(env, join_config, monke
         try:
             await asyncio.wait_for(waiting.wait(), timeout=10)
             assert not task.done()
-            await env.services.tokens.disable(setup["principal"].token_id)
+            if action == "disable_join":
+                env.services.settings.mcp_join_enabled = False
+                env.services.settings.mcp_join_routes = []
+            else:
+                await env.services.tokens.disable(setup["principal"].token_id)
             await held.close()
             with pytest.raises(ToolError) as exc:
                 await asyncio.wait_for(task, timeout=10)
@@ -518,6 +524,12 @@ async def test_join_revocation_during_business_pool_wait(env, join_config, monke
             assert queries == [(1,)]
             assert left.status == "success" and right.status == "error"
             assert right.batch_count == right.attempted_batch_count == 1
+        if action == "disable_join":
+            with pytest.raises(ToolError) as disabled:
+                await _join(env, setup)
+            assert json.loads(str(disabled.value))["error"]["code"] == "INVALID_ARGUMENT"
+            assert queries == [(1,)]
+            assert len(await env.services.audit.join_legs(error["request_id"])) == 2
         assert engine.pool.checkedout() == 0
         async with engine.connect() as conn:
             assert (await conn.exec_driver_sql("SELECT 1")).scalar_one() == 1
