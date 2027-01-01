@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from typing import Any
+from uuid import uuid4
 
 from mcp.server.fastmcp.exceptions import ToolError
 from sqlalchemy import select
@@ -202,6 +203,7 @@ async def _record_early_failure(
     metrics: Any,
 ) -> None:
     """Write the pre-intent audit row (best effort, bounded) and raise the safe tool error."""
+    recorded_id: str | None = None
     try:
         async with asyncio.timeout(FAILURE_AUDIT_TIMEOUT_SECONDS):
             recorded_id = await services.audit.record_join_denied(
@@ -214,8 +216,6 @@ async def _record_early_failure(
                 sql_text,
                 status=error.status,
             )
-            if recorded_id:
-                request_id = recorded_id
     except Exception as exc:  # noqa: BLE001 - audit failure must not leak or mask the safe error
         logger.warning(
             "channel=mcp join_early_audit_failed request_id=%s code=%s error_type=%s",
@@ -223,8 +223,18 @@ async def _record_early_failure(
             error.code,
             type(exc).__name__,
         )
+    # If the write did not confirm an audit row of our own, the inbound
+    # correlation ID might belong to another request. Never return that ID
+    # as the error's audit handle. A fresh ID does not imply a stored record.
+    if not recorded_id:
+        recorded_id = str(uuid4())
+        logger.warning(
+            "channel=mcp join_early_audit_unconfirmed request_id=%s error_request_id=%s",
+            request_id,
+            recorded_id,
+        )
     _observe_failure(metrics, error.stage, error.code, error.status)
-    raise _tool_error(error.code, error.message, request_id) from None
+    raise _tool_error(error.code, error.message, recorded_id) from None
 
 
 async def _revalidate(

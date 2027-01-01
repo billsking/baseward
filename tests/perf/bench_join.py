@@ -15,7 +15,7 @@ script refuses to reuse a token across concurrent workers; pass
 
 The script only uses public configuration and never prints tokens, connection strings,
 returned rows, or dynamic key values. Use it for repeated latency/RSS evidence; see
-docs/join-acceptance.zh-CN.md for the acceptance targets.
+docs/join-query-candidate.zh-CN.md for the acceptance targets.
 """
 
 from __future__ import annotations
