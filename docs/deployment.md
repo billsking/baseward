@@ -23,6 +23,16 @@
 6. Run an `INSERT` against a read-only source and confirm it is denied and the audit status is `denied`.
 7. Query a table that has a `phone` column and confirm the results are masked; the request can be found in the audit records.
 
+## Docker Hub publishing
+
+The [Docker Hub workflow](../.github/workflows/dockerhub.yml) builds the Linux amd64 runtime image and starts it as UID 10001 with temporary storage and no external network. It checks `/healthz` before login. Pull requests that change the workflow, Dockerfile, build context exclusions or runtime dependencies run the same smoke test without publishing.
+
+1. Create the target Docker Hub repository. In GitHub **Settings → Secrets and variables → Actions**, set repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`. Use a token with read and write access. The default image is `<username>/baseward`. Set the repository variable `DOCKERHUB_REPOSITORY` to `namespace/repository` to override it.
+2. Successful push CI on the current `main` updates `edge` and `sha-<full commit>`. Without credentials, this build runs the smoke test and reports a warning. A published stable release such as `v0.3.0` must point to a commit on `main` with successful push CI. It publishes `v0.3.0` and `0.3.0`. Only the current latest GitHub release updates `latest`.
+3. To backfill or retry, open **Actions → Docker Hub → Run workflow** on `main`, enter the published tag and clear **dry_run** to push. The default dry run only builds and tests. Publishing a tag requires both secrets. A Git tag alone does not trigger release publishing.
+
+For Compose, set `APP_IMAGE=docker.io/<namespace>/baseward` and `IMAGE_TAG=0.3.0` in the Compose environment, adjusting the image name if overridden. Use `docker compose pull` followed by `docker compose up -d --no-build` to use the published image.
+
 ## join_query
 
 **Upgrade.** Back up the management database and start the new version with `GATEWAY_MCP_JOIN_ENABLED=false` and `GATEWAY_MCP_JOIN_ROUTES=[]`. Even with the tool off, the MySQL management store runs migrations `022–024` to create `audit_join_leg`, backfill `api_token.route_subject_id`, create its unique index and add `attempted_batch_count`. Check that the account can create and alter tables, create indexes and update rows. SQLite and PostgreSQL use the ORM upgrade path. Verify that existing tokens have nonempty subjects and that the original five MCP tools still work.

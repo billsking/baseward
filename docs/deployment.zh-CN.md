@@ -23,6 +23,16 @@
 6. 对只读源执行 `INSERT`，确认被拒绝且审计状态为 `denied`。
 7. 对含 `phone` 列的表执行查询，确认结果已脱敏；审计中可查到该请求。
 
+## 自动发布到 Docker Hub
+
+[Docker Hub 工作流](../.github/workflows/dockerhub.yml)构建 Linux amd64 运行镜像，以 UID 10001 启动容器，使用临时存储并隔离外部网络。容器通过 `/healthz` 检查后才登录 Docker Hub。修改工作流、Dockerfile、构建排除规则或运行依赖的 PR 只构建并测试镜像，不登录或推送。
+
+1. 在 Docker Hub 创建目标仓库。进入 GitHub 仓库的 **Settings → Secrets and variables → Actions**，添加仓库密钥 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`，令牌需有读写权限。默认镜像名为 `<用户名>/baseward`。如需指定其他仓库，设置仓库变量 `DOCKERHUB_REPOSITORY`，格式为 `命名空间/仓库名`。
+2. 当前 `main` 的推送 CI 通过后更新 `edge` 和 `sha-<完整提交哈希>`。未配置凭据时仍会构建和测试，随后给出警告。发布 GitHub 正式版时，标签必须指向已在 `main` 通过推送 CI 的提交。例如 `v0.3.0` 发布 `v0.3.0` 和 `0.3.0` 两个镜像标签，只有 GitHub 当前最新正式版更新 `latest`。
+3. 补发或重试时，在 **Actions → Docker Hub → Run workflow** 选择 `main` 并输入已发布的标签。默认勾选 `dry_run`，只构建和测试。取消勾选后才会推送，此时必须已配置两个密钥。仅推送 Git 标签不会触发正式版镜像发布。
+
+使用 Compose 时，可在 Compose 环境中设置 `APP_IMAGE=docker.io/<命名空间>/baseward` 和 `IMAGE_TAG=0.3.0`，按实际仓库名调整。执行 `docker compose pull` 后运行 `docker compose up -d --no-build` 使用已发布的镜像。
+
 ## join_query
 
 **升级。** 默认关闭跨实例关联。请先备份管理库，保留 `GATEWAY_MCP_JOIN_ENABLED=false` 与 `GATEWAY_MCP_JOIN_ROUTES=[]`，再启动新版本。即使工具关闭，MySQL 管理库也会执行迁移 `022–024`，建立 `audit_join_leg`、补齐 `api_token.route_subject_id` 和唯一索引、添加 `attempted_batch_count`。确认管理库账号具有建表、改表、创建索引和更新权限。SQLite 和 PostgreSQL 由 ORM 升级。核对已有 Token 的标识均非空，原五个 MCP 工具可用。
