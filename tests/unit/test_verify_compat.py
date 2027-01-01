@@ -48,6 +48,8 @@ def run_compat(tmp_path):
         (suite / "test_sample.py").write_text(
             "import pytest\n" + source, encoding="utf-8"
         )
+        if output.is_file():
+            output.unlink()
         result = subprocess.run(
             [sys.executable, str(script), *args],
             cwd=tmp_path,
