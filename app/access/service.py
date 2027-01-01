@@ -27,6 +27,7 @@ from app.db.models import (
     UserAccessToken,
 )
 from app.errors import AdminForbidden, NotFound, ValidationError
+from app.netip import normalize_ip
 from app.security.crypto import (
     generate_token,
     hash_password,
@@ -192,8 +193,10 @@ async def _require_user(session, user_id, version):
     return user
 
 
-def _audit(session, action, target, actor, *, admin=False, detail=""):
-    row = AuditService.setting_change_row(action, target, detail or action, actor, "")
+def _audit(session, action, target, actor, *, admin=False, detail="", client_ip=""):
+    row = AuditService.setting_change_row(
+        action, target, detail or action, actor, client_ip
+    )
     row.actor_provider = "admin" if admin else "access_user"
     row.actor_id = str(actor)
     session.add(row)
@@ -287,9 +290,41 @@ async def bound_scope(
 
 
 class AccessService:
-    def __init__(self, session_factory, *, session_version=None):
+    def __init__(self, session_factory, *, session_version=None, client_ip=""):
         self._session_factory = session_factory
         self._version = session_version
+        self._client_ip = normalize_ip(client_ip)
+
+    def _audit(self, session, action, target, actor, **kwargs):
+        _audit(session, action, target, actor, client_ip=self._client_ip, **kwargs)
+
+    async def record_security_event(
+        self, action, status, *, actor_id=None, admin=False
+    ):
+        """Persist only named server actions, verified actors and a normalized IP."""
+        if action not in {
+            "portal_login",
+            "portal_login_lock",
+            "portal_password_denied",
+            "portal_access_denied",
+            "access_admin_denied",
+            "portal_audit_limited",
+        } or status not in {"success", "denied"}:
+            raise ValueError("Unknown portal audit event")
+        # Never retain supplied usernames, objects, form data, credentials or exception text.
+        actor = str(actor_id) if actor_id is not None else "unknown"
+        row = AuditService.setting_change_row(
+            action, "", action, actor, self._client_ip
+        )
+        row.event_type = "portal_security"
+        row.status = status
+        row.deny_reason = action if status == "denied" else None
+        row.actor_provider = (
+            ("admin" if admin else "access_user") if actor_id is not None else None
+        )
+        row.actor_id = str(actor_id) if actor_id is not None else None
+        async with self._session_factory.begin() as session:
+            session.add(row)
 
     async def create_user(self, username, password, actor_id):
         username = _username(username)
@@ -307,7 +342,9 @@ class AccessService:
             async with self._session_factory.begin() as session:
                 await _require_admin(session, actor_id)
                 session.add(row)
-                _audit(session, "access_user_create", row.id, str(actor_id), admin=True)
+                self._audit(
+                    session, "access_user_create", row.id, str(actor_id), admin=True
+                )
                 await session.flush()
         except IntegrityError as exc:
             raise ValidationError("Username is already in use.") from exc
@@ -365,7 +402,7 @@ class AccessService:
             row.password_hash = digest
             row.must_change_password = 0
             row.session_version += 1
-            _audit(session, "access_password_change", row.id, row.id)
+            self._audit(session, "access_password_change", row.id, row.id)
         return row
 
     async def revoke_user_sessions(self, user_id, expected_version):
@@ -379,7 +416,7 @@ class AccessService:
             ):
                 return False
             row.session_version += 1
-            _audit(session, "access_sessions_revoke", row.id, row.id)
+            self._audit(session, "access_sessions_revoke", row.id, row.id)
         return True
 
     async def reset_user_password(self, user_id, password, actor_id):
@@ -394,7 +431,9 @@ class AccessService:
             row.must_change_password = 1
             row.session_version += 1
             await self._disable_tokens(session, UserAccessToken.user_id == user_id)
-            _audit(session, "access_password_reset", row.id, str(actor_id), admin=True)
+            self._audit(
+                session, "access_password_reset", row.id, str(actor_id), admin=True
+            )
 
     async def set_user_enabled(self, user_id, enabled, actor_id):
         async with self._session_factory.begin() as session:
@@ -428,7 +467,7 @@ class AccessService:
                         decided_by=actor_id,
                     )
                 )
-            _audit(
+            self._audit(
                 session,
                 "access_user_enabled",
                 row.id,
@@ -475,7 +514,7 @@ class AccessService:
             row.title, row.summary, row.scope_json = title, summary, raw
             row.enabled, row.revision = int(bool(enabled)), str(uuid4())
             row.source_version = _source_version(source)
-            _audit(
+            self._audit(
                 session,
                 "access_catalog_change",
                 str(datasource_id),
@@ -580,7 +619,7 @@ class AccessService:
                 created_at=utcnow(),
             )
             session.add(row)
-            _audit(session, "access_request_create", row.id, user_id)
+            self._audit(session, "access_request_create", row.id, user_id)
         return row
 
     async def list_requests(self, user_id=None):
@@ -696,7 +735,7 @@ class AccessService:
             )
             if result.rowcount != 1:
                 raise ValidationError("Request has already been decided.")
-            _audit(
+            self._audit(
                 session,
                 "access_request_decide",
                 row.id,
@@ -716,6 +755,37 @@ class AccessService:
             for row in rows:
                 row.currently_active = (
                     await _active_scope(session, row, now) is not None
+                )
+                request = await session.get(AccessRequest, row.request_id)
+                row.scope_narrowed = False
+                row.approval_reason = request.reason if request is not None else None
+                row.approved_table_count = None
+                row.approved_full_table_count = None
+                row.approved_column_count = None
+                if request is not None:
+                    try:
+                        approved = _validate_scope(
+                            TokenScope.from_json(row.scope_json), row.datasource_id
+                        )
+                        row.scope_narrowed = approved != TokenScope.from_json(
+                            request.scope_json
+                        )
+                        row.approved_table_count = len(approved.tables)
+                        row.approved_full_table_count = sum(
+                            approved.allowed_columns(
+                                ref.datasource_id, ref.database, ref.table
+                            )
+                            is None
+                            for ref in approved.tables
+                        )
+                        row.approved_column_count = len(approved.columns)
+                    except (ValueError, ValidationError):
+                        row.scope_narrowed = True
+                row.duration_narrowed = bool(
+                    request is not None
+                    and request.decided_at is not None
+                    and row.expires_at - request.decided_at
+                    < timedelta(days=request.days)
                 )
             return rows
 
@@ -787,7 +857,7 @@ class AccessService:
             session.add(
                 UserAccessToken(token_id=token.id, user_id=user_id, grant_id=grant_id)
             )
-            _audit(session, "access_token_issue", str(token.id), user_id)
+            self._audit(session, "access_token_issue", str(token.id), user_id)
         return plaintext, token
 
     async def revoke_token(self, user_id, token_id):
@@ -800,7 +870,7 @@ class AccessService:
             if not token or not token.enabled:
                 return
             await self._disable_tokens(session, UserAccessToken.token_id == token_id)
-            _audit(session, "access_token_revoke", str(token_id), user_id)
+            self._audit(session, "access_token_revoke", str(token_id), user_id)
 
     async def revoke_grant(self, grant_id, actor_id):
         async with self._session_factory.begin() as session:
@@ -815,7 +885,7 @@ class AccessService:
                 await self._disable_tokens(
                     session, UserAccessToken.grant_id == grant_id
                 )
-                _audit(
+                self._audit(
                     session, "access_grant_revoke", grant_id, str(actor_id), admin=True
                 )
 

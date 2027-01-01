@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import secrets
+import time
 from pathlib import Path
 from uuid import UUID
 
@@ -13,19 +15,33 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.service import AccessService, catalog_choices
 from app.clock import format_shanghai, utcnow
 from app.db.models import AdminUser
-from app.errors import AdminForbidden, CSRFError, NotFound, ValidationError
+from app.errors import (
+    AdminForbidden,
+    AdminUnauthorized,
+    CSRFError,
+    NotFound,
+    ValidationError,
+)
 from app.i18n import get_locale
-from app.netip import client_ip_from_scope
+from app.netip import client_ip_from_scope, normalize_ip
 from app.security.admin_auth import require_admin, verify_csrf
 from app.security.crypto import derive_key
 from app.security.login_guard import LoginGuard
 from app.tokens.scope import TokenScope
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+# Fixed categories, bounded memory and per-process write amplification. Separate success
+# budget prevents anonymous denied-request floods from silently bypassing sign-in auditing.
+AUDIT_WINDOW_SECONDS = 60
+AUDIT_EVENT_LIMIT = 100
+_audit_clock = time.monotonic
+
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["dt"] = format_shanghai
 COOKIE = "gw_portal_session"
@@ -46,8 +62,56 @@ def _services(request):
     return request.app.state.services
 
 
+def _client_ip(request):
+    return normalize_ip(
+        client_ip_from_scope(
+            request.scope, getattr(_services(request), "trusted_proxies", ())
+        )
+    )
+
+
 def _access(request, version=None):
-    return AccessService(_services(request).session_factory, session_version=version)
+    return AccessService(
+        _services(request).session_factory,
+        session_version=version,
+        client_ip=_client_ip(request),
+    )
+
+
+async def _security_event(request, action, status, *, actor_id=None, admin=False):
+    """Record security events with a fixed event budget, never attacker-controlled keys.
+
+    Repeated denied attempts beyond the budget are represented by one durable marker.
+    Successful sign-in cannot proceed without its own durable event.
+    """
+    state = request.app.state
+    if not hasattr(state, "portal_audit_windows"):
+        state.portal_audit_windows = {}
+    window = int(_audit_clock() // AUDIT_WINDOW_SECONDS)
+    key = (action, status)
+    previous, count = state.portal_audit_windows.get(key, (window, 0))
+    count = count if previous == window else 0
+    if count > AUDIT_EVENT_LIMIT:
+        return False
+    state.portal_audit_windows[key] = (window, count + 1)
+    try:
+        if count == AUDIT_EVENT_LIMIT:
+            await _access(request).record_security_event(
+                "portal_audit_limited", "denied"
+            )
+            return False
+        await _access(request).record_security_event(
+            action, status, actor_id=actor_id, admin=admin
+        )
+        return True
+    except SQLAlchemyError:
+        # SQLAlchemy errors may contain statement parameters; never log them here.
+        logger.warning("Portal security audit write failed")
+        return False
+
+
+def _service_unavailable(request):
+    return _render(request, "error.html", 503, error=_language(*FORM_ERROR))
 
 
 def _language(zh, en):
@@ -192,12 +256,11 @@ async def login_post(request: Request):
     try:
         _check_csrf(_read(request, LOGIN_COOKIE, "login", LOGIN_AGE), form.get("_csrf"))
     except CSRFError:
+        await _security_event(request, "portal_access_denied", "denied")
         return _login(request, _language(*FORM_ERROR), 400)
     username = str(form.get("username", "")).strip().lower()
     password = str(form.get("password", ""))
-    ip = client_ip_from_scope(
-        request.scope, getattr(_services(request), "trusted_proxies", ())
-    )
+    ip = _client_ip(request)
     guard = _guard(request)
     # Bound concurrent password checks, and check counters only after admission.
     state = request.app.state
@@ -206,7 +269,10 @@ async def login_post(request: Request):
         state.portal_name_locks[hash(username) % 128],
         state.portal_login_slots,
     ):
-        return await _authenticate(request, guard, username, password, ip)
+        try:
+            return await _authenticate(request, guard, username, password, ip)
+        except SQLAlchemyError:
+            return _service_unavailable(request)
 
 
 async def _authenticate(request, guard, username, password, ip):
@@ -216,15 +282,23 @@ async def _authenticate(request, guard, username, password, ip):
         or guard.retry_after(":portal-all", ip)
         or guard.retry_after(username, "0.0.0.0")
     ):
+        await _security_event(request, "portal_login_lock", "denied")
         return _login(request, _language(*AUTH_ERROR), 429)
     user = None
     if 1 <= len(username) <= 64 and 1 <= len(password.encode("utf-8")) <= 72:
         user = await _access(request).authenticate_user(username, password)
     if user is None:
-        guard.record_failure(username, ip)
-        guard.record_failure(":portal-all", ip)
-        guard.record_failure(username, "0.0.0.0")
+        locked = max(
+            guard.record_failure(username, ip),
+            guard.record_failure(":portal-all", ip),
+            guard.record_failure(username, "0.0.0.0"),
+        )
+        await _security_event(request, "portal_login", "denied")
+        if locked:
+            await _security_event(request, "portal_login_lock", "denied")
         return _login(request, _language(*AUTH_ERROR), 401)
+    if not await _security_event(request, "portal_login", "success", actor_id=user.id):
+        return _login(request, _language(*FORM_ERROR), 503)
     guard.reset(username, ip)
     guard.reset(username, "0.0.0.0")
     response = _redirect("/portal/password" if user.must_change_password else "/portal")
@@ -249,6 +323,9 @@ async def password_post(request: Request):
     try:
         _check_csrf(data, form.get("_csrf"))
     except CSRFError:
+        await _security_event(
+            request, "portal_access_denied", "denied", actor_id=user.id
+        )
         return _render(
             request,
             "password.html",
@@ -267,6 +344,9 @@ async def password_post(request: Request):
         or len(new.encode("utf-8")) > 72
         or len(old.encode("utf-8")) > 72
     ):
+        await _security_event(
+            request, "portal_password_denied", "denied", actor_id=user.id
+        )
         return _render(
             request,
             "password.html",
@@ -282,6 +362,9 @@ async def password_post(request: Request):
     key = "change:" + user.id
     async with request.app.state.portal_name_locks[hash(key) % 128]:
         if guard.retry_after(key, "0.0.0.0"):
+            await _security_event(
+                request, "portal_password_denied", "denied", actor_id=user.id
+            )
             return _render(
                 request,
                 "password.html",
@@ -294,6 +377,9 @@ async def password_post(request: Request):
             await _access(request, data["ver"]).change_password(user.id, old, new)
         except (ValidationError, NotFound):
             guard.record_failure(key, "0.0.0.0")
+            await _security_event(
+                request, "portal_password_denied", "denied", actor_id=user.id
+            )
             return _render(
                 request,
                 "password.html",
@@ -302,6 +388,8 @@ async def password_post(request: Request):
                 csrf=data["csrf"],
                 error=_language(*FORM_ERROR),
             )
+        except SQLAlchemyError:
+            return _service_unavailable(request)
         guard.reset(key, "0.0.0.0")
     response = _redirect("/portal/login")
     response.delete_cookie(COOKIE, path="/portal")
@@ -316,8 +404,14 @@ async def logout(request: Request):
         try:
             _check_csrf(data, form.get("_csrf"))
         except CSRFError:
+            await _security_event(
+                request, "portal_access_denied", "denied", actor_id=user.id
+            )
             return _render(request, "error.html", 400, error=_language(*FORM_ERROR))
-        await _access(request).revoke_user_sessions(user.id, data["ver"])
+        try:
+            await _access(request).revoke_user_sessions(user.id, data["ver"])
+        except SQLAlchemyError:
+            return _service_unavailable(request)
     response = _redirect("/portal/login")
     response.delete_cookie(COOKIE, path="/portal")
     return response
@@ -359,8 +453,12 @@ async def portal_home(request: Request):
 async def portal_action(request: Request):
     user, data = await _session(request)
     if not user:
+        await _security_event(request, "portal_access_denied", "denied")
         return _redirect("/portal/login")
     if user.must_change_password:
+        await _security_event(
+            request, "portal_access_denied", "denied", actor_id=user.id
+        )
         return _redirect("/portal/password")
     form = await request.form()
     service = _access(request, data["ver"])
@@ -396,9 +494,14 @@ async def portal_action(request: Request):
         RecursionError,
         OverflowError,
     ):
+        await _security_event(
+            request, "portal_access_denied", "denied", actor_id=user.id
+        )
         return await _portal_page(
             request, user, data, error=_language(*FORM_ERROR), status=400
         )
+    except SQLAlchemyError:
+        return _service_unavailable(request)
     return _redirect("/portal")
 
 
@@ -515,11 +618,22 @@ templates.env.filters["catalog_lines"] = _catalog_lines
 
 async def _admin(request):
     services = _services(request)
-    session = await require_admin(request, services)
+    try:
+        session = await require_admin(request, services)
+    except AdminUnauthorized:
+        await _security_event(request, "access_admin_denied", "denied")
+        raise
     # Do not reuse legacy role-normalization semantics for this new control plane.
     async with services.session_factory() as db:
         row = await db.get(AdminUser, session.admin_id)
     if row is None or row.role != "super_admin" or session.role != "super_admin":
+        await _security_event(
+            request,
+            "access_admin_denied",
+            "denied",
+            actor_id=session.admin_id,
+            admin=True,
+        )
         raise AdminForbidden("Only the super administrator may manage user access.")
     return session
 
@@ -602,6 +716,9 @@ async def admin_action(request: Request, action: str):
         elif action == "revoke-grant":
             await service.revoke_grant(_uuid(form, "grant_id"), actor)
         else:
+            await _security_event(
+                request, "access_admin_denied", "denied", actor_id=actor, admin=True
+            )
             return await _admin_page(
                 request, session, error=_language(*FORM_ERROR), status=404
             )
@@ -614,7 +731,17 @@ async def admin_action(request: Request, action: str):
         RecursionError,
         OverflowError,
     ):
+        await _security_event(
+            request, "access_admin_denied", "denied", actor_id=actor, admin=True
+        )
         return await _admin_page(
             request, session, error=_language(*FORM_ERROR), status=400
         )
+    except AdminForbidden:
+        await _security_event(
+            request, "access_admin_denied", "denied", actor_id=actor, admin=True
+        )
+        raise
+    except SQLAlchemyError:
+        return _service_unavailable(request)
     return _redirect("/admin/access")

@@ -342,3 +342,36 @@ async def test_metadata_dispatch_rechecks_grant_and_suppresses_comments(env):
             services, principal, "", "internal-name", pattern="orders"
         )
     assert len(queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_rolls_back_approval_and_issue(env, monkeypatch):
+    from app.audit.service import AuditService
+    from sqlalchemy.exc import IntegrityError
+
+    factory, access, _, admin, _, ds, _, alice, _ = env
+    await access.configure_catalog(ds, "Sales", "Summary", scope(ds), True, admin)
+    req = await access.request_access(alice, ds, "purpose", 2)
+    async with factory() as session:
+        existing = await session.scalar(select(AuditLog.request_id).limit(1))
+    original = AuditService.setting_change_row
+
+    def duplicate(*args, **kwargs):
+        row = original(*args, **kwargs)
+        row.request_id = existing
+        return row
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AuditService, "setting_change_row", staticmethod(duplicate))
+        with pytest.raises(IntegrityError):
+            await access.decide_request(req.id, admin, True, "approved")
+    assert (await access.list_requests(alice))[0].status == "pending"
+    assert not await access.list_grants(alice)
+    await access.decide_request(req.id, admin, True, "approved")
+    grant = (await access.list_grants(alice))[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(AuditService, "setting_change_row", staticmethod(duplicate))
+        with pytest.raises(IntegrityError):
+            await access.issue_token(alice, grant.id)
+    assert not await access.list_tokens(alice)
+    assert (await access.issue_token(alice, grant.id))[0].startswith("gw_p.")

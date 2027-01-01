@@ -49,6 +49,7 @@ async def test_portal_http_flow(tmp_path, monkeypatch):
         admin_password="synthetic-admin-123",
         admin_mfa_mode="off",
         cookie_secure=False,
+        trusted_proxies="127.0.0.1/32",
         mysql_export_enabled=False,
         datasource_health_interval_seconds=0,
         log_level="WARNING",
@@ -73,13 +74,19 @@ async def test_portal_http_flow(tmp_path, monkeypatch):
             db.add(row)
             await db.flush()
             dsid = row.id
-        transport = httpx.ASGITransport(app=app)
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
         async with (
             httpx.AsyncClient(
-                transport=transport, base_url="http://test", follow_redirects=False
+                transport=transport,
+                base_url="http://test",
+                follow_redirects=False,
+                headers={"X-Forwarded-For": "192.0.2.11"},
             ) as admin,
             httpx.AsyncClient(
-                transport=transport, base_url="http://test", follow_redirects=False
+                transport=transport,
+                base_url="http://test",
+                follow_redirects=False,
+                headers={"X-Forwarded-For": "192.0.2.12"},
             ) as user,
         ):
             login = await admin.post(
@@ -147,6 +154,16 @@ async def test_portal_http_flow(tmp_path, monkeypatch):
                 },
             )
             assert same.status_code == 400
+            wrong = await user.post(
+                "/portal/password",
+                data={
+                    "_csrf": csrf(page),
+                    "old_password": "wrong-password-not-logged",
+                    "new_password": "new-secure-pass-123",
+                    "confirm_password": "new-secure-pass-123",
+                },
+            )
+            assert wrong.status_code == 400
             changed = await user.post(
                 "/portal/password",
                 data={
@@ -265,13 +282,22 @@ async def test_portal_http_flow(tmp_path, monkeypatch):
                         "request_id": request_id,
                         "decision": "approve",
                         "reason": "Business purpose approved",
-                        "scope": scope,
+                        "scope": json.dumps(
+                            json.loads(scope)
+                            | {"columns": [[dsid, "private_db", "orders", "id"]]}
+                        ),
+                        "days": 5,
                     },
                 )
             ).status_code == 303
             home = await user.get("/portal")
+            home_en = await user.get("/portal?lang=en")
             grant_id = re.search(r'name="grant_id" value="([^"]+)"', home.text).group(1)
             assert "private_db" not in home.text
+            assert "Approved scope is narrower than requested." in home_en.text
+            assert "Approved duration is shorter than requested." in home_en.text
+            assert "Business purpose approved" in home_en.text
+            assert "private_db" not in home_en.text
             issued = await user.post(
                 "/portal/token/issue", data={"_csrf": u_csrf, "grant_id": grant_id}
             )
@@ -297,7 +323,9 @@ async def test_portal_http_flow(tmp_path, monkeypatch):
                 bob.id, "other-temporary-123", "other-permanent-123"
             )
             async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
+                transport=httpx.ASGITransport(app=app, client=("198.51.100.8", 1234)),
+                base_url="http://test",
+                headers={"X-Forwarded-For": "203.0.113.8"},
             ) as other:
                 await other.post(
                     "/portal/login",
@@ -422,3 +450,56 @@ async def test_portal_http_flow(tmp_path, monkeypatch):
                     },
                 )
                 assert page.status_code == (401 if i < 5 else 429)
+            from app.db.models import AuditLog
+
+            async with app.state.services.session_factory() as db:
+                events = (await db.scalars(select(AuditLog))).all()
+            security = [
+                event for event in events if event.event_type == "portal_security"
+            ]
+            assert any(
+                event.tool == "portal_login"
+                and event.status == "success"
+                and event.client_ip == "192.0.2.12"
+                and event.actor_id
+                for event in security
+            )
+            assert any(
+                event.tool == "portal_login"
+                and event.status == "denied"
+                and event.actor_id is None
+                and event.user_name == "unknown"
+                for event in security
+            )
+            assert any(event.tool == "portal_login_lock" for event in security)
+            assert any(event.tool == "portal_password_denied" for event in security)
+            assert any(
+                event.tool == "portal_access_denied"
+                and event.actor_id == bob.id
+                and event.client_ip == "198.51.100.8"
+                for event in security
+            )
+            assert any(event.tool == "access_admin_denied" for event in security)
+            assert any(
+                event.tool == "access_request_decide"
+                and event.client_ip == "192.0.2.11"
+                for event in events
+            )
+            assert any(
+                event.tool == "access_token_issue" and event.client_ip == "192.0.2.12"
+                for event in events
+            )
+            for event in events:
+                record = str(event.__dict__)
+                assert all(
+                    value not in record
+                    for value in (
+                        "wrong-password-not-logged",
+                        temp,
+                        plain,
+                        second,
+                        "new-secure-pass-123",
+                        "rotating0",
+                        "203.0.113.8",
+                    )
+                )

@@ -9,6 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = [
     "test_portal_http",
+    "test_portal_security_audit",
     "test_user_access_mvp",
     "test_user_bound_boundary",
     "test_pipeline_failclosed",
@@ -28,7 +29,7 @@ TESTS = [
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "suite", choices=["unit", "browser", "sqlite", "mysql", "postgres"]
+        "suite", choices=["unit", "browser", "sqlite", "mysql", "postgres", "upstream"]
     )
     parser.add_argument("--chromium", type=Path)
     parser.add_argument("--screenshots", type=Path)
@@ -61,6 +62,10 @@ def main():
         try:
             os.chdir(tmp)
             os.environ["TEMP"] = os.environ["TMP"] = tempfile.tempdir = tmp
+            if args.suite == "upstream":
+                from tests.management.access_upstream import run
+
+                return run()
             if args.suite in ("sqlite", "mysql", "postgres"):
                 from tests.management.access_upgrade import run
 
