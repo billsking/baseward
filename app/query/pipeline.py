@@ -150,6 +150,8 @@ def _is_driver_error(exc: BaseException) -> bool:
 
 
 def map_exception(exc: BaseException, request_id: str) -> tuple[str, str]:
+    if isinstance(exc, GatewayError):
+        return exc.code, exc.message
     if isinstance(exc, SQLAlchemyError):
         return sanitize_db_error(exc)
     if isinstance(exc, DataSourceConnectionError):
@@ -412,11 +414,25 @@ async def prepare_read(
         raise escape from exc
 
     effective_database = (database or "").strip() or datasource.default_database
+    if principal.user_bound and not principal.scope.allows_database(datasource.id, effective_database):
+        message = t("error.scope.db_denied", database=(database or "").strip())
+        await deny("DATABASE_DENIED", message, datasource)
+        raise GatewayError("DATABASE_DENIED", message, request_id=request_id, audited=True)
     try:
         exposed, decision = await check_sql_policy(
             services, datasource, principal.scope, effective_database, sql,
             channel=channel, force_read_only=force_read_only,
         )
+        if principal.user_bound and (
+            not isinstance(decision.ast, (exp.Select, exp.Union))
+            or decision.is_write
+            or any(node.key in {
+                "anonymous", "parameter", "sessionparameter", "currentuser", "sessionuser",
+                "currentschema", "currentversion", "currentrole", "currentcatalog",
+                "currentdatabase", "currentaccount", "currentwarehouse", "currentregion",
+            } for node in decision.ast.walk())
+        ):
+            raise GatewayError("UNSUPPORTED_STATEMENT", "Use read-only SELECT with supported built-in functions.")
     except GatewayError as exc:
         await deny(exc.code, exc.message, datasource, database_name=exc.database)
         raise GatewayError(
@@ -484,6 +500,9 @@ async def prepare_read(
         ) from exc
 
     try:
+        extra = {}
+        if principal.user_bound:
+            extra["before_metadata"] = lambda: require_current_user_grant(services, principal, datasource)
         rewritten = await scope_policy.enforce(
             decision.ast,
             principal.scope,
@@ -492,8 +511,9 @@ async def prepare_read(
             engine,
             exposed_databases=exposed,
             datasource_name=datasource.name,
+            **extra,
         )
-    except scope_policy.ScopeViolation as exc:
+    except (scope_policy.ScopeViolation, GatewayError) as exc:
         await conclude_denied(services, prepared, exc.code, exc.message)
         raise GatewayError(
             exc.code,

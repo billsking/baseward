@@ -224,9 +224,11 @@ class TokenService:
                 return None
             try:
                 scope = await read_token_scope(session, row.id)
-                from app.access.service import bound_scope
+                from app.access.service import PERSONAL_PREFIX, bound_scope
 
                 user_bound, grant_scope = await bound_scope(session, row.id, now)
+                if plaintext.startswith(PERSONAL_PREFIX) and not user_bound:
+                    return None
                 if user_bound:
                     if (
                         grant_scope is None or not grant_scope.restricted
@@ -453,7 +455,8 @@ class TokenService:
 
     async def disable(self, token_id: int) -> None:
         async with self._session_factory() as session:
-            row = await session.get(ApiToken, token_id)
+            row = await lock_token(session, token_id)
+            await reject_user_bound(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             if row.enabled:

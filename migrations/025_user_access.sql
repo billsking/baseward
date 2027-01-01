@@ -64,4 +64,3 @@ CREATE TABLE IF NOT EXISTS user_access_token (
   FOREIGN KEY (user_id) REFERENCES access_user(id),
   FOREIGN KEY (grant_id) REFERENCES access_grant(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-

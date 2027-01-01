@@ -192,3 +192,153 @@ async def test_additive_schema_upgrade_preserves_legacy_token(tmp_path):
             assert "access_user" in await conn.run_sync(lambda connection: inspect(connection).get_table_names())
     finally:
         await engine.dispose()
+
+
+async def test_fail_closed_decision_audit_and_disable(env):
+    from sqlalchemy import event
+    from app.db.models import AccessRequest
+
+    factory, access, tokens, admin, operator, ds, _, alice, bob = env
+    for bad in [scope(ds, "*"), scope(ds, columns=("*",)), scope(ds, "  *  ")]:
+        with pytest.raises(ValidationError):
+            await access.configure_catalog(ds, "Title", "Summary", bad, True, admin)
+    entry = await access.configure_catalog(
+        ds,
+        "Sales",
+        "Summary",
+        {"Counts": scope(ds), "Amounts": scope(ds, columns=("amount",))},
+        True,
+        admin,
+    )
+    req = await access.request_access(
+        alice, ds, "Reports", 3, revision=entry.revision, choice=0
+    )
+    with pytest.raises(AdminForbidden):
+        await access.decide_request(req.id, operator, True, "OK")
+    with pytest.raises(ValidationError):
+        await access.decide_request(
+            req.id, admin, True, "Wrong choice", scope(ds, columns=("amount",))
+        )
+
+    def fail(mapper, connection, target):
+        if target.tool == "access_request_decide":
+            raise RuntimeError("audit unavailable")
+
+    event.listen(AuditLog, "before_insert", fail)
+    try:
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            await access.decide_request(req.id, admin, True, "Approve")
+    finally:
+        event.remove(AuditLog, "before_insert", fail)
+    assert await access.list_grants(alice) == []
+    async with factory() as db:
+        assert (await db.get(AccessRequest, req.id)).status == "pending"
+    with pytest.raises(ValidationError):
+        await access.decide_request(req.id, admin, True, "Too long", days=4)
+    await access.decide_request(req.id, admin, True, "Approved", days=2)
+    (grant,) = await access.list_grants(alice)
+    assert grant.expires_at - grant.created_at == timedelta(days=2)
+    current = await access.get_user(alice)
+    old_session = AccessService(factory, session_version=current.session_version)
+    assert await access.revoke_user_sessions(alice, current.session_version)
+    with pytest.raises(NotFound):
+        await old_session.issue_token(alice, grant.id)
+    plain, _ = await access.issue_token(alice, grant.id)
+    pending = await access.request_access(
+        alice, ds, "Another", 2, revision=entry.revision, choice=1
+    )
+    await access.set_user_enabled(alice, False, admin)
+    with pytest.raises(ValidationError):
+        await access.decide_request(pending.id, admin, True, "Too late")
+    await access.set_user_enabled(alice, True, admin)
+    assert not await tokens.authenticate(plain)
+    assert not (await access.list_grants(alice))[0].currently_active
+    assert not await access.list_requests(bob)
+
+
+async def test_source_removal_and_binding_loss_never_fall_back(env):
+    from app.db.models import UserAccessToken
+    from app.query.pipeline import GatewayError, require_current_user_grant
+    from types import SimpleNamespace
+
+    factory, access, tokens, admin, _, ds, _, alice, bob = env
+    grant = await approved(env)
+    plain, token = await access.issue_token(alice, grant.id)
+    principal = await tokens.authenticate(plain)
+    request = await access.request_access(bob, ds, "Other report", 2)
+    await access.decide_request(request.id, admin, True, "OK")
+    (other,) = await access.list_grants(bob)
+    bob_plain, bob_token = await access.issue_token(bob, other.id)
+    with pytest.raises(NotFound):
+        await access.revoke_token(alice, bob_token.id)
+    with pytest.raises(NotFound):
+        await access.issue_token(alice, other.id)
+    async with factory.begin() as db:
+        await db.delete(await db.get(UserAccessToken, token.id))
+    assert not await tokens.authenticate(plain)
+    with pytest.raises(ValidationError):
+        await tokens.update_unmasked_export(token.id, True)
+    bob_principal = await tokens.authenticate(bob_plain)
+    assert principal and bob_principal
+    async with factory.begin() as db:
+        source = await db.get(DataSource, ds)
+        await db.delete(source)
+    assert not await tokens.authenticate(bob_plain)
+    assert not await access.list_catalog()
+    with pytest.raises(GatewayError):
+        await require_current_user_grant(
+            SimpleNamespace(session_factory=factory), bob_principal, source
+        )
+
+
+async def test_metadata_dispatch_rechecks_grant_and_suppresses_comments(env):
+    from types import SimpleNamespace
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    from app.audit.service import AuditService
+    from app.mcp import pipeline
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    factory, access, tokens, admin, _, ds, _, alice, _ = env
+    grant = await approved(env)
+    plain, _ = await access.issue_token(alice, grant.id)
+    principal = await tokens.authenticate(plain)
+    async with factory() as db:
+        source = await db.get(DataSource, ds)
+    queries = []
+
+    async def dispatch(sql, params):
+        queries.append(sql)
+        assert "_comment" not in sql
+        await access.revoke_grant(grant.id, admin)
+        return SimpleNamespace(fetchall=lambda: [("fake_db", "orders", "private-note")])
+
+    @asynccontextmanager
+    async def connect():
+        yield SimpleNamespace(exec_driver_sql=dispatch)
+
+    services = SimpleNamespace(
+        session_factory=factory,
+        audit=AuditService(factory),
+        datasources=SimpleNamespace(get_by_name=AsyncMock(return_value=source)),
+        pool=SimpleNamespace(
+            get=AsyncMock(return_value=SimpleNamespace(connect=connect))
+        ),
+        settings=SimpleNamespace(),
+    )
+    for unmask in [True, False]:
+        with pytest.raises(ToolError, match="CREDENTIAL_ISSUE_DENIED"):
+            await pipeline.issue_export_credential(
+                services,
+                principal,
+                "",
+                "internal-name",
+                "SELECT 1",
+                "QA",
+                unmask=unmask,
+            )
+    with pytest.raises(ToolError, match="USER_GRANT_CHANGED"):
+        await pipeline.describe_datasource(
+            services, principal, "", "internal-name", pattern="orders"
+        )
+    assert len(queries) == 1

@@ -851,6 +851,8 @@ async def token_disable(request: Request, token_id: int) -> Response:
     await _secured_form(request, session)
     try:
         await services.tokens.disable(token_id)
+    except ValidationError as exc:
+        return render_error(request, 403, t("error.not_found"), str(exc), session=session)
     except NotFound as exc:
         return _not_found(request, exc)
     return RedirectResponse("/admin/tokens?msg=token_disabled", status_code=302)

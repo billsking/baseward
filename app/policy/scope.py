@@ -67,7 +67,7 @@ class _Frame:
 
 
 async def load_columns(
-    engine: AsyncEngine, tables: set[tuple[str, str]], *, visible_only: bool = False
+    engine: AsyncEngine, tables: set[tuple[str, str]], *, visible_only: bool = False, before_metadata=None
 ) -> dict[tuple[str, str], tuple[str, ...]]:
     """Load columns in definition order. Only unexpanded MySQL stars omit invisible columns."""
     if not tables:
@@ -83,6 +83,8 @@ async def load_columns(
         "ORDER BY table_schema, table_name, ordinal_position"
     )
     async with engine.connect() as conn:
+        if before_metadata is not None:
+            await before_metadata()
         rows = (await conn.exec_driver_sql(sql, tuple(params))).fetchall()
     collected: dict[tuple[str, str], list[str]] = {}
     for schema, table, column in rows:
@@ -713,6 +715,7 @@ async def enforce(
     *,
     exposed_databases: frozenset[str] | None = None,
     datasource_name: str = "",
+    before_metadata=None,
 ) -> bool:
     """Validate and rewrite the SQL in place; return whether a rewrite happened. Violations raise ScopeViolation.
 
@@ -733,7 +736,8 @@ async def enforce(
 
     tables = _table_set(collector)
     try:
-        metadata = await load_columns(engine, tables)
+        options = {"before_metadata": before_metadata} if before_metadata else {}
+        metadata = await load_columns(engine, tables, **options)
     except Exception as exc:  # noqa: BLE001 - must block when metadata is unavailable
         logger.warning("读取字段元数据失败，按字段授权阻断：%s", exc)
         raise ScopeViolation(

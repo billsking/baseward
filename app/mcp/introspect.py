@@ -175,12 +175,14 @@ def search_tables_query(
     allowed_tables: Sequence[tuple[str, str]] | None,
     *,
     unrestricted_databases: Sequence[str] = (),
+    include_comments: bool = True,
     limit: int = FETCH_LIMIT,
 ) -> tuple[str, list] | None:
     if allowed_tables is not None and not allowed_tables and not unrestricted_databases:
         return None
+    table_comment = "COALESCE(t.table_comment, '')" if include_comments else "''"
     sql = (
-        "SELECT t.table_schema, t.table_name, COALESCE(t.table_comment, '') "
+        f"SELECT t.table_schema, t.table_name, {table_comment} "
         "FROM information_schema.tables t "
         f"WHERE {exclude_system_schemas('t.table_schema')}"
     )
@@ -194,7 +196,7 @@ def search_tables_query(
     sql += scope_sql
     params.extend(scope_params)
     term_sql, term_params = _term_clause(
-        terms, ["t.table_schema", "t.table_name", "t.table_comment"]
+        terms, ["t.table_schema", "t.table_name"] + (["t.table_comment"] if include_comments else [])
     )
     sql += term_sql
     params.extend(term_params)
@@ -210,13 +212,15 @@ def search_columns_query(
     column_scope,
     *,
     unrestricted_databases: Sequence[str] = (),
+    include_comments: bool = True,
     limit: int = FETCH_LIMIT,
 ) -> tuple[str, list] | None:
     if allowed_tables is not None and not allowed_tables and not unrestricted_databases:
         return None
+    column_comment = "COALESCE(c.column_comment, '')" if include_comments else "''"
     sql = (
         "SELECT c.table_schema, c.table_name, c.column_name, c.data_type, "
-        "COALESCE(c.column_comment, ''), c.ordinal_position "
+        f"{column_comment}, c.ordinal_position "
         "FROM information_schema.columns c "
         "JOIN information_schema.tables t "
         "  ON t.table_schema = c.table_schema AND t.table_name = c.table_name "
@@ -240,9 +244,7 @@ def search_columns_query(
             "c.table_schema",
             "c.table_name",
             "c.column_name",
-            "c.column_comment",
-            "t.table_comment",
-        ],
+        ] + (["c.column_comment", "t.table_comment"] if include_comments else []),
     )
     sql += term_sql
     params.extend(term_params)
@@ -258,6 +260,7 @@ def describe_column_tables_query(
     *,
     column_scope=None,
     unrestricted_databases: Sequence[str] = (),
+    include_comments: bool = True,
     limit: int = FETCH_LIMIT,
 ) -> tuple[str, list] | None:
     """Reverse-lookup the owning table when a keyword hits a column name/comment or a table comment."""
@@ -265,9 +268,10 @@ def describe_column_tables_query(
         return None
     if allowed_tables is not None and not allowed_tables and not unrestricted_databases:
         return None
+    table_comment = "COALESCE(t.table_comment, '')" if include_comments else "''"
     sql = (
         "SELECT DISTINCT c.table_schema, c.table_name, "
-        "COALESCE(t.table_comment, '') "
+        f"{table_comment} "
         "FROM information_schema.columns c "
         "JOIN information_schema.tables t "
         "  ON t.table_schema = c.table_schema AND t.table_name = c.table_name "
@@ -291,9 +295,7 @@ def describe_column_tables_query(
             "c.table_schema",
             "c.table_name",
             "c.column_name",
-            "c.column_comment",
-            "t.table_comment",
-        ],
+        ] + (["c.column_comment", "t.table_comment"] if include_comments else []),
     )
     sql += term_sql
     params.extend(term_params)
@@ -307,6 +309,7 @@ def columns_for_tables_query(
     column_scope,
     *,
     limit: int,
+    include_comments: bool = True,
 ) -> tuple[str, list] | None:
     if not table_refs:
         return None
@@ -316,9 +319,10 @@ def columns_for_tables_query(
     params: list = []
     for database, table in refs:
         params.extend([database, table])
+    column_comment = "COALESCE(c.column_comment, '')" if include_comments else "''"
     sql = (
         "SELECT c.table_schema, c.table_name, c.column_name, c.data_type, "
-        "c.is_nullable, c.column_key, COALESCE(c.column_comment, ''), "
+        f"c.is_nullable, c.column_key, {column_comment}, "
         "c.ordinal_position "
         "FROM information_schema.columns c "
         f"WHERE (c.table_schema, c.table_name) IN ({placeholders})"

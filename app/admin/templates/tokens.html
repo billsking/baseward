@@ -132,7 +132,7 @@
             {% else %}
             <a class="btn btn-small btn-secondary" href="/admin/tokens/{{ row.id }}/edit">{{ t("token.grant") }}</a>
             {% endif %}
-            {% if row.enabled %}
+            {% if row.enabled and not row.portal_owned|default(false) %}
             <form method="post" action="/admin/tokens/{{ row.id }}/disable" class="inline-form" data-confirm="{{ t('token.confirm_disable') }}">
               <input type="hidden" name="_csrf" value="{{ session.csrf }}">
               <button type="submit" class="btn btn-small btn-secondary">{{ t("token.disable_action") }}</button>

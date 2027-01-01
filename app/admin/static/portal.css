@@ -6,3 +6,14 @@ summary{color:#17615b;font-weight:600;cursor:pointer;min-height:36px;display:lis
 input,textarea{font:inherit;border:1px solid #aebec3;border-radius:4px;background:#fff;color:#17232d;padding:9px 10px;max-width:100%;width:100%}input[type=checkbox]{width:auto}input[type=number]{max-width:10rem}textarea{resize:vertical}button{font:inherit;font-weight:650;background:#17615b;border:1px solid #17615b;color:#fff;border-radius:4px;min-height:42px;padding:8px 14px;cursor:pointer;justify-self:start}button:hover{background:#0c4d47}.secondary{background:#fff;color:#17615b}.secondary:hover{background:#e4f3f1}.danger{color:#9d2931;border-color:#ae5360}.danger:hover{background:#fff1f1}
 :focus-visible{outline:3px solid #2997ad;outline-offset:2px}.notice{padding:16px 18px;border:1px solid #93bcb4;background:#f0faf7;border-radius:6px;margin:16px 0}.notice.error{background:#fff2f1;border-color:#d89191;color:#90252d}.secret pre{margin:0}.status{display:inline-block;font-weight:650;color:#344e56;background:#eaf0f1;padding:4px 10px;border-radius:4px}.empty{color:#5d6971;border-left:3px solid #c8d6da;padding:10px 14px;margin-top:12px}.login-panel{margin:30px auto;width:min(100%,440px);border:1px solid #d4e0e3;border-radius:8px;background:#fff;padding:28px}.login-panel .stack{margin:22px 0}.login-panel button{width:100%}.footer{text-align:center;color:#65737b;padding:24px;font-size:.84rem}.jump,.button-row{display:flex;gap:14px;flex-wrap:wrap;margin-top:14px}.jump a{padding:6px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f7;padding:10px;max-width:100%;border-radius:4px;font-size:.85rem}
 @media(max-width:640px){.head-inner{padding:12px 16px;gap:10px;flex-wrap:wrap}.head-label{padding-left:10px;font-size:.82rem}.head-inner nav{margin-left:0;width:100%}.portal-main{padding:24px 14px}.section{padding:16px}.record{grid-template-columns:1fr;gap:10px}.login-panel{padding:20px;margin-top:10px}.inline-create input{min-width:0}.inline-create label{flex:1 0 100%}h1{font-size:1.6rem}}
+
+.choices{border:0;padding:0;margin:0;min-width:0}
+.choices legend{font-weight:650;padding:0}
+.choices .check{min-height:42px;cursor:pointer;overflow-wrap:anywhere;font-weight:400}
+.choices input{width:18px;height:18px;flex:none;margin:0;accent-color:#17615b}
+#users .button-row{margin:0}
+#pending .stack,#pending .stack label{min-width:0}
+@media(min-width:641px){
+  #pending .record,#users .record{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:36px}
+  #users .button-row{justify-content:flex-end}
+}

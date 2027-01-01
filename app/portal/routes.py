@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+import json
 import secrets
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
-from app.access.service import AccessService
+from app.access.service import AccessService, catalog_choices
 from app.clock import format_shanghai, utcnow
 from app.db.models import AdminUser
 from app.errors import AdminForbidden, CSRFError, NotFound, ValidationError
@@ -43,8 +46,8 @@ def _services(request):
     return request.app.state.services
 
 
-def _access(request):
-    return AccessService(_services(request).session_factory)
+def _access(request, version=None):
+    return AccessService(_services(request).session_factory, session_version=version)
 
 
 def _language(zh, en):
@@ -122,11 +125,23 @@ def _render(request, name, status=200, **context):
     )
 
 
+def _numeric_id(value):
+    number = int(value)
+    if not 0 < number < 2**63:
+        raise ValueError("Invalid ID")
+    return number
+
+
+def _uuid(form, name):
+    return str(UUID(str(form.get(name, ""))))
+
+
 def _check_csrf(payload, token):
     expected = payload.get("csrf") if payload else None
     if (
         not isinstance(expected, str)
         or not isinstance(token, str)
+        or not token.isascii()
         or not hmac.compare_digest(expected, token)
     ):
         raise CSRFError("CSRF validation failed")
@@ -157,6 +172,9 @@ def _guard(request):
     state = request.app.state
     if not hasattr(state, "portal_login_guard"):
         state.portal_login_guard = LoginGuard(5, 300, 300)
+        state.portal_login_slots = asyncio.Semaphore(5)
+        state.portal_name_locks = [asyncio.Lock() for _ in range(128)]
+        state.portal_ip_locks = [asyncio.Lock() for _ in range(128)]
     return state.portal_login_guard
 
 
@@ -181,6 +199,17 @@ async def login_post(request: Request):
         request.scope, getattr(_services(request), "trusted_proxies", ())
     )
     guard = _guard(request)
+    # Bound concurrent password checks, and check counters only after admission.
+    state = request.app.state
+    async with (
+        state.portal_ip_locks[hash(ip) % 128],
+        state.portal_name_locks[hash(username) % 128],
+        state.portal_login_slots,
+    ):
+        return await _authenticate(request, guard, username, password, ip)
+
+
+async def _authenticate(request, guard, username, password, ip):
     # Separate per-IP and per-account buckets prevent switching usernames or IPs to evade pair limits.
     if (
         guard.retry_after(username, ip)
@@ -231,7 +260,9 @@ async def password_post(request: Request):
     new = str(form.get("new_password", ""))
     old = str(form.get("old_password", ""))
     if (
-        new != form.get("confirm_password")
+        new == old
+        or not new.strip()
+        or new != form.get("confirm_password")
         or len(new) < 12
         or len(new.encode("utf-8")) > 72
         or len(old.encode("utf-8")) > 72
@@ -243,21 +274,35 @@ async def password_post(request: Request):
             user=user,
             csrf=data["csrf"],
             error=_language(
-                "新密码须为 12–72 字节，且确认密码一致。",
-                "Use 12–72 bytes for the new password and match the confirmation.",
+                "请使用不同的新密码，至少 12 个字符，最多 72 字节，两次输入须一致。",
+                "Choose a different password with at least 12 characters and at most 72 bytes. Match the confirmation.",
             ),
         )
-    try:
-        await _access(request).change_password(user.id, old, new)
-    except (ValidationError, NotFound):
-        return _render(
-            request,
-            "password.html",
-            400,
-            user=user,
-            csrf=data["csrf"],
-            error=_language(*FORM_ERROR),
-        )
+    guard = _guard(request)
+    key = "change:" + user.id
+    async with request.app.state.portal_name_locks[hash(key) % 128]:
+        if guard.retry_after(key, "0.0.0.0"):
+            return _render(
+                request,
+                "password.html",
+                429,
+                user=user,
+                csrf=data["csrf"],
+                error=_language(*AUTH_ERROR),
+            )
+        try:
+            await _access(request, data["ver"]).change_password(user.id, old, new)
+        except (ValidationError, NotFound):
+            guard.record_failure(key, "0.0.0.0")
+            return _render(
+                request,
+                "password.html",
+                400,
+                user=user,
+                csrf=data["csrf"],
+                error=_language(*FORM_ERROR),
+            )
+        guard.reset(key, "0.0.0.0")
     response = _redirect("/portal/login")
     response.delete_cookie(COOKIE, path="/portal")
     return response
@@ -280,16 +325,18 @@ async def logout(request: Request):
 
 async def _portal_page(request, user, data, *, error=None, status=200, secret=None):
     service = _access(request)
+    tokens = await service.list_tokens(user.id)
     return _render(
         request,
         "home.html",
         status,
         user=user,
         csrf=data["csrf"],
-        catalog=await service.list_catalog(),
+        catalog=await service.list_catalog(with_choices=True),
         requests=await service.list_requests(user.id),
         grants=await service.list_grants(user.id),
-        tokens=await service.list_tokens(user.id),
+        tokens=tokens,
+        issued_grants={t.grant_id for t in tokens if t.currently_active},
         error=error,
         secret=secret,
     )
@@ -316,28 +363,58 @@ async def portal_action(request: Request):
     if user.must_change_password:
         return _redirect("/portal/password")
     form = await request.form()
-    service = _access(request)
+    service = _access(request, data["ver"])
     try:
         _check_csrf(data, form.get("_csrf"))
         if request.url.path.endswith("/request"):
+            if (
+                len(form.getlist("choice")) != 1
+                or len(form.getlist("revision")) != 1
+                or "scope" in form
+                or "scope_lines" in form
+            ):
+                raise ValueError("Select a published option.")
             await service.request_access(
                 user.id,
-                int(form.get("datasource_id", "")),
+                _numeric_id(form.get("datasource_id", "")),
                 str(form.get("purpose", "")),
                 int(form.get("days", "")),
+                revision=str(form["revision"]),
+                choice=int(form["choice"]),
             )
         elif request.url.path.endswith("/issue"):
-            plaintext, _ = await service.issue_token(
-                user.id, str(form.get("grant_id", ""))
-            )
+            plaintext, _ = await service.issue_token(user.id, _uuid(form, "grant_id"))
             return await _portal_page(request, user, data, secret=plaintext)
         else:
-            await service.revoke_token(user.id, int(form.get("token_id", "")))
-    except (CSRFError, ValidationError, NotFound, ValueError, TypeError):
+            await service.revoke_token(user.id, _numeric_id(form.get("token_id", "")))
+    except (
+        CSRFError,
+        ValidationError,
+        NotFound,
+        ValueError,
+        TypeError,
+        RecursionError,
+        OverflowError,
+    ):
         return await _portal_page(
             request, user, data, error=_language(*FORM_ERROR), status=400
         )
     return _redirect("/portal")
+
+
+def _catalog_lines(raw, datasource_id):
+    try:
+        choices = catalog_choices(raw, datasource_id)
+    except (ValidationError, ValueError, RecursionError):
+        return ""
+    lines = []
+    for label, scope in choices.items():
+        text = _scope_lines(scope.to_json())
+        if not text:
+            return ""
+        for line in text.splitlines():
+            lines.append(f"{label} | {line}" if label else line)
+    return "\n".join(lines)
 
 
 def _scope_lines(raw):
@@ -362,16 +439,42 @@ def _scope_lines(raw):
         return ""
 
 
-def _form_scope(form, datasource_id, *, optional=False):
+def _form_catalog(form, datasource_id):
+    lines = str(form.get("scope_lines", "")).strip()
+    if not lines or "|" not in lines or len(lines.splitlines()[0].split("|")) != 4:
+        return _form_scope(form, datasource_id)
+    if str(form.get("scope", "")).strip() or len(lines.encode()) > 60000:
+        raise ValueError("Use only the named options.")
+    groups = {}
+    for line in lines.splitlines():
+        if line.strip():
+            label, row = line.split("|", 1)
+            groups.setdefault(label.strip(), []).append(row)
+    return {
+        label: _form_scope({"scope_lines": "\n".join(rows)}, datasource_id)
+        for label, rows in groups.items()
+    }
+
+
+def _form_scope(form, datasource_id):
     raw = str(form.get("scope", "")).strip()
     lines = str(form.get("scope_lines", "")).strip()
     if raw and lines:
         raise ValueError("Choose either structured scope or advanced JSON.")
     if raw:
-        return TokenScope.from_json(raw)
+        if len(raw.encode()) > 60000:
+            raise ValueError("Scope too large.")
+        data = json.loads(raw)
+        if not isinstance(data, dict) or set(data) != {
+            "datasources",
+            "tables",
+            "columns",
+            "unrestricted_tables",
+            "unrestricted_databases",
+        }:
+            raise ValueError("Expected an explicit scope.")
+        return TokenScope.from_dict(data)
     if not lines:
-        if optional:
-            return None
         raise ValueError("Scope is required.")
     if len(lines.encode("utf-8")) > 60000:
         raise ValueError("Scope too large.")
@@ -407,6 +510,7 @@ def _form_scope(form, datasource_id, *, optional=False):
 
 
 templates.env.filters["scope_lines"] = _scope_lines
+templates.env.filters["catalog_lines"] = _catalog_lines
 
 
 async def _admin(request):
@@ -457,22 +561,20 @@ async def admin_action(request: Request, action: str):
             return await _admin_page(request, session, secret=password)
         if action == "user-reset":
             password = secrets.token_urlsafe(24)
-            await service.reset_user_password(
-                str(form.get("user_id", "")), password, actor
-            )
+            await service.reset_user_password(_uuid(form, "user_id"), password, actor)
             return await _admin_page(request, session, secret=password)
         if action == "user-status":
             enabled = form.get("enabled")
             if enabled not in ("0", "1"):
                 raise ValueError
             await service.set_user_enabled(
-                str(form.get("user_id", "")), enabled == "1", actor
+                _uuid(form, "user_id"), enabled == "1", actor
             )
         elif action == "catalog":
             enabled = form.get("enabled") == "1"
-            scope = _form_scope(form, int(form.get("datasource_id", "")))
+            scope = _form_catalog(form, _numeric_id(form.get("datasource_id", "")))
             await service.configure_catalog(
-                int(form.get("datasource_id", "")),
+                _numeric_id(form.get("datasource_id", "")),
                 str(form.get("title", "")),
                 str(form.get("summary", "")),
                 scope,
@@ -485,32 +587,33 @@ async def admin_action(request: Request, action: str):
                 raise ValueError
             scope = None
             if decision == "approve":
-                request_id = str(form.get("request_id", ""))
-                selected = next(
-                    (
-                        row
-                        for row in await service.list_requests()
-                        if row.id == request_id
-                    ),
-                    None,
-                )
-                if selected is None:
-                    raise NotFound("Request not found.")
-                scope = _form_scope(form, selected.datasource_id, optional=True)
+                request_id = _uuid(form, "request_id")
+                scope = _form_scope(form, await service.request_datasource(request_id))
             await service.decide_request(
-                str(form.get("request_id", "")),
+                _uuid(form, "request_id"),
                 actor,
                 decision == "approve",
                 str(form.get("reason", "")),
                 scope,
+                days=int(form["days"])
+                if decision == "approve" and "days" in form
+                else None,
             )
         elif action == "revoke-grant":
-            await service.revoke_grant(str(form.get("grant_id", "")), actor)
+            await service.revoke_grant(_uuid(form, "grant_id"), actor)
         else:
             return await _admin_page(
                 request, session, error=_language(*FORM_ERROR), status=404
             )
-    except (CSRFError, ValidationError, NotFound, ValueError, TypeError):
+    except (
+        CSRFError,
+        ValidationError,
+        NotFound,
+        ValueError,
+        TypeError,
+        RecursionError,
+        OverflowError,
+    ):
         return await _admin_page(
             request, session, error=_language(*FORM_ERROR), status=400
         )

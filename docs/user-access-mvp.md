@@ -26,3 +26,35 @@ performed by this candidate; validate upgrades on representative isolated databa
 
 See [Chinese product and architecture decision](user-access-mvp.zh-CN.md)
 for scope, alternatives and acceptance matrix.
+
+## Product requirements and decisions
+
+1. A super administrator opens **User access** at `/admin/access`, creates an account and delivers the temporary password through a secure channel. Users follow **Ordinary user portal** on the sign-in page or visit `/portal`. First sign-in requires a different password and another login. Passwords require at least 12 characters, up to 72 UTF-8 bytes. Public registration is out of scope.
+2. Enter a public name and summary, then explicitly enable discovery. Use one line per table, such as `Order totals | sales | orders | id, amount`. Repeat a label to group tables. Different labels can expose different subsets of one table. Three-field lines without labels or complete TokenScope JSON publish a single choice. Blank columns mean the entire table including future columns. Prefer explicit columns. Empty scopes, whole databases and wildcards are blocked. Review public labels, descriptions and decision reasons for accidental disclosures.
+3. The user chooses one option, supplies a purpose and requests 1–30 days. The browser identifies the scope by source ID, revision and option index. The server resolves it under lock. Only one pending request per user, source and revision is allowed. Editing a catalog invalidates prior pending requests, which may still be rejected. Hiding a listing blocks new approvals. Revoke existing grants separately.
+4. Only a currently enabled super administrator can approve. Review the original scope, optionally remove tables, narrow columns or shorten the term. Time starts at approval. The conditional decision update, unique grant and audit commit together. Repeat decisions return a form error and create no additional grant. Rejection issues nothing. Each grant supports one active token. The issuing response displays the secret once. Revoke and reissue if lost.
+5. Sign-out invalidates all portal sessions for that user and leaves MCP tokens alone. Admin password reset invalidates sessions and tokens. After changing the password, the user may reissue against an unexpired grant. Disabling also rejects pending requests and revokes grants. Re-enabling does not restore them. Source changes or deletion invalidate snapshots. Personal bindings are read-only in legacy token management. Admins revoke from the grant page. Ordinary identities inherit no same-name legacy or administrator privileges.
+
+## Enforcement and operations
+
+Portal cookies have separate key derivation, purpose, audience and path, with HttpOnly and SameSite Strict. The login form lasts ten minutes and a session lasts eight hours. Five failures within a fixed 300-second window lock a username, IP or pair for 300 seconds per process. Multi-worker deployments need shared throttling. Check HTTPS, secure cookies and trusted proxies before rollout.
+
+New personal tokens start with `gw_p.` and fail closed if the binding disappears. Authentication and dispatch recheck the account, original decision, grant, lifetime, token, source digest and database exposure. Portal pages omit physical scope. Authorized MCP tools use the granted source, database, table and column identifiers. Internal notes, table and column comments and connection secrets are excluded. Personal SQL is limited to SELECT / UNION. Use scoped metadata tools instead of raw DESCRIBE. Session variables, certain identity functions and functions unknown to the parser are blocked. Use least-privileged upstream accounts. Before integrating cross-source joins, recheck identity, scope, version, expiration and revocation for every batch. Dispatch checks and upstream execution do not share a transaction, so in-flight statements may finish.
+
+Migration 025 adds five tables. SQLite and PostgreSQL use additive ORM updates. MySQL replays idempotent SQL. Back up and isolate older instances before upgrading. Before rollback disable every personal token and verify older instances cannot accept them. The source digest changed since the experimental WIP. Republish synthetic WIP catalogs and submit fresh requests. Production rollback remains unverified.
+
+## Isolated review
+
+Run from the repository root with installed Python 3.12+, project dependencies and Playwright. Adjust the browser executable for the host.
+
+```powershell
+python -I -X utf8 scripts/access_qa.py unit
+python -I -X utf8 scripts/access_qa.py browser --chromium "C:/Program Files/Google/Chrome/Application/chrome.exe" --screenshots "access-screenshots"
+python -I -X utf8 scripts/access_qa.py sqlite
+python -I -X utf8 scripts/access_qa.py mysql
+python -I -X utf8 scripts/access_qa.py postgres
+ruff check .
+git diff --check 8e7da87 HEAD
+```
+
+The runner clears inherited gateway and test variables before importing the app in a fresh temporary directory. It accepts no external database address. The unit selection is targeted. Browser coverage includes one live two-role loopback HTTP flow and two template layout checks. Only the live flow saves screenshots. The upstream source is synthetic and no live business query runs. Management tests seed a legacy schema and token, upgrade repeatedly, race decisions and issuance, then test authentication and revocation. Server runs require local Docker and an existing `mysql:8.4.13` or `postgres:16.16` image. Pulling is disabled. Ports bind only to loopback. Data lives on tmpfs. Cleanup removes the exact container ID and anonymous volumes. Missing tools, images or drivers and cleanup errors do not count as passes. Check both the scenario result and zero process exit. Full regression, live upstream and rollback rehearsals remain separate gates.

@@ -825,3 +825,28 @@ async def test_user_bound_cannot_probe_unauthorized_datasource_name():
     with pytest.raises(query_pipeline.GatewayError) as missing:
         await query_pipeline.resolve_datasource(services, principal, "missing")
     assert hidden.value.code == missing.value.code == "DATASOURCE_NOT_FOUND"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT CURRENT_USER()",
+        "SELECT @@hostname",
+        "SELECT DATABASE()",
+        "DESCRIBE demo",
+        "SELECT @session_value",
+    ],
+)
+async def test_personal_token_denies_session_metadata(sql, monkeypatch):
+    from dataclasses import replace
+
+    async def valid_grant(*args):
+        return None
+
+    monkeypatch.setattr(query_pipeline, "require_current_user_grant", valid_grant)
+    services, audit, pool = make_services(make_datasource(is_read_only=0))
+    with pytest.raises(ToolError, match="UNSUPPORTED_STATEMENT"):
+        await execute_sql(
+            services, replace(PRINCIPAL, user_bound=True), "", "demo", sql
+        )
+    assert audit.denied and not pool.called

@@ -103,6 +103,8 @@ def can_grant_unmasked_export(role: str) -> bool:
 
 def is_path_allowed(role: str, method: str, path: str) -> bool:
     """Decide whether ``role`` may call ``method path`` under ``/admin`` (pure function)."""
+    if path == "/admin/access" or path.startswith("/admin/access/"):
+        return role == ROLE_SUPER_ADMIN
     role = normalize_role(role)
     method = (method or "GET").upper()
 

@@ -67,6 +67,7 @@ async def test_bound_token_legacy_mutation_rejected(tokens, monkeypatch):
         lambda: tokens.update_unmasked_export(row.id, True),
         lambda: tokens.update_scope(row.id, TokenScope()),
         lambda: tokens.enable(row.id),
+        lambda: tokens.disable(row.id),
         lambda: tokens.delete(row.id),
     ]
     for operation in operations:

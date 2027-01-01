@@ -22,6 +22,7 @@ from app.db.models import (
     AdminUser,
     ApiToken,
     DataSource,
+    DataSourceDatabase,
     TokenScopeRow,
     UserAccessToken,
 )
@@ -36,12 +37,18 @@ from app.security.crypto import (
 from app.tokens.scope import TokenScope
 
 MAX_DAYS = 30
+# A dot cannot occur in legacy token_urlsafe output.
+PERSONAL_PREFIX = "gw_p."
 # This valid bcrypt digest is used to reduce username-existence timing differences.
 _DUMMY_HASH = "$2b$12$LQv3c1yqBWEsQGm2QzCJ9eP3v9a6sCk8F3eHcXkSz9R9ZpYsuO4aK"
 
 
 def _text(value: str, length: int) -> str:
-    if not isinstance(value, str) or not 1 <= len(value.strip()) <= length:
+    if (
+        not isinstance(value, str)
+        or "\x00" in value
+        or not 1 <= len(value.strip()) <= length
+    ):
         raise ValidationError("Required text is missing or too long.")
     return value.strip()
 
@@ -53,7 +60,12 @@ def _username(value: str) -> str:
 
 
 def _password(value: str) -> str:
-    if not isinstance(value, str) or len(value) < 12 or len(value.encode("utf-8")) > 72:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) < 12
+        or len(value.encode("utf-8")) > 72
+    ):
         raise ValidationError(
             "Password must contain at least 12 characters and at most 72 UTF-8 bytes."
         )
@@ -61,7 +73,7 @@ def _password(value: str) -> str:
 
 
 def _source_version(source: DataSource) -> str:
-    # No upstream secrets in the snapshot; URL changes and datasource recreation invalidate grants.
+    # Persist only the digest. Include encrypted credential and TLS changes even within one timestamp tick.
     data = [
         source.id,
         source.created_at.isoformat(),
@@ -74,6 +86,8 @@ def _source_version(source: DataSource) -> str:
         source.enabled,
         source.is_read_only,
         source.tls_mode,
+        source.tls_ca,
+        source.password_cipher,
     ]
     return hashlib.sha256(json.dumps(data, ensure_ascii=False).encode()).hexdigest()
 
@@ -91,6 +105,10 @@ def _validate_scope(scope: TokenScope, datasource_id: int) -> TokenScope:
         raise ValidationError(
             "Select one datasource and explicit tables; no wildcard scope."
         )
+    for ref in (*scope.tables, *scope.columns):
+        for name in (ref.database, ref.table, getattr(ref, "column", "")):
+            if "*" in name or any(ord(c) < 32 for c in name):
+                raise ValidationError("Invalid identifier in access scope.")
     try:
         raw = scope.to_json()
         if len(raw.encode("utf-8")) > 60000:
@@ -98,6 +116,33 @@ def _validate_scope(scope: TokenScope, datasource_id: int) -> TokenScope:
         return TokenScope.from_json(raw)
     except (ValueError, ValidationError) as exc:
         raise ValidationError("Invalid access scope.") from exc
+
+
+def catalog_choices(raw, datasource_id):
+    """Decode only server-stored choices. Pre-choice catalogs hold one explicit scope."""
+    data = json.loads(raw)
+    if isinstance(data, dict) and set(data) == {"choices"}:
+        choices = data["choices"]
+        if not isinstance(choices, dict) or not choices:
+            raise ValidationError("Empty catalog.")
+        return {
+            _text(label, 64): _validate_scope(
+                TokenScope.from_dict(value), datasource_id
+            )
+            for label, value in choices.items()
+        }
+    return {"": _validate_scope(TokenScope.from_dict(data), datasource_id)}
+
+
+async def _exposed(session, source, scopes):
+    names = set(
+        await session.scalars(
+            select(DataSourceDatabase.name).where(
+                DataSourceDatabase.datasource_id == source.id
+            )
+        )
+    ) or {source.default_database}
+    return all(ref.database in names for scope in scopes for ref in scope.tables)
 
 
 def _narrower(candidate: TokenScope, requested: TokenScope) -> bool:
@@ -135,9 +180,14 @@ async def _require_admin(session, actor_id):
     return row
 
 
-async def _require_user(session, user_id):
+async def _require_user(session, user_id, version):
     user = await _lock(session, AccessUser, AccessUser.id, user_id)
-    if user is None or not user.enabled or user.must_change_password:
+    if (
+        user is None
+        or not user.enabled
+        or user.must_change_password
+        or (version is not None and user.session_version != version)
+    ):
         raise NotFound("User is unavailable.")
     return user
 
@@ -150,7 +200,10 @@ def _audit(session, action, target, actor, *, admin=False, detail=""):
 
 
 async def is_user_bound(session, token_id: int) -> bool:
-    return await session.get(UserAccessToken, token_id) is not None
+    if await session.get(UserAccessToken, token_id) is not None:
+        return True
+    token = await session.get(ApiToken, token_id)
+    return bool(token and token.token_prefix.startswith(PERSONAL_PREFIX))
 
 
 async def _active_scope(session, grant, now):
@@ -168,9 +221,29 @@ async def _active_scope(session, grant, now):
     ):
         return None
     try:
-        return _validate_scope(
+        scope = _validate_scope(
             TokenScope.from_json(grant.scope_json), grant.datasource_id
         )
+        request = await session.get(AccessRequest, grant.request_id)
+        if (
+            not request
+            or request.status != "approved"
+            or request.user_id != grant.user_id
+            or request.datasource_id != grant.datasource_id
+            or request.source_version != grant.source_version
+            or request.decided_by != grant.approved_by
+            or request.decided_at is None
+            or not 1 <= request.days <= MAX_DAYS
+            or grant.expires_at - request.decided_at > timedelta(days=request.days)
+            or not _narrower(
+                scope,
+                _validate_scope(
+                    TokenScope.from_json(request.scope_json), grant.datasource_id
+                ),
+            )
+        ):
+            return None
+        return scope if await _exposed(session, source, [scope]) else None
     except (ValueError, ValidationError):
         return None
 
@@ -180,9 +253,9 @@ async def bound_scope(
 ) -> tuple[bool, TokenScope | None]:
     """Distinguish legacy credentials from deny-only invalid bound credentials."""
     binding = await session.get(UserAccessToken, token_id)
-    if binding is None:
-        return False, None
     token = await session.get(ApiToken, token_id)
+    if binding is None:
+        return bool(token and token.token_prefix.startswith(PERSONAL_PREFIX)), None
     grant = await session.get(AccessGrant, binding.grant_id)
     if (
         token is None
@@ -193,6 +266,7 @@ async def bound_scope(
         or token.expires_at is None
         or token.expires_at <= now
         or token.expires_at > grant.expires_at
+        or token.scope_version != 0
         or token.token_kind != "access"
         or token.actor_policy != "ignore"
         or token.allow_unmasked_export
@@ -213,8 +287,9 @@ async def bound_scope(
 
 
 class AccessService:
-    def __init__(self, session_factory):
+    def __init__(self, session_factory, *, session_version=None):
         self._session_factory = session_factory
+        self._version = session_version
 
     async def create_user(self, username, password, actor_id):
         username = _username(username)
@@ -269,12 +344,19 @@ class AccessService:
         return row if verified and row and row.enabled else None
 
     async def change_password(self, user_id, old_password, new_password):
+        if (
+            old_password == new_password
+            or not new_password.strip()
+            or len(old_password.encode()) > 72
+        ):
+            raise ValidationError("Use a new password.")
         digest = await asyncio.to_thread(hash_password, _password(new_password))
         async with self._session_factory.begin() as session:
             row = await _lock(session, AccessUser, AccessUser.id, user_id)
             if (
                 row is None
                 or not row.enabled
+                or (self._version is not None and row.session_version != self._version)
                 or not await asyncio.to_thread(
                     verify_password, old_password, row.password_hash
                 )
@@ -359,19 +441,38 @@ class AccessService:
         self, datasource_id, title, summary, scope, enabled, actor_id
     ):
         title, summary = _text(title, 128), _text(summary, 512)
-        scope = _validate_scope(scope, datasource_id)
+        if isinstance(scope, dict):
+            if not scope or len(scope) > 50:
+                raise ValidationError("Choose 1-50 public options.")
+            choices = {}
+            for name, item in scope.items():
+                label = _text(name, 64)
+                if label in choices or len(title + " / " + label) > 128:
+                    raise ValidationError("Invalid public option.")
+                choices[label] = _validate_scope(item, datasource_id).to_dict()
+            raw = json.dumps(
+                {"choices": choices}, ensure_ascii=False, separators=(",", ":")
+            )
+        else:
+            raw = _validate_scope(scope, datasource_id).to_json()
+        if len(raw.encode()) > 60000:
+            raise ValidationError("Catalog is too large.")
         async with self._session_factory.begin() as session:
             await _require_admin(session, actor_id)
             source = await _lock(session, DataSource, DataSource.id, datasource_id)
             if source is None or (enabled and not source.enabled):
                 raise NotFound("Datasource is unavailable.")
+            if enabled and not await _exposed(
+                session, source, catalog_choices(raw, datasource_id).values()
+            ):
+                raise ValidationError("Database is not exposed.")
             row = await _lock(
                 session, AccessCatalog, AccessCatalog.datasource_id, datasource_id
             )
             if row is None:
                 row = AccessCatalog(datasource_id=datasource_id)
                 session.add(row)
-            row.title, row.summary, row.scope_json = title, summary, scope.to_json()
+            row.title, row.summary, row.scope_json = title, summary, raw
             row.enabled, row.revision = int(bool(enabled)), str(uuid4())
             row.source_version = _source_version(source)
             _audit(
@@ -383,7 +484,7 @@ class AccessService:
             )
         return row
 
-    async def list_catalog(self):
+    async def list_catalog(self, *, with_choices=False):
         async with self._session_factory() as session:
             pairs = (
                 await session.execute(
@@ -393,15 +494,21 @@ class AccessService:
                     .order_by(AccessCatalog.title)
                 )
             ).all()
-            return [
-                {
-                    "id": catalog.datasource_id,
-                    "title": catalog.title,
-                    "summary": catalog.summary,
-                }
-                for catalog, source in pairs
-                if catalog.source_version == _source_version(source)
-            ]
+            result = []
+            for catalog, source in pairs:
+                if catalog.source_version != _source_version(source):
+                    continue
+                try:
+                    choices = catalog_choices(catalog.scope_json, source.id)
+                except (ValueError, ValidationError, RecursionError):
+                    continue
+                if not await _exposed(session, source, choices.values()):
+                    continue
+                item = dict(id=source.id, title=catalog.title, summary=catalog.summary)
+                if with_choices:
+                    item.update(revision=catalog.revision, choices=list(choices))
+                result.append(item)
+            return result
 
     async def list_catalog_admin(self):
         async with self._session_factory() as session:
@@ -413,7 +520,9 @@ class AccessService:
                 ).all()
             )
 
-    async def request_access(self, user_id, datasource_id, purpose, days):
+    async def request_access(
+        self, user_id, datasource_id, purpose, days, *, revision=None, choice=0
+    ):
         purpose = _text(purpose, 512)
         if (
             isinstance(days, bool)
@@ -422,7 +531,7 @@ class AccessService:
         ):
             raise ValidationError("Select 1-30 days.")
         async with self._session_factory.begin() as session:
-            await _require_user(session, user_id)
+            await _require_user(session, user_id, self._version)
             source = await _lock(session, DataSource, DataSource.id, datasource_id)
             catalog = await _lock(
                 session, AccessCatalog, AccessCatalog.datasource_id, datasource_id
@@ -435,14 +544,24 @@ class AccessService:
                 or catalog.source_version != _source_version(source)
             ):
                 raise NotFound("Datasource is unavailable.")
-            scope = _validate_scope(
-                TokenScope.from_json(catalog.scope_json), datasource_id
-            )
+            if revision is not None and revision != catalog.revision:
+                raise ValidationError("Catalog changed.")
+            choices = catalog_choices(catalog.scope_json, datasource_id)
+            if (
+                type(choice) is not int
+                or not 0 <= choice < len(choices)
+                or (len(choices) > 1 and revision is None)
+            ):
+                raise ValidationError("Select a published option.")
+            label, scope = list(choices.items())[choice]
+            if not await _exposed(session, source, [scope]):
+                raise NotFound("Datasource is unavailable.")
             prior = await session.scalar(
                 select(AccessRequest.id).where(
                     AccessRequest.user_id == user_id,
                     AccessRequest.datasource_id == datasource_id,
                     AccessRequest.status == "pending",
+                    AccessRequest.catalog_revision == catalog.revision,
                 )
             )
             if prior is not None:
@@ -451,7 +570,7 @@ class AccessService:
                 id=str(uuid4()),
                 user_id=user_id,
                 datasource_id=datasource_id,
-                title=catalog.title,
+                title=catalog.title + (" / " + label if label else ""),
                 purpose=purpose,
                 scope_json=scope.to_json(),
                 days=days,
@@ -469,9 +588,35 @@ class AccessService:
         if user_id is not None:
             query = query.where(AccessRequest.user_id == user_id)
         async with self._session_factory() as session:
-            return list((await session.scalars(query)).all())
+            rows = list((await session.scalars(query)).all())
+            for row in rows:
+                if row.status == "pending":
+                    catalog = await session.get(AccessCatalog, row.datasource_id)
+                    source = await session.get(DataSource, row.datasource_id)
+                    row.stale = (
+                        not catalog
+                        or not catalog.enabled
+                        or not source
+                        or not source.enabled
+                        or catalog.revision != row.catalog_revision
+                        or _source_version(source) != row.source_version
+                    )
+            return rows
 
-    async def decide_request(self, request_id, actor_id, approve, reason, scope=None):
+    async def request_datasource(self, request_id):
+        async with self._session_factory() as session:
+            source_id = await session.scalar(
+                select(AccessRequest.datasource_id).where(
+                    AccessRequest.id == request_id
+                )
+            )
+            if source_id is None:
+                raise NotFound("Request not found.")
+            return source_id
+
+    async def decide_request(
+        self, request_id, actor_id, approve, reason, scope=None, *, days=None
+    ):
         reason = _text(reason, 512)
         async with self._session_factory.begin() as session:
             await _require_admin(session, actor_id)
@@ -513,7 +658,15 @@ class AccessService:
                 approved = _validate_scope(
                     scope if scope is not None else requested, row.datasource_id
                 )
-                if not _narrower(approved, requested):
+                choices = catalog_choices(catalog.scope_json, row.datasource_id)
+                days = row.days if days is None else days
+                if (
+                    requested not in choices.values()
+                    or type(days) is not int
+                    or not 1 <= days <= row.days <= MAX_DAYS
+                    or not await _exposed(session, source, [requested])
+                    or not _narrower(approved, requested)
+                ):
                     raise ValidationError("Approval cannot expand the requested scope.")
                 session.add(
                     AccessGrant(
@@ -526,11 +679,23 @@ class AccessService:
                         source_version=row.source_version,
                         approved_by=actor_id,
                         created_at=now,
-                        expires_at=now + timedelta(days=row.days),
+                        expires_at=now + timedelta(days=days),
                     )
                 )
-            row.status = "approved" if approve else "rejected"
-            row.reason, row.decided_at, row.decided_by = reason, now, actor_id
+            result = await session.execute(
+                update(AccessRequest)
+                .where(
+                    AccessRequest.id == request_id, AccessRequest.status == "pending"
+                )
+                .values(
+                    status="approved" if approve else "rejected",
+                    reason=reason,
+                    decided_at=now,
+                    decided_by=actor_id,
+                )
+            )
+            if result.rowcount != 1:
+                raise ValidationError("Request has already been decided.")
             _audit(
                 session,
                 "access_request_decide",
@@ -558,8 +723,8 @@ class AccessService:
         async with self._session_factory() as session:
             rows = list(
                 (
-                    await session.scalars(
-                        select(ApiToken)
+                    await session.execute(
+                        select(ApiToken, UserAccessToken.grant_id)
                         .join(UserAccessToken, UserAccessToken.token_id == ApiToken.id)
                         .where(UserAccessToken.user_id == user_id)
                         .order_by(ApiToken.created_at.desc())
@@ -567,19 +732,21 @@ class AccessService:
                 ).all()
             )
             now = utcnow()
-            for row in rows:
+            for row, grant_id in rows:
+                row.grant_id = grant_id
                 bound, scope = await bound_scope(session, row.id, now)
                 row.currently_active = bound and scope is not None
-            return rows
+            return [token for token, _ in rows]
 
     async def issue_token(self, user_id, grant_id):
         async with self._session_factory.begin() as session:
-            await _require_user(session, user_id)
+            await _require_user(session, user_id, self._version)
             grant = await _lock(session, AccessGrant, AccessGrant.id, grant_id)
             now = utcnow()
             if grant is None or grant.user_id != user_id:
                 raise NotFound("Grant is unavailable.")
-            scope = await _active_scope(session, grant, now)
+            await _lock(session, DataSource, DataSource.id, grant.datasource_id)
+            scope = await _active_scope(session, grant, utcnow())
             if scope is None:
                 raise ValidationError("Grant is no longer active.")
             prior = await session.scalar(
@@ -595,7 +762,7 @@ class AccessService:
                 raise ValidationError(
                     "Revoke the existing personal token before issuing another."
                 )
-            plaintext = generate_token()
+            plaintext = PERSONAL_PREFIX + generate_token().removeprefix("gw_")
             token = ApiToken(
                 user_name="user:" + user_id,
                 token_hash=hash_token(plaintext),
@@ -625,10 +792,13 @@ class AccessService:
 
     async def revoke_token(self, user_id, token_id):
         async with self._session_factory.begin() as session:
-            await _require_user(session, user_id)
+            await _require_user(session, user_id, self._version)
             binding = await session.get(UserAccessToken, token_id)
             if binding is None or binding.user_id != user_id:
                 raise NotFound("Token is unavailable.")
+            token = await _lock(session, ApiToken, ApiToken.id, token_id)
+            if not token or not token.enabled:
+                return
             await self._disable_tokens(session, UserAccessToken.token_id == token_id)
             _audit(session, "access_token_revoke", str(token_id), user_id)
 
