@@ -23,6 +23,7 @@
       <a href="/admin/audit" class="{% if request.url.path.startswith('/admin/audit') %}active{% endif %}"{% if request.url.path.startswith('/admin/audit') %} aria-current="page"{% endif %}>{{ t("nav.audit") }}</a>
       <a href="/admin/reports" class="{% if request.url.path.startswith('/admin/reports') %}active{% endif %}"{% if request.url.path.startswith('/admin/reports') %} aria-current="page"{% endif %}>{{ t("nav.reports") }}</a>
       {% if session.role|default('super_admin') == 'super_admin' %}
+      <a href="/admin/access" class="{% if request.url.path.startswith('/admin/access') %}active{% endif %}">{{ 'User access' if locale == 'en' else '用户访问' }}</a>
       <a href="/admin/admins" class="{% if request.url.path.startswith('/admin/admins') %}active{% endif %}"{% if request.url.path.startswith('/admin/admins') %} aria-current="page"{% endif %}>{{ t("nav.admins") }}</a>
       {% endif %}
       <a href="/admin/settings" class="{% if request.url.path.startswith('/admin/settings') %}active{% endif %}"{% if request.url.path.startswith('/admin/settings') %} aria-current="page"{% endif %}>{{ t("nav.settings") }}</a>

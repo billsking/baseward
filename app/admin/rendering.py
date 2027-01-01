@@ -94,6 +94,7 @@ EVENT_LABELS = {
     "policy_change": "audit.event.policy_change",
     "admin_login": "audit.event.admin_login",
     "admin_account": "audit.event.admin_account",
+    "portal_security": "audit.event.portal_security",
     "ai_report": "audit.event.ai_report",
 }
 

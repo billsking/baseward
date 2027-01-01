@@ -387,3 +387,78 @@ class ShortCredential(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
+
+
+class AccessUser(Base):
+    """Independent ordinary identity; never a member of the administrative realm."""
+
+    __tablename__ = "access_user"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(100), nullable=False)
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    session_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    must_change_password: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class AccessCatalog(Base):
+    """Opt-in public summary and administrator-defined maximum request scope."""
+
+    __tablename__ = "access_catalog"
+    datasource_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    title: Mapped[str] = mapped_column(String(128), nullable=False)
+    summary: Mapped[str] = mapped_column(String(512), nullable=False)
+    scope_json: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False)
+    revision: Mapped[str] = mapped_column(String(36), nullable=False)
+    source_version: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AccessRequest(Base):
+    __tablename__ = "access_request"
+    __table_args__ = (Index("idx_access_request_owner", "user_id", "status"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("access_user.id"), nullable=False)
+    datasource_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    title: Mapped[str] = mapped_column(String(128), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(512), nullable=False)
+    scope_json: Mapped[str] = mapped_column(Text, nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    catalog_revision: Mapped[str] = mapped_column(String(36), nullable=False)
+    source_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    decided_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class AccessGrant(Base):
+    __tablename__ = "access_grant"
+    __table_args__ = (Index("idx_access_grant_owner", "user_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    request_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("access_request.id"), unique=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("access_user.id"), nullable=False)
+    datasource_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    title: Mapped[str] = mapped_column(String(128), nullable=False)
+    scope_json: Mapped[str] = mapped_column(Text, nullable=False)
+    source_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    approved_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class UserAccessToken(Base):
+    """Persistent binding: historic usernames cannot claim an existing token."""
+
+    __tablename__ = "user_access_token"
+    __table_args__ = (Index("idx_user_access_token_grant", "grant_id"),)
+    token_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("api_token.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("access_user.id"), nullable=False)
+    grant_id: Mapped[str] = mapped_column(String(36), ForeignKey("access_grant.id"), nullable=False)

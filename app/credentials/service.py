@@ -37,7 +37,7 @@ from app.security.crypto import (
     native_auth_string,
 )
 from app.security.principal import Principal
-from app.tokens.service import TokenService, lock_token
+from app.tokens.service import TokenService, lock_token, reject_user_bound
 from app.datasources import databases
 from app.datasources.service import DataSourceService
 
@@ -391,6 +391,7 @@ class CredentialService:
         try:
             async with self._session_factory() as session:
                 token = self._validate_token_for_issue(await lock_token(session, token_id))
+                await reject_user_bound(session, token_id)
                 mask_mode = _resolve_mask_mode(unmask, self._settings, token)
                 superseded = await self._supersede_auto_credentials(session, token.id, datasource.id)
                 expires_at = utcnow() + timedelta(
@@ -541,7 +542,12 @@ class CredentialService:
         self, credential: ExportCredential
     ) -> tuple[Principal, DataSource]:
         """Credential -> (Principal, datasource); raises CredentialAuthError when the token or datasource is unavailable."""
-        token = await self._token_or_none(credential.token_id)
+        from app.access.service import is_user_bound
+
+        async with self._session_factory() as session:
+            if await is_user_bound(session, credential.token_id):
+                raise CredentialAuthError(TOKEN_DISABLED)
+            token = await session.get(ApiToken, credential.token_id)
         if (
             token is None
             or not token.enabled
@@ -717,11 +723,13 @@ class CredentialService:
             )
             try:
                 if transaction is not None:
+                    await reject_user_bound(transaction, token.id)
                     async with transaction.begin_nested():
                         transaction.add(row)
                         await transaction.flush()
                 else:
                     async with self._session_factory() as session:
+                        await reject_user_bound(session, token.id)
                         session.add(row)
                         await session.commit()
             except IntegrityError:
@@ -798,7 +806,9 @@ class CredentialService:
             raise ValidationError("目标库不存在或未授权")
 
     async def _token_for_issue(self, token_id: int) -> ApiToken:
-        return self._validate_token_for_issue(await self._token_or_none(token_id))
+        async with self._session_factory() as session:
+            await reject_user_bound(session, token_id)
+            return self._validate_token_for_issue(await session.get(ApiToken, token_id))
 
     @staticmethod
     def _validate_token_for_issue(token: ApiToken | None) -> ApiToken:

@@ -161,7 +161,10 @@ async def _database_denial(
     if not database:
         return
     available_names = [item.name for item in available]
-    if database not in exposed:
+    if principal.user_bound and database not in available_names:
+        message = t("error.scope.db_denied", database=database)
+        code = "DATABASE_DENIED"
+    elif database not in exposed:
         message = t("error.query.database_not_exposed", database=database, datasource=datasource.name)
         if available_names:
             message += t("error.query.available_dbs_suffix", databases=t("label.list_sep").join(available_names))
@@ -420,6 +423,11 @@ async def issue_export_credential(
             query_pipeline.elapsed_ms(started),
         )
 
+    if principal.user_bound:
+        message = "Personal MCP tokens cannot issue export credentials."
+        await deny(CREDENTIAL_ISSUE_DENIED, message)
+        raise _tool_error(CREDENTIAL_ISSUE_DENIED, message, request_id)
+
     if unmask:
         if not getattr(settings, "allow_unmasked_export", False):
             await deny("UNMASKED_EXPORT_DENIED", t("mcp.unmask_disabled_reason"))
@@ -550,6 +558,8 @@ async def _handoff(
 ) -> tuple[dict | None, str | None]:
     if truncated_reason is None:
         return None, None
+    if principal.user_bound:
+        return None, t("mcp.truncation_export_disabled")
     export = None
     failure = None
     try:
@@ -577,10 +587,12 @@ async def _execute_read(
             thread_id = None
             try:
                 async with asyncio.timeout(timeout):
+                    await query_pipeline.require_current_user_grant(services, principal, prepared.datasource)
                     await conn.exec_driver_sql(
                         _literal_sql(databases.use_statement(prepared.database))
                     )
                     thread_id = await _connection_id(conn)
+                    await query_pipeline.require_current_user_grant(services, principal, prepared.datasource)
                     columns, rows, masked_columns, truncated_reason = await conn.run_sync(
                         _read_batches, services, prepared
                     )
@@ -592,6 +604,8 @@ async def _execute_read(
             services, prepared, len(rows)
         )
     except query_pipeline.GatewayError as exc:
+        if not exc.audited:
+            await query_pipeline.conclude_denied(services, prepared, exc.code, exc.message)
         raise _tool_error(exc.code, exc.message, request_id) from exc
     except TimeoutError as exc:
         message = t("mcp.query_timeout", seconds=timeout)
@@ -600,7 +614,7 @@ async def _execute_read(
     except Exception as exc:  # noqa: BLE001
         code, message = query_pipeline.map_exception(exc, request_id)
         await query_pipeline.conclude_error(services, prepared, exc, code)
-        if _mysql_errno(exc) == 1146:
+        if not principal.user_bound and _mysql_errno(exc) == 1146:
             table_name = _first_unqualified_table(prepared.decision.ast)
             candidates = await query_pipeline.suggest_databases(
                 services,
@@ -638,9 +652,10 @@ async def _execute_read(
     }
 
 
-async def _fetch_metadata(conn, query) -> list[tuple]:
+async def _fetch_metadata(services, principal, ds, conn, query) -> list[tuple]:
     if query is None:
         return []
+    await query_pipeline.require_current_user_grant(services, principal, ds)
     result = await conn.exec_driver_sql(query[0], tuple(query[1]))
     return list(result.fetchall())
 
@@ -674,11 +689,11 @@ def _scope_allowed_columns(
     return sorted(tables - narrowed), explicit, sorted(databases)
 
 
-def _database_entries(available: list[databases.DatabasePolicy]) -> list[dict]:
+def _database_entries(available: list[databases.DatabasePolicy], *, user_bound: bool = False) -> list[dict]:
     entries = []
     for policy in available:
-        entry = {"name": policy.name, "read_only": policy.is_read_only}
-        if policy.remark:
+        entry = {"name": policy.name, "read_only": user_bound or policy.is_read_only}
+        if policy.remark and not user_bound:
             entry["description"] = policy.remark
         entries.append(entry)
     return entries
@@ -764,17 +779,21 @@ async def search_objects(
         engine = await services.pool.get(ds)
         async with engine.connect() as conn:
             if object_type in ("all", "table"):
-                rows = await _fetch_metadata(
+                rows = await _fetch_metadata(services, principal, ds,
                     conn,
                     introspect.search_tables_query(
                         terms,
                         search_scope,
                         allowed_tables,
-                        unrestricted_databases=unrestricted_databases,
+                        unrestricted_databases=unrestricted_databases, include_comments=not principal.user_bound,
                     ),
                 )
                 truncated = truncated or len(rows) >= introspect.FETCH_LIMIT
                 for table_schema, table_name, comment in rows:
+                    if principal.user_bound:
+                        if not principal.scope.allows_table(ds.id, table_schema, table_name):
+                            continue
+                        comment = ""
                     objects.append(
                         (
                             introspect.score(terms, table_name, comment),
@@ -787,18 +806,22 @@ async def search_objects(
                         )
                     )
             if object_type in ("all", "column"):
-                rows = await _fetch_metadata(
+                rows = await _fetch_metadata(services, principal, ds,
                     conn,
                     introspect.search_columns_query(
                         terms,
                         search_scope,
                         allowed_tables,
                         column_scope,
-                        unrestricted_databases=unrestricted_databases,
+                        unrestricted_databases=unrestricted_databases, include_comments=not principal.user_bound,
                     ),
                 )
                 truncated = truncated or len(rows) >= introspect.FETCH_LIMIT
                 for table_schema, table_name, column_name, data_type, comment, _ in rows:
+                    if principal.user_bound:
+                        if not principal.scope.allows_column(ds.id, table_schema, table_name, column_name):
+                            continue
+                        comment = ""
                     objects.append(
                         (
                             introspect.score(
@@ -844,7 +867,7 @@ async def search_objects(
         "request_id": request_id,
         "datasource": ds.name,
         "database": database,
-        "databases": _database_entries(available),
+        "databases": _database_entries(available, user_bound=principal.user_bound),
         "objects": payload_objects,
         "truncated": truncated,
     }
@@ -866,20 +889,24 @@ async def list_datasources(
         for item in await services.datasources.list_all():
             if not (item.enabled and principal.scope.allows_datasource(item.id)):
                 continue
+            try:
+                await query_pipeline.require_current_user_grant(services, principal, item)
+            except query_pipeline.GatewayError:
+                continue
             _exposed, policies, available = await query_pipeline.database_options(
                 services, item, principal.scope
             )
             items.append(
                 {
                     "name": item.name,
-                    "description": item.remark,
+                    "description": None if principal.user_bound else item.remark,
                     "default_database": next(
                         (p.name for p in available if p.name == item.default_database), None
                     ),
                     # Aggregate field independent of the token (A29/D70); check databases[] for per-database decisions.
-                    "is_read_only": bool(item.is_read_only)
+                    "is_read_only": principal.user_bound or bool(item.is_read_only)
                     or all(policy.is_read_only for policy in policies),
-                    "databases": _database_entries(available),
+                    "databases": _database_entries(available, user_bound=principal.user_bound),
                 }
             )
         duration = query_pipeline.elapsed_ms(query_started)
@@ -980,33 +1007,37 @@ async def describe_datasource(
     try:
         engine = await services.pool.get(ds)
         async with engine.connect() as conn:
-            table_rows = await _fetch_metadata(
+            table_rows = await _fetch_metadata(services, principal, ds,
                 conn,
                 introspect.search_tables_query(
                     terms,
                     search_scope,
                     allowed_tables,
-                    unrestricted_databases=unrestricted_databases,
+                    unrestricted_databases=unrestricted_databases, include_comments=not principal.user_bound,
                 ),
             )
             matched: dict[tuple[str, str], str] = {
-                (schema, table): comment for schema, table, comment in table_rows
+                (schema, table): "" if principal.user_bound else comment
+                for schema, table, comment in table_rows
+                if not principal.user_bound or principal.scope.allows_table(ds.id, schema, table)
             }
             column_hits: set[tuple[str, str]] = set()
-            column_table_rows = await _fetch_metadata(
+            column_table_rows = await _fetch_metadata(services, principal, ds,
                 conn,
                 introspect.describe_column_tables_query(
                     terms,
                     search_scope,
                     allowed_tables,
                     column_scope=column_scope,
-                    unrestricted_databases=unrestricted_databases,
+                    unrestricted_databases=unrestricted_databases, include_comments=not principal.user_bound,
                 ),
             )
             if terms:
                 truncated = len(column_table_rows) >= introspect.FETCH_LIMIT
                 for schema, table, comment in column_table_rows:
-                    matched.setdefault((schema, table), comment)
+                    if principal.user_bound and not principal.scope.allows_table(ds.id, schema, table):
+                        continue
+                    matched.setdefault((schema, table), "" if principal.user_bound else comment)
                     column_hits.add((schema, table))
             else:
                 truncated = False
@@ -1034,10 +1065,10 @@ async def describe_datasource(
             ]
             if include_columns and selected:
                 refs = [key for key, _ in selected]
-                rows = await _fetch_metadata(
+                rows = await _fetch_metadata(services, principal, ds,
                     conn,
                     introspect.columns_for_tables_query(
-                        refs, column_scope, limit=DESCRIBE_COLUMNS_TOTAL + 1
+                        refs, column_scope, limit=DESCRIBE_COLUMNS_TOTAL + 1, include_comments=not principal.user_bound
                     ),
                 )
                 buckets: dict[tuple[str, str], list[dict]] = {ref: [] for ref in refs}
@@ -1052,6 +1083,10 @@ async def describe_datasource(
                     comment,
                     _,
                 ) in rows:
+                    if principal.user_bound:
+                        if not principal.scope.allows_column(ds.id, schema, table, column):
+                            continue
+                        comment = ""
                     if total >= DESCRIBE_COLUMNS_TOTAL:
                         truncated = True
                         break
@@ -1092,11 +1127,11 @@ async def describe_datasource(
     return {
         "request_id": request_id,
         "datasource": ds.name,
-        "description": getattr(ds, "remark", None),
+        "description": None if principal.user_bound else getattr(ds, "remark", None),
         "default_database": next((p.name for p in available if p.name == ds.default_database), None),
-        "is_read_only": bool(ds.is_read_only)
+        "is_read_only": principal.user_bound or bool(ds.is_read_only)
         or all(policy.is_read_only for policy in policies),
-        "databases": _database_entries(available),
+        "databases": _database_entries(available, user_bound=principal.user_bound),
         "tables": tables,
         "truncated": truncated,
     }

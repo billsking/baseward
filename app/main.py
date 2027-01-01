@@ -29,6 +29,7 @@ from app.i18n import t, translate_error
 from app.i18n.middleware import LocaleMiddleware
 from app.logging_setup import configure_logging
 from app.mcp.server import build_mcp
+from app.portal.routes import router as portal_router
 from app.metrics import Metrics, MetricsMiddleware
 from app.observability import RequestContextMiddleware
 from app.security.admin_auth import read_session
@@ -223,6 +224,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         name="admin-static",
     )
     app.include_router(admin_router)
+    app.include_router(portal_router)
     app.include_router(exchange_router)
 
     @app.exception_handler(AdminUnauthorized)

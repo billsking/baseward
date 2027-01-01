@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import utcnow
 from app.db.pagination import page_rows
-from app.tokens.service import lock_token, read_token_scope
+from app.tokens.service import lock_token, read_token_scope, reject_user_bound
 from app.config import Settings
 from app.credentials.service import credential_status_expr
 from app.db.models import ApiToken, ShortCredential
@@ -90,6 +90,7 @@ class ShortCredentialService:
         plaintext = generate_short_credential()
         async with self._session_factory() as session:
             token = await lock_token(session, parent.token_id)
+            await reject_user_bound(session, parent.token_id)
             now = utcnow()
             if (token is None or token.token_kind != "exchange" or not token.enabled
                     or token.route_subject_id != parent.route_subject_id
@@ -178,6 +179,10 @@ class ShortCredentialService:
             if not ip_matches(row.source_ip, client_ip):
                 raise ShortCredentialError(SHORT_CREDENTIAL_IP_MISMATCH)
             parent = await session.get(ApiToken, row.parent_token_id)
+            from app.access.service import is_user_bound
+
+            if await is_user_bound(session, row.parent_token_id):
+                raise ShortCredentialError(PARENT_TOKEN_DISABLED)
             if (
                 parent is None
                 or not parent.enabled

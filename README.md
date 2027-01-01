@@ -174,6 +174,10 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 | Multi-admin RBAC | Three roles: `super_admin` (everything, admin accounts, global settings, audit cleanup, plaintext export grants), `operator` (day-to-day datasource/token/credential/report work, no global settings or plaintext export), `auditor` (read-only views plus self-service password/MFA); accounts are disabled rather than deleted so login history is kept |
 | Upstream database TLS | Per-datasource `disable` (default) / `preferred` / `require` / `verify_ca` / `verify_identity` and custom PEM `tls_ca`; strict modes refuse plaintext fallback and apply to pools, export pool, health probes and database-list reads |
 
+### User access requests (MVP)
+
+Super administrators open **User access** at `/admin/access` to invite users and publish named read-only options. At `/portal`, users choose an option and request 1–30 days. Approval enables revocable personal MCP tokens. Review [the access decision, migration 025 and test commands](docs/user-access-mvp.md) before enabling this workflow.
+
 ## MCP tools
 
 | Tool | Purpose |

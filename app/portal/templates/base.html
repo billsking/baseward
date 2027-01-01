@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="{{ locale }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ tx("数据访问 · BaseWard","Data access · BaseWard") }}</title>
+<link rel="icon" href="/admin/static/favicon.ico"><link rel="stylesheet" href="/admin/static/portal.css"></head>
+<body><header class="portal-header"><div class="head-inner">
+<a href="{{ '/admin/access' if session else '/portal' }}" aria-label="BaseWard"><img src="/admin/static/baseward-logo-reverse.png" alt="BaseWard" width="114" height="36"></a>
+<span class="head-label">{{ tx("访问审批","Access review") if session else tx("个人数据访问","Personal data access") }}</span>
+{% set destination = '/admin/access' if session else '/portal/password' if request.url.path == '/portal/password' else '/portal' if user else '/portal/login' %}
+<nav aria-label="{{ tx('账户','Account') }}"><a href="{{ destination }}?lang=zh-CN" lang="zh-CN">中文</a><a href="{{ destination }}?lang=en" lang="en">EN</a>
+{% if session %}<a href="/admin">{{ tx("返回管理后台","Admin console") }}</a>
+{% elif user %}<a href="/portal/password">{{ tx("修改密码","Password") }}</a><form action="/portal/logout" method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="link-button" type="submit">{{ tx("退出","Sign out") }}</button></form>{% endif %}
+</nav></div></header>
+<main class="portal-main" id="main">{% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+{% block content %}{% endblock %}</main>
+<footer class="footer">{{ tx("BaseWard · 最小权限数据访问", "BaseWard · Least-privilege data access") }}</footer>
+</body></html>

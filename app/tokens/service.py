@@ -45,6 +45,14 @@ async def lock_token(session: AsyncSession, token_id: int) -> ApiToken | None:
     return await session.scalar(select(ApiToken).where(ApiToken.id == token_id).with_for_update())
 
 
+async def reject_user_bound(session: AsyncSession, token_id: int) -> None:
+    """User-issued credentials are immutable outside the portal's lifecycle."""
+    from app.access.service import is_user_bound
+
+    if await is_user_bound(session, token_id):
+        raise ValidationError("User-issued tokens cannot be modified through the legacy workflow")
+
+
 async def read_token_scope(session: AsyncSession, token_id: int) -> TokenScope:
     """Read the current scope within the caller's transaction."""
     raw = await session.scalar(
@@ -82,16 +90,27 @@ class TokenService:
             query = query.where(ApiToken.enabled == 1, ApiToken.expires_at <= now)
         elif status == "disabled":
             query = query.where(ApiToken.enabled == 0)
+        from app.db.models import UserAccessToken
+
         async with self._session_factory() as session:
             rows, total, page = await page_rows(session, query, page, page_size)
-            return list(rows.scalars()), total, page
+            items = list(rows.scalars())
+            bound_ids = set(await session.scalars(
+                select(UserAccessToken.token_id).where(UserAccessToken.token_id.in_([row.id for row in items]))
+            )) if items else set()
+            for row in items:
+                row.portal_owned = row.id in bound_ids
+            return items, total, page
 
     async def export_options(self):
+        from app.db.models import UserAccessToken
+
         async with self._session_factory() as session:
             return (await session.execute(
                 select(ApiToken.id, ApiToken.user_name).where(
                     ApiToken.enabled == 1, ApiToken.actor_policy == "ignore",
                     ApiToken.token_kind == "access",
+                    ~select(UserAccessToken.token_id).where(UserAccessToken.token_id == ApiToken.id).exists(),
                     or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > utcnow()),
                 ).order_by(ApiToken.created_at.desc(), ApiToken.id.desc())
             )).all()
@@ -110,8 +129,12 @@ class TokenService:
         return int(count or 0)
 
     async def get(self, token_id: int) -> ApiToken:
+        from app.access.service import is_user_bound
+
         async with self._session_factory() as session:
             row = await session.get(ApiToken, token_id)
+            if row is not None:
+                row.portal_owned = await is_user_bound(session, token_id)
         if row is None:
             raise NotFound("Token 不存在")
         return row
@@ -207,6 +230,20 @@ class TokenService:
                 return None
             try:
                 scope = await read_token_scope(session, row.id)
+                from app.access.service import PERSONAL_PREFIX, bound_scope
+
+                user_bound, grant_scope = await bound_scope(session, row.id, now)
+                if plaintext.startswith(PERSONAL_PREFIX) and not user_bound:
+                    return None
+                if user_bound:
+                    if (
+                        grant_scope is None or not grant_scope.restricted
+                        or scope != grant_scope or row.token_kind != "access"
+                        or row.actor_policy != "ignore" or row.allow_unmasked_export
+                        or row.expires_at is None
+                    ):
+                        return None
+                    scope = grant_scope
             except (ValueError, ValidationError) as exc:
                 logger.error("Token %s 授权范围无法解析，拒绝认证：%s", row.id, exc)
                 return None
@@ -220,6 +257,7 @@ class TokenService:
                 allow_unmasked_export=bool(row.allow_unmasked_export),
                 scope_version=int(row.scope_version or 0),
                 route_subject_id=row.route_subject_id,
+                user_bound=user_bound,
             )
             await self._touch_last_used(session, row, now)
             return principal
@@ -251,6 +289,7 @@ class TokenService:
             raise ValidationError(t("error.token.actor_policy_invalid"))
         async with self._session_factory.begin() as session:
             row = await lock_token(session, token_id)
+            await reject_user_bound(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             if row.token_kind == "exchange" and actor_policy != "require":
@@ -271,7 +310,8 @@ class TokenService:
         if actor_policy not in ACTOR_POLICIES:
             raise ValidationError(t("error.token.actor_policy_invalid"))
         async with self._session_factory() as session:
-            row = await session.get(ApiToken, token_id)
+            row = await lock_token(session, token_id)
+            await reject_user_bound(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             if row.token_kind == "exchange" and actor_policy != "require":
@@ -282,7 +322,8 @@ class TokenService:
     async def update_unmasked_export(self, token_id: int, allowed: bool) -> None:
         """Grant or revoke the plaintext-export capability; later statements re-read it immediately."""
         async with self._session_factory() as session:
-            row = await session.get(ApiToken, token_id)
+            row = await lock_token(session, token_id)
+            await reject_user_bound(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             row.allow_unmasked_export = 1 if allowed else 0
@@ -300,6 +341,7 @@ class TokenService:
             raise ValidationError(t("error.scope.version_invalid"))
         async with self._session_factory() as session:
             row = await lock_token(session, token_id)
+            await reject_user_bound(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             current_version = int(row.scope_version or 0)
@@ -421,7 +463,8 @@ class TokenService:
 
     async def disable(self, token_id: int) -> None:
         async with self._session_factory() as session:
-            row = await session.get(ApiToken, token_id)
+            row = await lock_token(session, token_id)
+            await reject_user_bound(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             if row.enabled:
@@ -431,7 +474,8 @@ class TokenService:
 
     async def enable(self, token_id: int) -> None:
         async with self._session_factory() as session:
-            row = await session.get(ApiToken, token_id)
+            row = await lock_token(session, token_id)
+            await reject_user_bound(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             if row.enabled:
@@ -455,7 +499,8 @@ class TokenService:
 
     async def delete(self, token_id: int) -> None:
         async with self._session_factory() as session:
-            row = await session.get(ApiToken, token_id)
+            row = await lock_token(session, token_id)
+            await reject_user_bound(session, token_id)
             if row is None:
                 raise NotFound("Token 不存在")
             await session.delete(row)

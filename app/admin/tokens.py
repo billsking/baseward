@@ -38,6 +38,7 @@ from app.admin.onetime import (
 )
 from app.admin.rendering import (
     message_context,
+    render_error,
 )
 from app.clock import utcnow
 from app.datasources import databases as databases_module
@@ -116,6 +117,11 @@ async def _token_edit_page(
 ) -> Response:
     try:
         token = await services.tokens.get(token_id)
+        if getattr(token, "portal_owned", False):
+            return render_error(
+                request, 403, t("error.not_found"),
+                "Portal-owned token: manage its grant in User Access.", session=session,
+            )
         saved_scope, saved_version = await services.tokens.scope_and_version(token_id)
     except NotFound as exc:
         return _not_found(request, exc)
@@ -845,6 +851,8 @@ async def token_disable(request: Request, token_id: int) -> Response:
     await _secured_form(request, session)
     try:
         await services.tokens.disable(token_id)
+    except ValidationError as exc:
+        return render_error(request, 403, t("error.not_found"), str(exc), session=session)
     except NotFound as exc:
         return _not_found(request, exc)
     return RedirectResponse("/admin/tokens?msg=token_disabled", status_code=302)
@@ -873,4 +881,6 @@ async def token_delete(request: Request, token_id: int) -> Response:
         await services.tokens.delete(token_id)
     except NotFound as exc:
         return _not_found(request, exc)
+    except ValidationError as exc:
+        return render_error(request, 403, t("error.not_found"), str(exc), session=session)
     return RedirectResponse("/admin/tokens?msg=token_deleted", status_code=302)

@@ -154,6 +154,10 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 | 多管理员 RBAC | 三种角色：`super_admin`（全部权限、管理员账号管理、全局设置、审计清理、明文导出授权）、`operator`（日常数据源/Token/凭证/报告操作，不含全局设置与明文导出）、`auditor`（只读查看 + 自助改密/MFA）；停用替代删除以保留登录历史 |
 | 上游数据库 TLS | 按数据源配置 `disable`（默认）/ `preferred` / `require` / `verify_ca` / `verify_identity` 与自定义 PEM `tls_ca`；严格模式拒绝明文回退，连接池、导出池、健康检查、库列表探测统一生效 |
 
+### 用户自主申请权限（MVP）
+
+超级管理员在「用户访问」`/admin/access` 创建普通账号，并发布具名只读选项。用户在 `/portal` 选择业务范围，申请 1–30 天权限。获批后可自行生成和撤销个人 MCP Token。启用前参阅[权限方案、025 迁移及验收命令](docs/user-access-mvp.zh-CN.md)。
+
 ## MCP 工具
 
 | 工具 | 用途 |

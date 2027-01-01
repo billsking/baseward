@@ -65,7 +65,7 @@ dev = [
 include = ["app*", "migrations"]
 
 [tool.setuptools.package-data]
-app = ["admin/templates/*.html", "admin/static/*"]
+app = ["admin/templates/*.html", "admin/static/*", "portal/templates/*.html"]
 migrations = ["*.sql"]
 
 [tool.ruff]

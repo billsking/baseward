@@ -11,6 +11,7 @@ import json
 import sys
 import time
 import uuid
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -1091,3 +1092,17 @@ def test_render_audit_join_status_filter_and_source_pair():
     assert "已跳过" in detail
     assert "尝试批次" in detail
     assert ">0<" in detail
+
+
+async def test_personal_principal_cannot_use_configured_join_route(join_env):
+    """Even an otherwise valid administrator route must not expand a portal grant."""
+    principal = replace(join_env["principal"], user_bound=True)
+    with pytest.raises(ToolError) as exc_info:
+        await _call(join_env, principal=principal)
+    assert error_payload(exc_info.value)["error"]["code"] == "JOIN_ROUTE_DENIED"
+    assert not join_env["left_engine"].left_calls
+    assert not join_env["right_engine"].right_calls
+    async with join_env["services"].session_factory() as session:
+        from sqlalchemy import select
+        audit = (await session.scalars(select(AuditLog))).all()
+        assert any(row.request_id == error_payload(exc_info.value)["request_id"] for row in audit)

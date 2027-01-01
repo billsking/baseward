@@ -584,6 +584,24 @@ async def join_query(
             metrics=metrics,
         )
 
+    # Portal grants are intentionally single-source. A configured route must not
+    # broaden the authorization of a personal token.
+    if principal.user_bound:
+        error = JoinError(
+            "JOIN_ROUTE_DENIED", t("error.join.route_denied"),
+            stage=STAGE_PREFLIGHT, status="denied",
+        )
+        await _record_early_failure(
+            services,
+            request_id=request_id,
+            principal=principal,
+            client_ip=client_ip,
+            error=error,
+            started=started,
+            sql_text=_left_sql_for_audit(left),
+            metrics=metrics,
+        )
+
     stage_times: dict[str, float] = {}
     stage_started = time.perf_counter()
 

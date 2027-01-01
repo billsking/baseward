@@ -2193,6 +2193,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "管理员状态已更新",
         "en": "Administrator status updated",
     },
+    "audit.event.portal_security": {"zh-CN": "普通用户安全事件", "en": "User portal security"},
     "audit.event.admin_account": {
         "zh-CN": "管理员与权限",
         "en": "Admin accounts & access",

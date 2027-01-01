@@ -31,6 +31,8 @@ class Principal:
     route_subject_id: str = ""
     # The row ID alone may be reused after cleanup on SQLite.
     short_credential_hash: str | None = field(default=None, repr=False, compare=False)
+    # Portal grants are always read-only, independent of datasource policy.
+    user_bound: bool = False
 
 
 current_principal: ContextVar[Principal | None] = ContextVar("current_principal", default=None)

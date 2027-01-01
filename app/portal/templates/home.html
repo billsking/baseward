@@ -1,0 +1,35 @@
+{% extends "base.html" %}{% block content %}
+<div class="page-title"><div><p class="eyebrow">{{ tx("个人权限","My access") }} · {{ user.username }}</p><h1>{{ tx("数据访问","Data access") }}</h1><p class="muted">{{ tx("申请只读授权。获批后可创建有限期 MCP Token，随时撤销。","Request read-only access. After approval, create a time-limited MCP token that you can revoke.") }}</p></div></div>
+{% if secret %}<section class="notice secret" role="status"><h2>{{ tx("新 Token · 仅显示一次","New token · Shown once") }}</h2><p>{{ tx("请复制到安全的凭证存储。不要发送或公开此密钥。","Copy it into a secure credential store. Do not share or publish this secret.") }}</p><pre>{{ secret }}</pre></section>{% endif %}
+<section class="section"><h2>{{ tx("可申请的数据源","Available data sources") }}</h2>
+<p class="muted">{{ tx("选择满足用途的最小只读范围。管理员可收窄范围，有效期从批准时开始。","Choose the smallest read-only option you need. Approval may narrow access. The term starts at approval.") }}</p>
+{% for ds in catalog %}<article class="source"><div><h3>{{ ds.title }}</h3><p>{{ ds.summary }}</p></div>
+<details><summary>{{ tx("申请访问","Request access") }}</summary>
+<form method="post" action="/portal/request" class="stack request-form">
+<input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="datasource_id" value="{{ ds.id }}">
+<input type="hidden" name="revision" value="{{ ds.revision }}">
+<fieldset class="choices"><legend>{{ tx("申请只读范围","Read-only scope") }}</legend>
+{% for label in ds.choices %}<label class="check"><input type="radio" name="choice" required value="{{ loop.index0 }}">{{ label or ds.summary }}</label>{% endfor %}
+</fieldset>
+<label>{{ tx("申请用途","Purpose") }}<textarea name="purpose" required maxlength="512" rows="3" placeholder="{{ tx('说明需要访问哪些业务数据及用途','Describe the business data needed and why') }}"></textarea></label>
+<label>{{ tx("有效期（1–30 天）","Duration (1–30 days)") }}<input name="days" type="number" min="1" max="30" value="7" required></label>
+<button type="submit">{{ tx("提交审批","Submit for approval") }}</button>
+</form></details></article>
+{% else %}<p class="empty">{{ tx("暂时没有开放申请的数据源，请联系管理员。","No data sources are open for requests yet. Contact an administrator.") }}</p>{% endfor %}
+</section>
+<section class="section"><h2>{{ tx("我的申请","My requests") }}</h2>
+{% for row in requests %}<article class="record">
+<div><h3>{{ row.title }}</h3><p>{{ row.purpose }}</p><p class="small muted">{{ row.created_at|dt }} (UTC+8) · {{ tx("申请","Requested") }} {{ row.days }} {{ tx("天","days") }}</p></div>
+<div>{% if row.stale %}<span class="status">{{ tx("目录已变更，请重新申请","Catalog changed. Request again.") }}</span>{% else %}<span class="status">{{ {'pending': tx('待审批','Pending'), 'approved': tx('已批准','Approved'), 'rejected': tx('已拒绝','Rejected')}.get(row.status,row.status) }}</span>{% endif %}{% if row.reason %}<p class="small">{{ row.reason }}</p>{% endif %}</div>
+</article>{% else %}<p class="empty">{{ tx("暂无申请。","No requests yet.") }}</p>{% endfor %}
+</section>
+<section class="section"><h2>{{ tx("已获授权","Granted access") }}</h2>
+{% for grant in grants %}<article class="record"><div><h3>{{ grant.title }}</h3><p>{% if grant.created_at %}{{ tx("获批","Approved for") }} {{ (grant.expires_at - grant.created_at).days }} {{ tx("天","days") }} · {% endif %}{{ tx("到期","Expires") }} {{ grant.expires_at|dt }} (UTC+8)</p></div>
+<div>{% if grant.approved_table_count is not none and grant.approved_table_count is defined %}<p class="small">{{ tx("批准范围：", "Approved scope:") }} {{ grant.approved_table_count }} {{ tx("张表", "tables") }} · {{ grant.approved_full_table_count }} {{ tx("张表全部字段", "full-column tables") }} · {{ grant.approved_column_count }} {{ tx("个单独指定字段", "explicitly selected columns") }}</p>{% endif %}{% if grant.scope_narrowed %}<p class="small">{{ tx("管理员已收窄批准范围", "Approved scope is narrower than requested.") }}</p>{% endif %}{% if grant.duration_narrowed %}<p class="small">{{ tx("批准期限短于申请期限", "Approved duration is shorter than requested.") }}</p>{% endif %}{% if grant.approval_reason %}<p class="small">{{ tx("审批说明", "Approval note") }}: {{ grant.approval_reason }}</p>{% endif %}{% if grant.revoked_at %}<span class="status">{{ tx("已撤销","Revoked") }}</span>{% elif grant.expires_at <= now %}<span class="status">{{ tx("已过期","Expired") }}</span>{% elif not grant.currently_active %}<span class="status">{{ tx("授权条件已变化","Access conditions changed") }}</span><p class="small muted">{{ tx("请重新申请或联系管理员。","Request access again or contact your administrator.") }}</p>{% elif grant.id in issued_grants|default([]) %}<a href="#tokens">{{ tx("已有有效 Token，查看或撤销","View or revoke existing token") }}</a>{% else %}<form method="post" action="/portal/token/issue"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="grant_id" value="{{ grant.id }}"><button type="submit">{{ tx("生成 MCP Token","Create MCP token") }}</button></form>{% endif %}</div>
+</article>{% else %}<p class="empty">{{ tx("无已获授权，无法生成 Token。","No granted access. Token creation is unavailable.") }}</p>{% endfor %}
+</section>
+<section class="section" id="tokens"><h2>{{ tx("我的 MCP Token","My MCP tokens") }}</h2><p class="muted">{{ tx("只显示标识前缀。授权失效后凭证不可使用。","Only token prefixes are shown. Tokens cannot be used after access expires or is revoked.") }}</p>
+{% for token in tokens %}<article class="record"><div><h3>{% for grant in grants if grant.id == token.grant_id %}{{ grant.title }} · {% endfor %}<code>{{ token.token_prefix }}…</code></h3><p>{{ tx("到期","Expires") }} {{ token.expires_at|dt }} (UTC+8)</p></div><div>
+{% if token.enabled and token.expires_at and token.expires_at > now %}{% if not token.currently_active %}<p>{{ tx("暂不可用","Unavailable") }}</p>{% endif %}<form method="post" action="/portal/token/revoke"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="token_id" value="{{ token.id }}"><button class="secondary danger" type="submit">{{ tx("撤销 Token","Revoke token") }}</button></form>{% else %}<span class="status">{{ tx("已失效","Inactive") }}</span>{% endif %}</div></article>{% else %}<p class="empty">{{ tx("暂无 Token。","No tokens yet.") }}</p>{% endfor %}
+</section>
+{% endblock %}
