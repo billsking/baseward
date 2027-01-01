@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block content %}
+<section class="login-panel"><p class="eyebrow">{{ tx("用户门户","User portal") }}</p>
+<h1>{{ tx("登录数据访问门户","Sign in to data access") }}</h1>
+<p class="muted">{{ tx("使用管理员分配的账号，查看可申请的数据源和个人授权。","Use the account provided by your administrator to browse available data sources and manage your access.") }}</p>
+<form method="post" action="/portal/login" class="stack">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<label>{{ tx("用户名","Username") }}<input name="username" autocomplete="username" maxlength="64" required autofocus></label>
+<label>{{ tx("密码","Password") }}<input type="password" name="password" autocomplete="current-password" required></label>
+<button type="submit">{{ tx("登录","Sign in") }}</button>
+</form>
+<p class="muted small">{{ tx("还没有账号？联系管理员。此门户不提供自助注册。","No account yet? Contact an administrator. Self-registration is not available.") }}</p>
+<a href="/admin/login">{{ tx("管理员登录","Administrator sign-in") }}</a>
+</section>{% endblock %}

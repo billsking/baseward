@@ -291,3 +291,7 @@ Chinese-only.
 Apache License 2.0 — see [LICENSE](LICENSE).
 
 Copyright 2026 The BaseWard Authors.
+
+### User access requests (MVP)
+
+Administrators may create ordinary users and publish a limited, read-only data-source catalog. Users sign in at /portal to request access; approved grants enable personal revocable MCP tokens. See [user access architecture](docs/user-access-mvp.md).

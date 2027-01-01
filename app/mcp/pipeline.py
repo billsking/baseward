@@ -581,6 +581,11 @@ async def _execute_read(
                         _literal_sql(databases.use_statement(prepared.database))
                     )
                     thread_id = await _connection_id(conn)
+                    try:
+                        await query_pipeline.require_current_user_grant(services, principal, prepared.datasource)
+                    except query_pipeline.GatewayError as exc:
+                        await query_pipeline.conclude_denied(services, prepared, exc.code, exc.message)
+                        raise
                     columns, rows, masked_columns, truncated_reason = await conn.run_sync(
                         _read_batches, services, prepared
                     )
@@ -674,11 +679,11 @@ def _scope_allowed_columns(
     return sorted(tables - narrowed), explicit, sorted(databases)
 
 
-def _database_entries(available: list[databases.DatabasePolicy]) -> list[dict]:
+def _database_entries(available: list[databases.DatabasePolicy], *, user_bound: bool = False) -> list[dict]:
     entries = []
     for policy in available:
-        entry = {"name": policy.name, "read_only": policy.is_read_only}
-        if policy.remark:
+        entry = {"name": policy.name, "read_only": user_bound or policy.is_read_only}
+        if policy.remark and not user_bound:
             entry["description"] = policy.remark
         entries.append(entry)
     return entries
@@ -844,7 +849,7 @@ async def search_objects(
         "request_id": request_id,
         "datasource": ds.name,
         "database": database,
-        "databases": _database_entries(available),
+        "databases": _database_entries(available, user_bound=principal.user_bound),
         "objects": payload_objects,
         "truncated": truncated,
     }
@@ -866,20 +871,24 @@ async def list_datasources(
         for item in await services.datasources.list_all():
             if not (item.enabled and principal.scope.allows_datasource(item.id)):
                 continue
+            try:
+                await query_pipeline.require_current_user_grant(services, principal, item)
+            except query_pipeline.GatewayError:
+                continue
             _exposed, policies, available = await query_pipeline.database_options(
                 services, item, principal.scope
             )
             items.append(
                 {
                     "name": item.name,
-                    "description": item.remark,
+                    "description": None if principal.user_bound else item.remark,
                     "default_database": next(
                         (p.name for p in available if p.name == item.default_database), None
                     ),
                     # Aggregate field independent of the token (A29/D70); check databases[] for per-database decisions.
-                    "is_read_only": bool(item.is_read_only)
+                    "is_read_only": principal.user_bound or bool(item.is_read_only)
                     or all(policy.is_read_only for policy in policies),
-                    "databases": _database_entries(available),
+                    "databases": _database_entries(available, user_bound=principal.user_bound),
                 }
             )
         duration = query_pipeline.elapsed_ms(query_started)
@@ -1092,11 +1101,11 @@ async def describe_datasource(
     return {
         "request_id": request_id,
         "datasource": ds.name,
-        "description": getattr(ds, "remark", None),
+        "description": None if principal.user_bound else getattr(ds, "remark", None),
         "default_database": next((p.name for p in available if p.name == ds.default_database), None),
-        "is_read_only": bool(ds.is_read_only)
+        "is_read_only": principal.user_bound or bool(ds.is_read_only)
         or all(policy.is_read_only for policy in policies),
-        "databases": _database_entries(available),
+        "databases": _database_entries(available, user_bound=principal.user_bound),
         "tables": tables,
         "truncated": truncated,
     }

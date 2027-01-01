@@ -783,3 +783,45 @@ async def test_unresolved_union_masking_is_a_policy_denial(monkeypatch):
     assert caught.value.audited
     assert "explicit projection columns" in caught.value.message
     audit.mark_denied_best_effort.assert_awaited_once()
+
+
+
+async def test_user_bound_write_denied_on_writable_datasource(monkeypatch):
+    from dataclasses import replace
+
+    async def valid_grant(*args):
+        return None
+    monkeypatch.setattr(query_pipeline, "require_current_user_grant", valid_grant)
+    principal = replace(PRINCIPAL, user_bound=True)
+    services, audit, pool = make_services(make_datasource(is_read_only=0))
+    with pytest.raises(ToolError):
+        await execute_sql(services, principal, "", "demo", "UPDATE demo SET x=1")
+    assert not pool.called
+    assert audit.denied
+
+
+async def test_user_bound_export_denied_before_datasource_resolution():
+    from dataclasses import replace
+
+    principal = replace(PRINCIPAL, user_bound=True)
+    services, audit, pool = make_services()
+    with pytest.raises(query_pipeline.GatewayError) as exc:
+        await prepare_read(
+            services=services, principal=principal, client_ip="",
+            datasource_name="demo", sql="SELECT 1", channel="mcp_export",
+        )
+    assert exc.value.code == "CREDENTIAL_ISSUE_DENIED"
+    assert not pool.called
+    assert audit.denied
+
+
+async def test_user_bound_cannot_probe_unauthorized_datasource_name():
+    from dataclasses import replace
+
+    principal = replace(PRINCIPAL, user_bound=True, scope=TokenScope(datasources=frozenset({1})))
+    services, _, _ = make_services_multi([make_datasource(), make_datasource(id=2, name="private")])
+    with pytest.raises(query_pipeline.GatewayError) as hidden:
+        await query_pipeline.resolve_datasource(services, principal, "private")
+    with pytest.raises(query_pipeline.GatewayError) as missing:
+        await query_pipeline.resolve_datasource(services, principal, "missing")
+    assert hidden.value.code == missing.value.code == "DATASOURCE_NOT_FOUND"

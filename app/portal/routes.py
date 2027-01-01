@@ -1,0 +1,517 @@
+"""User portal with purpose-separated sessions and a super-admin approval surface."""
+
+from __future__ import annotations
+
+import hmac
+import secrets
+from pathlib import Path
+
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
+from fastapi.templating import Jinja2Templates
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+
+from app.access.service import AccessService
+from app.clock import format_shanghai, utcnow
+from app.db.models import AdminUser
+from app.errors import AdminForbidden, CSRFError, NotFound, ValidationError
+from app.i18n import get_locale
+from app.netip import client_ip_from_scope
+from app.security.admin_auth import require_admin, verify_csrf
+from app.security.crypto import derive_key
+from app.security.login_guard import LoginGuard
+from app.tokens.scope import TokenScope
+
+router = APIRouter()
+templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+templates.env.filters["dt"] = format_shanghai
+COOKIE = "gw_portal_session"
+LOGIN_COOKIE = "gw_portal_login"
+SESSION_AGE = 8 * 60 * 60
+LOGIN_AGE = 10 * 60
+AUTH_ERROR = (
+    "登录失败，请检查账户或稍后再试。",
+    "Sign-in failed. Check your credentials or try again later.",
+)
+FORM_ERROR = (
+    "请求未完成。请检查输入，刷新页面后重试。",
+    "The request was not completed. Check the input and retry.",
+)
+
+
+def _services(request):
+    return request.app.state.services
+
+
+def _access(request):
+    return AccessService(_services(request).session_factory)
+
+
+def _language(zh, en):
+    return en if get_locale() == "en" else zh
+
+
+def _serializer(request, purpose):
+    key = derive_key(_services(request).settings.master_key_bytes, b"dbgw-portal-v1")
+    return URLSafeTimedSerializer(key, salt=f"baseward-portal-{purpose}-v1")
+
+
+def _read(request, name, purpose, age):
+    value = request.cookies.get(name)
+    if not value or len(value) > 2048:
+        return None
+    try:
+        data = _serializer(request, purpose).loads(value, max_age=age)
+    except BadSignature:
+        return None
+    return data if isinstance(data, dict) and data.get("aud") == purpose else None
+
+
+def _cookie(request, response, name, purpose, values, age):
+    response.set_cookie(
+        name,
+        _serializer(request, purpose).dumps({"aud": purpose, **values}),
+        max_age=age,
+        httponly=True,
+        secure=_services(request).settings.cookie_secure,
+        samesite="strict",
+        path="/portal",
+    )
+
+
+def _new_session(request, response, user):
+    _cookie(
+        request,
+        response,
+        COOKIE,
+        "user",
+        {
+            "uid": user.id,
+            "ver": user.session_version,
+            "csrf": secrets.token_hex(32),
+        },
+        SESSION_AGE,
+    )
+    response.delete_cookie(LOGIN_COOKIE, path="/portal")
+
+
+def _no_store(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    return response
+
+
+def _redirect(path):
+    return _no_store(RedirectResponse(path, status_code=303))
+
+
+def _render(request, name, status=200, **context):
+    return _no_store(
+        templates.TemplateResponse(
+            request=request,
+            name=name,
+            context={
+                "tx": _language,
+                "locale": get_locale(),
+                "now": utcnow(),
+                **context,
+            },
+            status_code=status,
+        )
+    )
+
+
+def _check_csrf(payload, token):
+    expected = payload.get("csrf") if payload else None
+    if (
+        not isinstance(expected, str)
+        or not isinstance(token, str)
+        or not hmac.compare_digest(expected, token)
+    ):
+        raise CSRFError("CSRF validation failed")
+
+
+async def _session(request):
+    data = _read(request, COOKIE, "user", SESSION_AGE)
+    if (
+        not data
+        or not isinstance(data.get("uid"), str)
+        or not isinstance(data.get("ver"), int)
+    ):
+        return None, None
+    user = await _access(request).get_user(data["uid"])
+    if not user or not user.enabled or user.session_version != data["ver"]:
+        return None, None
+    return user, data
+
+
+def _login(request, error=None, status=200):
+    nonce = secrets.token_hex(32)
+    response = _render(request, "login.html", status, csrf=nonce, error=error)
+    _cookie(request, response, LOGIN_COOKIE, "login", {"csrf": nonce}, LOGIN_AGE)
+    return response
+
+
+def _guard(request):
+    state = request.app.state
+    if not hasattr(state, "portal_login_guard"):
+        state.portal_login_guard = LoginGuard(5, 300, 300)
+    return state.portal_login_guard
+
+
+@router.get("/portal/login")
+async def login_get(request: Request):
+    user, _ = await _session(request)
+    if user:
+        return _redirect("/portal/password" if user.must_change_password else "/portal")
+    return _login(request)
+
+
+@router.post("/portal/login")
+async def login_post(request: Request):
+    form = await request.form()
+    try:
+        _check_csrf(_read(request, LOGIN_COOKIE, "login", LOGIN_AGE), form.get("_csrf"))
+    except CSRFError:
+        return _login(request, _language(*FORM_ERROR), 400)
+    username = str(form.get("username", "")).strip().lower()
+    password = str(form.get("password", ""))
+    ip = client_ip_from_scope(
+        request.scope, getattr(_services(request), "trusted_proxies", ())
+    )
+    guard = _guard(request)
+    # Separate per-IP and per-account buckets prevent switching usernames or IPs to evade pair limits.
+    if (
+        guard.retry_after(username, ip)
+        or guard.retry_after(":portal-all", ip)
+        or guard.retry_after(username, "0.0.0.0")
+    ):
+        return _login(request, _language(*AUTH_ERROR), 429)
+    user = None
+    if 1 <= len(username) <= 64 and 1 <= len(password.encode("utf-8")) <= 72:
+        user = await _access(request).authenticate_user(username, password)
+    if user is None:
+        guard.record_failure(username, ip)
+        guard.record_failure(":portal-all", ip)
+        guard.record_failure(username, "0.0.0.0")
+        return _login(request, _language(*AUTH_ERROR), 401)
+    guard.reset(username, ip)
+    guard.reset(username, "0.0.0.0")
+    response = _redirect("/portal/password" if user.must_change_password else "/portal")
+    _new_session(request, response, user)
+    return response
+
+
+@router.get("/portal/password")
+async def password_get(request: Request):
+    user, data = await _session(request)
+    if not user:
+        return _redirect("/portal/login")
+    return _render(request, "password.html", user=user, csrf=data["csrf"])
+
+
+@router.post("/portal/password")
+async def password_post(request: Request):
+    user, data = await _session(request)
+    if not user:
+        return _redirect("/portal/login")
+    form = await request.form()
+    try:
+        _check_csrf(data, form.get("_csrf"))
+    except CSRFError:
+        return _render(
+            request,
+            "password.html",
+            400,
+            user=user,
+            csrf=data["csrf"],
+            error=_language(*FORM_ERROR),
+        )
+    new = str(form.get("new_password", ""))
+    old = str(form.get("old_password", ""))
+    if (
+        new != form.get("confirm_password")
+        or len(new) < 12
+        or len(new.encode("utf-8")) > 72
+        or len(old.encode("utf-8")) > 72
+    ):
+        return _render(
+            request,
+            "password.html",
+            400,
+            user=user,
+            csrf=data["csrf"],
+            error=_language(
+                "新密码须为 12–72 字节，且确认密码一致。",
+                "Use 12–72 bytes for the new password and match the confirmation.",
+            ),
+        )
+    try:
+        await _access(request).change_password(user.id, old, new)
+    except (ValidationError, NotFound):
+        return _render(
+            request,
+            "password.html",
+            400,
+            user=user,
+            csrf=data["csrf"],
+            error=_language(*FORM_ERROR),
+        )
+    response = _redirect("/portal/login")
+    response.delete_cookie(COOKIE, path="/portal")
+    return response
+
+
+@router.post("/portal/logout")
+async def logout(request: Request):
+    user, data = await _session(request)
+    form = await request.form()
+    if user:
+        try:
+            _check_csrf(data, form.get("_csrf"))
+        except CSRFError:
+            return _render(request, "error.html", 400, error=_language(*FORM_ERROR))
+        await _access(request).revoke_user_sessions(user.id, data["ver"])
+    response = _redirect("/portal/login")
+    response.delete_cookie(COOKIE, path="/portal")
+    return response
+
+
+async def _portal_page(request, user, data, *, error=None, status=200, secret=None):
+    service = _access(request)
+    return _render(
+        request,
+        "home.html",
+        status,
+        user=user,
+        csrf=data["csrf"],
+        catalog=await service.list_catalog(),
+        requests=await service.list_requests(user.id),
+        grants=await service.list_grants(user.id),
+        tokens=await service.list_tokens(user.id),
+        error=error,
+        secret=secret,
+    )
+
+
+@router.get("/portal")
+@router.get("/portal/")
+async def portal_home(request: Request):
+    user, data = await _session(request)
+    if not user:
+        return _redirect("/portal/login")
+    if user.must_change_password:
+        return _redirect("/portal/password")
+    return await _portal_page(request, user, data)
+
+
+@router.post("/portal/request")
+@router.post("/portal/token/issue")
+@router.post("/portal/token/revoke")
+async def portal_action(request: Request):
+    user, data = await _session(request)
+    if not user:
+        return _redirect("/portal/login")
+    if user.must_change_password:
+        return _redirect("/portal/password")
+    form = await request.form()
+    service = _access(request)
+    try:
+        _check_csrf(data, form.get("_csrf"))
+        if request.url.path.endswith("/request"):
+            await service.request_access(
+                user.id,
+                int(form.get("datasource_id", "")),
+                str(form.get("purpose", "")),
+                int(form.get("days", "")),
+            )
+        elif request.url.path.endswith("/issue"):
+            plaintext, _ = await service.issue_token(
+                user.id, str(form.get("grant_id", ""))
+            )
+            return await _portal_page(request, user, data, secret=plaintext)
+        else:
+            await service.revoke_token(user.id, int(form.get("token_id", "")))
+    except (CSRFError, ValidationError, NotFound, ValueError, TypeError):
+        return await _portal_page(
+            request, user, data, error=_language(*FORM_ERROR), status=400
+        )
+    return _redirect("/portal")
+
+
+def _scope_lines(raw):
+    if not raw:
+        return ""
+    try:
+        scope = TokenScope.from_json(raw)
+        lines = []
+        for table in sorted(scope.tables):
+            cols = scope.allowed_columns(
+                table.datasource_id, table.database, table.table
+            )
+            # The readable syntax cannot represent separators inside identifiers; use advanced JSON.
+            values = [table.database, table.table, *(cols or ())]
+            if any(any(ch in value for ch in "|,\r\n") for value in values):
+                return ""
+            lines.append(
+                " | ".join([table.database, table.table, ", ".join(sorted(cols or ()))])
+            )
+        return "\n".join(lines)
+    except (ValueError, ValidationError):
+        return ""
+
+
+def _form_scope(form, datasource_id, *, optional=False):
+    raw = str(form.get("scope", "")).strip()
+    lines = str(form.get("scope_lines", "")).strip()
+    if raw and lines:
+        raise ValueError("Choose either structured scope or advanced JSON.")
+    if raw:
+        return TokenScope.from_json(raw)
+    if not lines:
+        if optional:
+            return None
+        raise ValueError("Scope is required.")
+    if len(lines.encode("utf-8")) > 60000:
+        raise ValueError("Scope too large.")
+    tables = []
+    columns = []
+    seen = set()
+    for line in lines.splitlines():
+        if not line.strip():
+            continue
+        fields = [value.strip() for value in line.split("|")]
+        if len(fields) != 3 or not fields[0] or not fields[1]:
+            raise ValueError("Each scope row must contain database, table and columns.")
+        database, table, raw_cols = fields
+        if (database, table) in seen or "*" in database or "*" in table:
+            raise ValueError("Duplicate or wildcard scope row.")
+        seen.add((database, table))
+        tables.append([datasource_id, database, table])
+        for col in raw_cols.split(",") if raw_cols else []:
+            if not col.strip() or "*" in col:
+                raise ValueError("Empty or wildcard column.")
+            columns.append([datasource_id, database, table, col.strip()])
+    if not tables:
+        raise ValueError("Scope is required.")
+    return TokenScope.from_dict(
+        {
+            "datasources": [datasource_id],
+            "tables": tables,
+            "columns": columns,
+            "unrestricted_tables": [],
+            "unrestricted_databases": [],
+        }
+    )
+
+
+templates.env.filters["scope_lines"] = _scope_lines
+
+
+async def _admin(request):
+    services = _services(request)
+    session = await require_admin(request, services)
+    # Do not reuse legacy role-normalization semantics for this new control plane.
+    async with services.session_factory() as db:
+        row = await db.get(AdminUser, session.admin_id)
+    if row is None or row.role != "super_admin" or session.role != "super_admin":
+        raise AdminForbidden("Only the super administrator may manage user access.")
+    return session
+
+
+async def _admin_page(request, session, *, error=None, status=200, secret=None):
+    service = _access(request)
+    return _render(
+        request,
+        "admin.html",
+        status,
+        session=session,
+        csrf=session.csrf,
+        users=await service.list_users(),
+        catalog=await service.list_catalog_admin(),
+        sources=await _services(request).datasources.list_all(),
+        requests=await service.list_requests(),
+        grants=await service.list_grants(),
+        error=error,
+        secret=secret,
+    )
+
+
+@router.get("/admin/access")
+async def admin_access(request: Request):
+    return await _admin_page(request, await _admin(request))
+
+
+@router.post("/admin/access/{action}")
+async def admin_action(request: Request, action: str):
+    session = await _admin(request)
+    form = await request.form()
+    service = _access(request)
+    actor = session.admin_id
+    try:
+        verify_csrf(session, form.get("_csrf"))
+        if action == "user-create":
+            password = secrets.token_urlsafe(24)
+            await service.create_user(str(form.get("username", "")), password, actor)
+            return await _admin_page(request, session, secret=password)
+        if action == "user-reset":
+            password = secrets.token_urlsafe(24)
+            await service.reset_user_password(
+                str(form.get("user_id", "")), password, actor
+            )
+            return await _admin_page(request, session, secret=password)
+        if action == "user-status":
+            enabled = form.get("enabled")
+            if enabled not in ("0", "1"):
+                raise ValueError
+            await service.set_user_enabled(
+                str(form.get("user_id", "")), enabled == "1", actor
+            )
+        elif action == "catalog":
+            enabled = form.get("enabled") == "1"
+            scope = _form_scope(form, int(form.get("datasource_id", "")))
+            await service.configure_catalog(
+                int(form.get("datasource_id", "")),
+                str(form.get("title", "")),
+                str(form.get("summary", "")),
+                scope,
+                enabled,
+                actor,
+            )
+        elif action == "decide":
+            decision = form.get("decision")
+            if decision not in ("approve", "reject"):
+                raise ValueError
+            scope = None
+            if decision == "approve":
+                request_id = str(form.get("request_id", ""))
+                selected = next(
+                    (
+                        row
+                        for row in await service.list_requests()
+                        if row.id == request_id
+                    ),
+                    None,
+                )
+                if selected is None:
+                    raise NotFound("Request not found.")
+                scope = _form_scope(form, selected.datasource_id, optional=True)
+            await service.decide_request(
+                str(form.get("request_id", "")),
+                actor,
+                decision == "approve",
+                str(form.get("reason", "")),
+                scope,
+            )
+        elif action == "revoke-grant":
+            await service.revoke_grant(str(form.get("grant_id", "")), actor)
+        else:
+            return await _admin_page(
+                request, session, error=_language(*FORM_ERROR), status=404
+            )
+    except (CSRFError, ValidationError, NotFound, ValueError, TypeError):
+        return await _admin_page(
+            request, session, error=_language(*FORM_ERROR), status=400
+        )
+    return _redirect("/admin/access")

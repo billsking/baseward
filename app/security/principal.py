@@ -22,6 +22,8 @@ class Principal:
     # Set only for short-lived credentials: the actor is bound at exchange time, not per request.
     bound_actor: Actor | None = None
     short_prefix: str | None = None
+    # Portal grants are always read-only, independent of datasource policy.
+    user_bound: bool = False
 
 
 current_principal: ContextVar[Principal | None] = ContextVar("current_principal", default=None)

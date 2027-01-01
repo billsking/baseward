@@ -25,6 +25,7 @@
       </label>
       <button type="submit" class="btn btn-primary btn-block">{{ t("login.submit") }}</button>
     </form>
+    <p class="muted"><a href="/portal/login">{{ 'Ordinary user portal' if locale == 'en' else '普通用户登录' }}</a></p>
     <div class="lang-switch auth-lang-switch" aria-label="{{ t('nav.language') }}">
       <a href="{{ language_url(request, 'zh-CN') }}" class="{% if locale == 'zh-CN' %}active{% endif %}" hreflang="zh-CN" lang="zh-CN">中文</a>
       <a href="{{ language_url(request, 'en') }}" class="{% if locale == 'en' %}active{% endif %}" hreflang="en" lang="en">EN</a>

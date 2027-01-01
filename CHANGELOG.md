@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Introduce an opt-in user access portal, scoped read-only requests, super-admin approval,
+  time-limited grants and revocable personal MCP tokens. Existing admin-issued tokens retain
+  their existing permissions; user-bound tokens cannot issue exchange or SQL export credentials.
+
 - Protect token grant editing with an optimistic version check. Conflicting saves preserve the
   local draft, show the latest grant differences and require confirmation before saving on top of
   the newer version. Scope updates, the version bump and audit history still commit in one

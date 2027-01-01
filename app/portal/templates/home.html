@@ -1,0 +1,31 @@
+{% extends "base.html" %}{% block content %}
+<div class="page-title"><div><p class="eyebrow">{{ tx("个人权限","My access") }} · {{ user.username }}</p><h1>{{ tx("数据访问","Data access") }}</h1><p class="muted">{{ tx("申请只读授权。获批后可创建有限期 MCP Token，随时撤销。","Request read-only access. After approval, create a time-limited MCP token that you can revoke.") }}</p></div></div>
+{% if secret %}<section class="notice secret" role="status"><h2>{{ tx("新 Token · 仅显示一次","New token · Shown once") }}</h2><p>{{ tx("请复制到安全的凭证存储。不要发送或公开此密钥。","Copy it into a secure credential store. Do not share or publish this secret.") }}</p><pre>{{ secret }}</pre></section>{% endif %}
+<section class="section"><h2>{{ tx("可申请的数据源","Available data sources") }}</h2>
+<p class="muted">{{ tx("管理员公布的只读范围供申请；批准可缩小范围，未获批前不会展示内部数据库信息。","Administrators publish read-only access packages. Approval may narrow the scope; internal database details are hidden until granted.") }}</p>
+{% for ds in catalog %}<article class="source"><div><h3>{{ ds.title }}</h3><p>{{ ds.summary }}</p></div>
+<details><summary>{{ tx("申请访问","Request access") }}</summary>
+<form method="post" action="/portal/request" class="stack request-form">
+<input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="datasource_id" value="{{ ds.id }}">
+<label>{{ tx("用途与所需数据范围","Purpose and data needed") }}<textarea name="purpose" required maxlength="1000" rows="3" placeholder="{{ tx('说明需要访问哪些业务数据及用途','Describe the business data needed and why') }}"></textarea></label>
+<label>{{ tx("有效期（天）","Duration (days)") }}<input name="days" type="number" min="1" max="30" value="7" required></label>
+<button type="submit">{{ tx("提交审批","Submit for approval") }}</button>
+</form></details></article>
+{% else %}<p class="empty">{{ tx("暂时没有开放申请的数据源，请联系管理员。","No data sources are open for requests yet. Contact an administrator.") }}</p>{% endfor %}
+</section>
+<section class="section"><h2>{{ tx("我的申请","My requests") }}</h2>
+{% for row in requests %}<article class="record">
+<div><h3>{{ row.title }}</h3><p>{{ row.purpose }}</p><p class="small muted">{{ row.created_at|dt }} (UTC+8) · {{ row.days }} {{ tx("天","days") }}</p></div>
+<div><span class="status">{{ {'pending': tx('待审批','Pending'), 'approved': tx('已批准','Approved'), 'rejected': tx('已拒绝','Rejected')}.get(row.status,row.status) }}</span>{% if row.reason %}<p class="small">{{ row.reason }}</p>{% endif %}</div>
+</article>{% else %}<p class="empty">{{ tx("暂无申请。","No requests yet.") }}</p>{% endfor %}
+</section>
+<section class="section"><h2>{{ tx("已获授权","Granted access") }}</h2>
+{% for grant in grants %}<article class="record"><div><h3>{{ grant.title }}</h3><p>{{ tx("到期","Expires") }} {{ grant.expires_at|dt }} (UTC+8)</p><details><summary>{{ tx("查看实际数据范围","View exact granted scope") }}</summary><pre>{{ grant.scope_json }}</pre></details></div>
+<div>{% if grant.revoked_at %}<span class="status">{{ tx("已撤销","Revoked") }}</span>{% elif grant.expires_at <= now %}<span class="status">{{ tx("已过期","Expired") }}</span>{% elif not grant.currently_active %}<span class="status">{{ tx("授权条件已变化","Access conditions changed") }}</span><p class="small muted">{{ tx("请重新申请或联系管理员。","Request access again or contact your administrator.") }}</p>{% else %}<form method="post" action="/portal/token/issue"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="grant_id" value="{{ grant.id }}"><button type="submit">{{ tx("生成 MCP Token","Create MCP token") }}</button></form>{% endif %}</div>
+</article>{% else %}<p class="empty">{{ tx("无已获授权，无法生成 Token。","No granted access. Token creation is unavailable.") }}</p>{% endfor %}
+</section>
+<section class="section"><h2>{{ tx("我的 MCP Token","My MCP tokens") }}</h2><p class="muted">{{ tx("只显示标识前缀。授权失效后凭证不可使用。","Only token prefixes are shown. Tokens cannot be used after access expires or is revoked.") }}</p>
+{% for token in tokens %}<article class="record"><div><h3><code>{{ token.token_prefix }}…</code></h3><p>{{ tx("到期","Expires") }} {{ token.expires_at|dt }} (UTC+8)</p></div><div>
+{% if token.currently_active %}<form method="post" action="/portal/token/revoke"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="token_id" value="{{ token.id }}"><button class="secondary danger" type="submit">{{ tx("撤销 Token","Revoke token") }}</button></form>{% else %}<span class="status">{{ tx("已失效","Inactive") }}</span>{% endif %}</div></article>{% else %}<p class="empty">{{ tx("暂无 Token。","No tokens yet.") }}</p>{% endfor %}
+</section>
+{% endblock %}

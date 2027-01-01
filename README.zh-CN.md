@@ -240,3 +240,7 @@ openclaw plugins install ./integrations/openclaw-baseward --link
 本项目采用 [Apache License 2.0](LICENSE) 许可。
 
 Copyright 2026 The BaseWard Authors。
+
+### 用户自主申请权限（MVP）
+
+管理员可创建普通用户，主动开放有限只读数据源目录。用户在 /portal 登录、申请，审批后生成可撤销个人 MCP Token。参见[用户权限方案](docs/user-access-mvp.zh-CN.md)。
