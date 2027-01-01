@@ -15,7 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `python scripts/verify_compat.py` locally to apply the same checks. Selected jobs
   report test counts, and an unknown manual engine filter now fails the workflow.
   Failed temporary database cleanup blocks verification. Fixtures track successful
-  creates and ignore an ambient `GATEWAY_DB_URL` when opening the test management store.
+  creates. Pytest and export benchmarks ignore ambient `GATEWAY_DB_URL` overrides.
+  The export benchmark now sets a matching exchange limit for its test credentials.
+  Strict verification isolates third-party plugins and checks that the same tests
+  were collected, selected and completed.
 
 ### Added
 

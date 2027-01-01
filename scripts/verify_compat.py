@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -16,17 +17,24 @@ class CompatibilityRun:
     """Count completed tests separately from collection and fixture errors."""
 
     def __init__(self) -> None:
-        self.selected = 0
+        self._collected: Counter[str] = Counter()
+        self._selected: Counter[str] = Counter()
+        self._completed: Counter[str] = Counter()
         self.deselected = 0
-        self.passed = 0
         self.failed = 0
         self.errors = 0
         self.skipped = 0
         self.xpassed = 0
         self._passed_calls: set[str] = set()
 
+    def pytest_itemcollected(self, item: pytest.Item) -> None:
+        # Record each node before collection_modifyitems can silently filter it.
+        self._collected[item.nodeid] += 1
+
     def pytest_collection_finish(self, session: pytest.Session) -> None:
-        self.selected = len(session.items)
+        self._selected = Counter(item.nodeid for item in session.items)
+        missing = (self._collected - self._selected).total()
+        self.deselected = max(self.deselected, missing)
 
     def pytest_deselected(self, items: list[pytest.Item]) -> None:
         self.deselected += len(items)
@@ -55,16 +63,20 @@ class CompatibilityRun:
             and report.nodeid in self._passed_calls
         ):
             self._passed_calls.remove(report.nodeid)
-            self.passed += 1
+            self._completed[report.nodeid] += 1
 
     def complete(self) -> bool:
-        return self.selected == self.passed > 0 and not any(
-            (self.failed, self.errors, self.skipped, self.xpassed, self.deselected)
+        return (
+            bool(self._collected)
+            and self._collected == self._selected == self._completed
+            and not any(
+                (self.failed, self.errors, self.skipped, self.xpassed, self.deselected)
+            )
         )
 
     def counts(self) -> str:
         return (
-            f"selected={self.selected} passed={self.passed} failed={self.failed} "
+            f"selected={self._selected.total()} passed={self._completed.total()} failed={self.failed} "
             f"errors={self.errors} skipped={self.skipped} xpassed={self.xpassed} "
             f"deselected={self.deselected}"
         )
@@ -75,11 +87,17 @@ def main() -> int:
     parser.parse_args()
     if os.environ.get("PYTEST_ADDOPTS", "").strip():
         parser.error("unset PYTEST_ADDOPTS to verify the full integration suite")
+    if os.environ.get("PYTEST_PLUGINS"):
+        parser.error("unset PYTEST_PLUGINS to verify the full integration suite")
 
+    # This CLI is a dedicated process. Only load the async plugin required by the suite.
+    os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     run = CompatibilityRun()
     status = pytest.main(
         [
             "-q",
+            "-p",
+            "pytest_asyncio.plugin",
             "--tb=short",
             "-o",
             "addopts=",

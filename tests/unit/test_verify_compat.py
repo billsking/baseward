@@ -37,20 +37,21 @@ def run_compat(tmp_path):
     output = tmp_path / "github-output"
     env = os.environ.copy()
     env.pop("PYTEST_PLUGINS", None)
-    env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", GITHUB_OUTPUT=str(output))
+    env.pop("PYTEST_DISABLE_PLUGIN_AUTOLOAD", None)
+    env["GITHUB_OUTPUT"] = str(output)
     # Neither pytest.ini nor inherited options should silently narrow the suite.
     (tmp_path / "pytest.ini").write_text(
         "[pytest]\naddopts = -k first\n", encoding="utf-8"
     )
 
-    def run(source, *args, addopts=""):
+    def run(source, *args, addopts="", extra_env=None):
         (suite / "test_sample.py").write_text(
             "import pytest\n" + source, encoding="utf-8"
         )
         result = subprocess.run(
             [sys.executable, str(script), *args],
             cwd=tmp_path,
-            env={**env, "PYTEST_ADDOPTS": addopts},
+            env={**env, "PYTEST_ADDOPTS": addopts, **(extra_env or {})},
             capture_output=True,
             text=True,
             timeout=30,
@@ -116,6 +117,56 @@ def test_deselection_blocks_a_partial_pass(run_compat, tmp_path):
     result, counts = run_compat("def test_first(): pass\ndef test_second(): pass")
     assert result.returncode == 1
     assert "selected=1 passed=1" in counts and "deselected=1" in counts
+
+
+@pytest.mark.parametrize("change", ["items.pop()", "items[1] = items[0]"])
+def test_silent_filter_or_substitution_blocks_verification(
+    run_compat, tmp_path, change
+):
+    (tmp_path / "tests/integration/conftest.py").write_text(
+        f"def pytest_collection_modifyitems(items):\n    {change}\n"
+    )
+    result, counts = run_compat("def test_first(): pass\ndef test_second(): pass")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "deselected=1" in counts
+
+
+def test_reordering_preserves_the_complete_suite(run_compat, tmp_path):
+    (tmp_path / "tests/integration/conftest.py").write_text(
+        "def pytest_collection_modifyitems(items): items.reverse()\n"
+    )
+    result, counts = run_compat("def test_first(): pass\ndef test_second(): pass")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "selected=2 passed=2" in counts
+
+
+def test_environment_plugin_rejected_before_import(run_compat, tmp_path):
+    (tmp_path / "local_filter.py").write_text(
+        "from pathlib import Path\nPath('loaded').touch()\n"
+        "def pytest_collection_modifyitems(items): items.pop()\n"
+    )
+    result, counts = run_compat(
+        "def test_first(): pass\ndef test_second(): assert False",
+        extra_env={"PYTEST_PLUGINS": "local_filter", "PYTHONPATH": str(tmp_path)},
+    )
+    assert result.returncode == 2 and "PYTEST_PLUGINS" in result.stderr
+    assert not (tmp_path / "loaded").exists() and not counts
+
+
+def test_autoload_is_disabled_but_async_tests_still_run(run_compat, tmp_path):
+    metadata = tmp_path / "local_filter-1.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: local-filter\nVersion: 1\n")
+    (metadata / "entry_points.txt").write_text("[pytest11]\nfilter = local_filter\n")
+    (tmp_path / "local_filter.py").write_text(
+        "raise RuntimeError('unexpected plugin')\n"
+    )
+    result, counts = run_compat(
+        "@pytest.mark.asyncio\nasync def test_first(): pass",
+        extra_env={"PYTHONPATH": str(tmp_path)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "selected=1 passed=1" in counts
 
 
 def test_failed_teardown_does_not_count_as_a_pass(run_compat):

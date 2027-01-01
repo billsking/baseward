@@ -211,8 +211,11 @@ cp .env.test.example .env.test   # first use only
 python scripts/verify_compat.py
 ```
 
-The command runs all of `tests/integration/`. It rejects pytest arguments and nonempty
-`PYTEST_ADDOPTS` and clears the project's `addopts` for this run. Exit 0 requires a nonempty
+The command runs all of `tests/integration/`. Unset `PYTEST_ADDOPTS` and `PYTEST_PLUGINS`
+before running it. It rejects pytest arguments, clears the project's `addopts` for this run,
+disables third-party plugin discovery and loads `pytest-asyncio` explicitly. It compares
+test IDs and their multiplicities at collection, after selection and after successful teardown.
+Reordering is fine. Removing or replacing cases blocks verification. Exit 0 requires a nonempty
 suite with every test passing through teardown. Skips (including skipped modules and xfail),
 unexpected passes of xfail tests, deselection and incomplete execution all block verification.
 The command preserves pytest's nonzero exit codes. If pytest returns 0 with an incomplete

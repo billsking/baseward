@@ -8,6 +8,30 @@ import pytest
 from tests.integration.databases import DatabaseCleanupError, temporary_engine
 
 
+@pytest.mark.parametrize("key", ["GATEWAY_DB_URL", "gateway_db_url", "GateWay_Db_Url"])
+async def test_process_setup_masks_ambient_and_dotenv_urls(key, monkeypatch, tmp_path):
+    from app.config import Settings
+    from app.db.schema import create_management_engine
+    from tests.fixture_env import prepare_test_environment
+
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "unrelated"
+    url = f"sqlite+aiosqlite:///{folder.as_posix()}"
+    (tmp_path / ".env").write_text(
+        f"GATEWAY_DB_URL={url}/dotenv.db\n", encoding="utf-8"
+    )
+    monkeypatch.setenv(key, f"{url}/process.db")
+    prepare_test_environment()
+    settings = Settings()
+    assert settings.db_url is None
+    engine = create_management_engine(settings)
+    try:
+        assert engine.url.get_backend_name() == "mysql"
+    finally:
+        await engine.dispose()
+    assert not folder.exists()
+
+
 class FakeEngine:
     def __init__(self, *, existing=(), blocked=(), fail_commit=False):
         self.databases = set(existing)

@@ -33,6 +33,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from tests.fixture_env import prepare_test_environment
+
+prepare_test_environment()
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -51,6 +55,7 @@ MB = 1024 * 1024
 MEMORY_LIMIT = 64 * MB
 MEMORY_DRIFT_LIMIT = 32 * MB
 AC12_THRESHOLD_MS = 100.0
+BENCH_CREDENTIAL_TTL_MINUTES = 480
 
 WIDE_DDL = """
 CREATE TABLE {table} (
@@ -381,6 +386,7 @@ async def run_bench(args: argparse.Namespace) -> dict:
 
         settings = Settings(
             _env_file=None,
+            db_url=None,
             master_key=base64.b64encode(b"b" * 32).decode("ascii"),
             admin_user="bench-admin",
             admin_password="bench-admin-password",
@@ -399,7 +405,8 @@ async def run_bench(args: argparse.Namespace) -> dict:
             mysql_export_max_rows=args.rows + args.conc_rows + 1000,
             mysql_export_max_seconds=600,
             mysql_export_fetch_batch=args.fetch_batch,
-            short_credential_ttl_minutes=480,
+            short_credential_ttl_minutes=BENCH_CREDENTIAL_TTL_MINUTES,
+            exchange_max_ttl_minutes=BENCH_CREDENTIAL_TTL_MINUTES,
         )
         app = create_app(settings)
         server = uvicorn.Server(

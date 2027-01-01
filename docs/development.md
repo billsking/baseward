@@ -34,8 +34,12 @@ pytest -q -m integration
 
 The fixtures create a `dbgw_test_<random>` management database and upstream database for each test and drop them afterwards; they never connect to or modify other databases. Multi-database cases create a second upstream database and add it to the datasource's accessible-databases list.
 
-The fixture pins the management store to the temporary database even if `GATEWAY_DB_URL`
-is set. It tracks successful creates and attempts every drop in reverse order. Ordinary pytest
+Pytest and the export benchmark mask `GATEWAY_DB_URL` from the process and `.env` before
+importing the application. This also covers mixed-case names. The MySQL fixture and benchmark
+use the temporary management database on the test instance. PostgreSQL management tests
+still require a separate `TEST_PG_URL`.
+
+The fixture tracks successful creates and attempts every drop in reverse order. Ordinary pytest
 logs drop failures for the main management and business database pair. To treat these as
 errors during a targeted run, add `-o strict_database_cleanup=true`. The compatibility
 command enables this automatically. Additional database and engine disposal failures remain
