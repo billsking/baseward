@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+Agents can now join read-only results across two MySQL instances on an explicitly
+approved route. The tool stays off by default. Administrators can also review
+grant history, resolve conflicting edits and add database remarks.
+
 ### Changed
 
 - Raise the minimum SQLAlchemy version to 2.0.59. Verify pooled MySQL connections
@@ -50,6 +56,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SELECT 1` traffic during joins using persistent MCP sessions.
 - Restrict table and column pickers and grant import checks to exposed databases.
   Preserve the write policy of a legacy default database when saving its first remark.
+
+### Upgrade notes (0.2.0 → 0.3.0)
+
+- Back up the management database and retain the master key. Allow MySQL migrations
+  019–024 to run at startup. SQLite and PostgreSQL use the ORM upgrade path.
+- Start with `GATEWAY_MCP_JOIN_ENABLED=false` and `GATEWAY_MCP_JOIN_ROUTES=[]`.
+  Verify the original five tools before testing joins in isolation.
+- To disable joins, clear the routes, turn off the switch, restart every gateway
+  and reconnect clients. Keep the audit records and schema. Older versions may
+  fail to create tokens after the upgrade. See the [rollback guide](docs/deployment.md#join_query).
 
 ## [0.2.0] - 2026-12-29
 
