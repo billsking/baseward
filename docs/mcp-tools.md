@@ -125,6 +125,8 @@ When you already know the result set will exceed the return limit, or that `exec
 
 ### join_query
 
+Portal-issued personal MCP tokens cannot call this tool, even when it is visible. Only administrator-issued route-bound tokens and eligible short credentials may use it; all normal route and scope checks still apply.
+
 **First call.** To enrich failed orders with a membership tier and a masked phone number, first confirm that the flow from orders to members is approved. The members database receives the relevant user IDs even if the result omits them.
 
 1. Read the `initialize` instructions and check the `join_query` `inputSchema` in `tools/list`. Only the five original tools appear by default. If the sixth tool is still missing after reconnecting, ask the administrator to check the [switch and routes](configuration.md#gateway_mcp_join_routes). Do not transfer keys manually between two queries.
