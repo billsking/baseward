@@ -5,11 +5,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 import pytest
-from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.tokens.scope import TableRef, TokenScope
-from tests.integration.conftest import admin_login, business_engine
+from tests.integration.conftest import admin_login, business_engine, temporary_upstream
 
 pytestmark = pytest.mark.integration
 
@@ -17,29 +15,8 @@ pytestmark = pytest.mark.integration
 @asynccontextmanager
 async def extra_databases(env, suffixes: tuple[str, ...]):
     names = [f"{env.biz_db}_{suffix}" for suffix in suffixes]
-    engine = create_async_engine(
-        URL.create(
-            "mysql+aiomysql",
-            username=env.db_user,
-            password=env.db_password,
-            host=env.db_host,
-            port=env.db_port,
-            query={"charset": "utf8mb4"},
-        ),
-        connect_args={"connect_timeout": 5},
-    )
-    try:
-        async with engine.begin() as conn:
-            for name in names:
-                await conn.exec_driver_sql(
-                    f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-                )
+    async with temporary_upstream(env, *names):
         yield names
-    finally:
-        async with engine.begin() as conn:
-            for name in names:
-                await conn.exec_driver_sql(f"DROP DATABASE IF EXISTS `{name}`")
-        await engine.dispose()
 
 
 async def test_picker_save_list_display_and_scope(env):

@@ -29,6 +29,14 @@ grant history, resolve conflicting edits and add database remarks.
 
 - Raise the minimum SQLAlchemy version to 2.0.59. Verify pooled MySQL connections
   on reuse and check that replacements start with autocommit disabled.
+- Require a complete integration run for the engine compatibility matrix. Run
+  `python scripts/verify_compat.py` locally to apply the same checks. Selected jobs
+  report test counts, and an unknown manual engine filter now fails the workflow.
+  Failed temporary database cleanup blocks verification. Fixtures track successful
+  creates. Pytest and export benchmarks ignore ambient `GATEWAY_DB_URL` overrides.
+  The export benchmark now sets a matching exchange limit for its test credentials.
+  Strict verification isolates third-party plugins and checks that the same tests
+  were collected, selected and completed.
 
 ### Added
 

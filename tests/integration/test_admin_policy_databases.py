@@ -6,10 +6,8 @@ from contextlib import asynccontextmanager
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from tests.integration.conftest import admin_login, call_tool, mcp_session
+from tests.integration.conftest import admin_login, call_tool, mcp_session, temporary_upstream
 
 pytestmark = pytest.mark.integration
 
@@ -17,31 +15,13 @@ pytestmark = pytest.mark.integration
 @asynccontextmanager
 async def extra_database(env):
     name = f"{env.biz_db}_rep"
-    engine = create_async_engine(
-        URL.create(
-            "mysql+aiomysql",
-            username=env.db_user,
-            password=env.db_password,
-            host=env.db_host,
-            port=env.db_port,
-            query={"charset": "utf8mb4"},
-        ),
-        connect_args={"connect_timeout": 5},
-    )
-    try:
+    async with temporary_upstream(env, name) as engine:
         async with engine.begin() as conn:
-            await conn.exec_driver_sql(
-                f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-            )
             await conn.exec_driver_sql(
                 f"CREATE TABLE `{name}`.notes "
                 "(id INT NOT NULL PRIMARY KEY, note VARCHAR(32) NULL)"
             )
         yield name
-    finally:
-        async with engine.begin() as conn:
-            await conn.exec_driver_sql(f"DROP DATABASE IF EXISTS `{name}`")
-        await engine.dispose()
 
 
 async def configure_databases(env, report_db: str, *, total_read_only: bool):

@@ -201,14 +201,49 @@ MySQL.
 
 ## How to verify an engine
 
-Verification is running the existing suite against the engine, not writing new assertions:
-
-> **CI automation (since 0.1.0)**: `.github/workflows/compat.yml` ("Engine Compatibility Matrix" in GitHub Actions) runs nightly and on manual `workflow_dispatch` on separate runners, starting MariaDB 11.8, MySQL 8.4, TiDB v8.5.0 and OceanBase CE 4.4.2.1, preparing test credentials via `scripts/wait_mysql.py`, and running the [applicable integration suite](development.md) (dual MySQL on the 8.4 job, single-instance tests on the others), recording image, commit and result in each job's summary. A pass there means "passed in that CI container setup only" — it does not claim cluster topologies, failover or managed-service specifics. The manual records from 2026-11-09 below are preserved as history; treat new CI runs or entries recorded with the same rigor as the up-to-date evidence. Engines without public runnable images (such as PolarDB) still require self-verification on your own instances using the commands in this section.
+Use a disposable instance and a test account that can create and drop databases. The fixtures
+create and remove temporary databases. **Never point `.env.test` at production.** From the
+repository root, with the development dependencies installed, run the same check as the matrix.
 
 ```bash
-cp .env.test.example .env.test      # TEST_DB_HOST/PORT/USER/PASSWORD against the target engine
-pytest -q -m integration            # needs CREATE/DROP DATABASE on the test account
+cp .env.test.example .env.test   # first use only
+# Set TEST_DB_HOST, TEST_DB_PORT, TEST_DB_USER and TEST_DB_PASSWORD for the test instance.
+python scripts/verify_compat.py
 ```
+
+By default the command runs all of `tests/integration/`, including cross-instance MySQL
+join tests. Supply an independent MySQL 8 right endpoint via `TEST_JOIN_DB_*`. For an
+engine covered by a single-instance matrix leg, explicitly run
+`python scripts/verify_compat.py --single-instance`: only `test_join_query.py` is excluded
+before collection, and the result is labeled single-instance. All other tests remain mandatory. Unset `PYTEST_ADDOPTS` and `PYTEST_PLUGINS`
+before running it. It rejects arbitrary pytest arguments, clears the project's `addopts` for this run,
+disables third-party plugin discovery and loads `pytest-asyncio` explicitly. It compares
+test IDs and their multiplicities at collection, after selection and after successful teardown.
+Reordering is fine. Removing or replacing cases blocks verification. Exit 0 requires a nonempty
+suite with every test passing through teardown. Skips (including skipped modules and xfail),
+unexpected passes of xfail tests, deselection and incomplete execution all block verification.
+The command preserves pytest's nonzero exit codes. If pytest returns 0 with an incomplete
+run, the command exits 1. Ordinary pytest can still succeed with database tests skipped
+when `.env.test` is missing.
+
+**Temporary database cleanup.** The strict command treats a failed drop as a test error.
+If both databases for one fixture fail to drop, the local diagnostic lists both names and
+exception types, and the summary counts one teardown error. That test contributes no pass
+to the compatibility count, even if pytest reports a successful test body. Inspect the
+named databases on the disposable instance, resolve the cleanup issue, then rerun. A new
+run uses new names and will not remove databases from a previous run. Keep secrets out of
+`TEST_DB_PREFIX`, which is visible in the names.
+
+The nightly and manual [Engine Compatibility Matrix](../.github/workflows/compat.yml) prepares
+MariaDB 11.8, MySQL 8.4, TiDB v8.5.0 and OceanBase CE 4.4.2.1 on separate runners using
+`scripts/wait_mysql.py`. The MySQL 8.4 job starts a second MySQL 8.0 server and runs the entire suite; the other
+three jobs select the single-instance profile. Each selected job records image, commit,
+scope, outcome and counts.
+A pass counts only after successful teardown. Collection and fixture errors are counted
+separately, so the totals need not add up to the number selected. Missing counts are shown
+as `unavailable`. A result covers only that container setup and declared scope. For engines such as PolarDB
+without a public image, record the exact engine version, commit, environment and counts from
+your own isolated run. The runner does not identify the engine for you.
 
 The suite asserts the four invariants that the product promise rests on: AST default deny,
 four-level token scopes, result masking, and fail-closed audit. Engines that pass get moved from

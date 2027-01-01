@@ -36,6 +36,17 @@ The fixtures create a `dbgw_test_<random>` management database and upstream data
 
 For `tests/integration/test_join_query.py`, also configure `TEST_JOIN_DB_*` for an independent MySQL 8 instance with a different `@@server_uuid` and permission to create and drop temporary databases. Local runs skip this suite if the second endpoint is missing. The dual-instance CI job requires both endpoints. See the [join acceptance report](join-acceptance.zh-CN.md) for test scope and capacity measurements.
 
+Pytest and the export benchmark mask `GATEWAY_DB_URL` from the process and `.env` before
+importing the application. This also covers mixed-case names. The MySQL fixture and benchmark
+use the temporary management database on the test instance. PostgreSQL management tests
+still require a separate `TEST_PG_URL`.
+
+The fixture tracks successful creates and attempts every drop in reverse order. Ordinary pytest
+logs drop failures for the main management and business database pair. To treat these as
+errors during a targeted run, add `-o strict_database_cleanup=true`. The compatibility
+command enables this automatically. Additional database and engine disposal failures remain
+fatal in both modes.
+
 ### Browser form tests (real Chromium)
 
 `tests/browser/` uses Playwright to render the admin templates and run `app/static/*.js` in real Chromium (no MySQL needed; tests skip silently without the `playwright` package or browser binary, so CI has a dedicated `browser-tests` job that installs Chromium and runs them):
@@ -73,7 +84,18 @@ CI's `openclaw-bridge` job runs the same three commands on every push and pull r
 
 ### Engine compatibility matrix (scheduled and manual CI)
 
-PR/push CI runs MySQL 8.0 only. `.github/workflows/compat.yml` (**Engine Compatibility Matrix** in GitHub Actions) runs nightly and on `workflow_dispatch`: each engine starts in its own runner container — MariaDB 11.8, MySQL 8.4, TiDB v8.5.0 (unistore single node) and OceanBase CE 4.4.2.1 (`MODE=mini`) — with test credentials and OceanBase `ob_query_timeout` configured automatically, then runs the integration suite. The MySQL 8.4 job also starts a MySQL 8.0 right endpoint. The other three single-engine jobs exclude `test_join_query.py`, which requires two MySQL server UUIDs. On manual dispatch, pass `engine_filter` (`mariadb-11.8`, `mysql-8.4`, `tidb-v8.5.0` or `oceanbase-ce-4.4.2.1`) to run a single leg.
+PR and push CI run MySQL 8.0. The nightly and manual [Engine Compatibility Matrix](../.github/workflows/compat.yml)
+runs MariaDB 11.8, MySQL 8.4, TiDB v8.5.0 (unistore single node) and OceanBase CE 4.4.2.1
+(`MODE=mini`) on separate runners. It sets up the test credentials and OceanBase
+`ob_query_timeout` before running `python scripts/verify_compat.py`. The MySQL 8.4 job adds a second MySQL
+8.0 server; the other jobs pass `--single-instance`, excluding only the dedicated dual-MySQL
+join module before collection. Use this
+[strict check](compatibility.md#how-to-verify-an-engine) when recording compatibility results.
+For day-to-day development the pytest commands above still allow skips.
+
+On manual dispatch, leave `engine_filter` blank for all four engines or enter exactly
+`mariadb-11.8`, `mysql-8.4`, `tidb-v8.5.0` or `oceanbase-ce-4.4.2.1`. Unknown names fail
+before any containers start.
 
 ### Performance
 

@@ -97,14 +97,21 @@ MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 在 `0.1.0
 
 ## 如何验证一个引擎
 
-验证就是把现有套件对着引擎跑一遍，而不是编写新的断言：
-
-> **CI 自动化（0.1.0 起）**：`.github/workflows/compat.yml`（GitHub Actions「Engine Compatibility Matrix」）在 nightly 定时和手动 `workflow_dispatch` 下，在独立 runner 上用 `scripts/wait_mysql.py` 拉起并完成初始化后，对 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0 与 OceanBase CE 4.4.2.1 运行[对应集成套件](development.zh-CN.md)（MySQL 8.4 作业另启 MySQL 8.0 右端，其余作业仅运行单实例测试），并在 Job Summary 里记录镜像、commit 与结果。该工作流只报告「本次 CI 容器环境运行通过」，不外推到集群拓扑、故障切换或托管服务特有配置；下文 2026-11-09 的手工留档历史保留原样，新的可复现结果以该工作流的运行记录或按同样口径补录的实测行为准。PolarDB 等没有公开可运行镜像的引擎仍需按本节命令在自有云实例上自证。
+请准备可随时销毁的测试实例和有建库、删库权限的测试账号。夹具会创建并删除临时数据库。**严禁将 `.env.test` 指向生产环境。** 安装开发依赖后，在仓库根目录执行与矩阵相同的命令。
 
 ```bash
-cp .env.test.example .env.test      # TEST_DB_HOST/PORT/USER/PASSWORD against the target engine
-pytest -q -m integration            # needs CREATE/DROP DATABASE on the test account
+cp .env.test.example .env.test   # 仅首次使用时执行
+# 将 TEST_DB_HOST、TEST_DB_PORT、TEST_DB_USER、TEST_DB_PASSWORD 填为测试实例的连接信息
+python scripts/verify_compat.py
 ```
+
+默认运行 `tests/integration/` 整套测试，包含跨实例 MySQL 关联查询；需通过 `TEST_JOIN_DB_*` 配置独立 MySQL 8 右端。单实例矩阵作业显式使用 `python scripts/verify_compat.py --single-instance`，仅在收集前排除 `test_join_query.py`，其余测试仍必须完整通过，并在结果中标记单实例范围。运行前请清除 `PYTEST_ADDOPTS` 和 `PYTEST_PLUGINS`。命令拒绝任意 pytest 参数，本次运行会清空项目配置中的 `addopts`，禁用第三方插件自动发现，并显式加载 `pytest-asyncio`。它会逐项核对收集时、筛选后和成功清理后的用例 ID 与出现次数。可以调整顺序，删除或替换用例会阻止验收。
+
+只有套件非空、每项测试连同清理阶段全部通过，才会返回 0。跳过（含整个模块跳过和 xfail）、预期失败的用例意外通过、取消选择或未执行完都会阻止验收。pytest 原有的非零退出码会保留。若 pytest 返回 0 但执行不完整，命令返回 1。普通 pytest 在缺少 `.env.test` 时仍可能跳过数据库用例并成功退出。
+
+**临时库清理。** 严格验收中，删库失败会触发测试错误。同一夹具的两个库都删除失败时，本地诊断会列出两个库名和异常类型，摘要计一次清理错误。即使 pytest 认为用例正文已通过，兼容性计数也不会将该用例计入通过。请在一次性测试实例上核查列出的库，解决清理问题后重跑。每次运行使用新的库名，不会清理上次遗留的库。库名中能看到 `TEST_DB_PREFIX`，请勿在前缀中放入敏感信息。
+
+[Engine Compatibility Matrix](../.github/workflows/compat.yml) 每晚运行，也支持手动触发。它在独立 runner 上用 `scripts/wait_mysql.py` 分别初始化 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0 和 OceanBase CE 4.4.2.1。MySQL 8.4 作业另启 MySQL 8.0 右端并执行完整套件；其余三个作业选择单实例范围。选中的任务会记录镜像、提交、范围、结果和测试计数。清理成功后才计入通过，收集和夹具错误单独统计，各项之和可能与选中数不同。没有计数时显示 `unavailable`。结果仅覆盖该容器环境及声明范围。对 PolarDB 等没有公共镜像的引擎，请在专用环境运行并记录确切引擎版本、提交、环境和计数。脚本不会自动识别目标引擎。
 
 套件断言产品承诺所依赖的四条不变量：AST 默认拒绝、四级 Token 作用域、结果脱敏、fail-closed 审计。通过的引擎在上表中从「预期可用」移为「已实测」，且该行有证明它的测试运行作为依据。
 
