@@ -23,18 +23,27 @@
 6. 对只读源执行 `INSERT`，确认被拒绝且审计状态为 `denied`。
 7. 对含 `phone` 列的表执行查询，确认结果已脱敏；审计中可查到该请求。
 
-## 跨实例关联查询（可选）
+## join_query
 
-默认不启用 `join_query`。启用 `GATEWAY_MCP_JOIN_ENABLED=true` 前，必须在 `GATEWAY_MCP_JOIN_ROUTES` 中显式配置至少一条路由（`token_bindings` 同时绑定 Token ID 与不可复用的 `route_subject_id`，以及左右数据源 ID/库/表/键与右侧目标主机端口；旧的纯 `token_ids` 路由会被拒绝启动，需重新绑定）；空路由、非正预算、批大小超过左侧上限或结构错误都会拒绝启动。建议先在试点实例只开放一个方向、一对库表和指定测试 Token，观察至少 48 小时后再扩量；回滚时关闭开关并按需移除路由。关闭后工具清单回到五个，已有 `audit_join_leg` 表和历史审计保留，不做破坏性降级。跨实例键值会进入右侧数据库日志，需确认两侧数据流向符合合规要求。
+**升级。** 默认关闭跨实例关联。请先备份管理库，保留 `GATEWAY_MCP_JOIN_ENABLED=false` 与 `GATEWAY_MCP_JOIN_ROUTES=[]`，再启动新版本。即使工具关闭，MySQL 管理库也会执行迁移 `022–024`，建立 `audit_join_leg`、补齐 `api_token.route_subject_id` 和唯一索引、添加 `attempted_batch_count`。确认管理库账号具有建表、改表、创建索引和更新权限。SQLite 和 PostgreSQL 由 ORM 升级。核对已有 Token 的标识均非空，原五个 MCP 工具可用。
+
+**在隔离环境验收**
+
+1. 准备两个独立的 MySQL 8 实例，用 `SELECT @@server_uuid` 分别核对。两个数据源 ID 只能区分配置，不能证明数据库实例独立。以合成数据、专用只读账号和最小列授权测试。检查左侧键可以传到右库并可能记录在其日志中。
+2. 只配置[示例方向与测试 Token](configuration.zh-CN.md#gateway_mcp_join_routes)，在测试环境打开开关，重新加载环境变量并重建网关进程，再让客户端重新连接。确认 `tools/list` 有六项，按[调用示例](mcp-tools.zh-CN.md#join_query)验证右库独有的标记、脱敏、空匹配、写拒绝和未授权字段拒绝。
+3. 用 `request_id` 核对审计。预检通过后，网关先写一条 `mcp_tool` 主记录和左右两条明细，再访问上游元数据。按任一源可找到同一主记录。核对各侧状态、行数、已尝试与已完成批次、每批键数和失败阶段。预检拒绝仅尝试写主记录，限流不写审计。
+4. 若启用了 `GATEWAY_METRICS_ENABLED`，在受保护的 `/metrics` 查看 `baseward_mcp_join_failures_total` 的阶段和错误码、`baseward_mcp_join_stage_duration_seconds` 的耗时及 `baseward_mcp_tool_calls_total{tool="join_query",outcome="throttled"}` 的限流数。单独测量普通查询基线，再比较四并发关联混跑时的普通查询 P95。原 [Windows 容量测试](perf-report-join.md)的增量超过 100 ms 目标，目标环境通过前保持关闭。若后续批准试点，建议限定为一个方向、一对表和一个 Token，观察至少 48 小时再决定是否扩量。
+
+**功能回退。** 将开关设回 `false`，路由设为 `[]`，重建所有网关进程并让客户端重新连接。确认工具恢复五项、旧客户端调用失败且没有新增业务读取。保留表、字段和历史审计。直接降级旧程序可能使新建 Token 缺少必填标识。
 
 ## 已知限制
 
-- MCP 语句超过 `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS`（默认 30 秒）会超时，UPDATE/DELETE 影响行数超过 `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`（默认 1000）会回滚。结果行数/字节上限会截断超限响应，但 **SELECT 没有上游硬行数上限**：网关不会注入 `LIMIT`，因此仍建议在业务库侧设置 `max_execution_time` / `max_statement_time`，并用审计的 `duration_ms`、`row_count` 监控。
+- `execute_sql` 受 `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS`（默认 30 秒）限制，UPDATE/DELETE 超过 `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`（默认 1000）会回滚。`execute_sql` 截断超限结果，不注入 `LIMIT`。`join_query` 给左查询添加 `LIMIT L+1` 检测溢出。两者都不能限定上游扫描量，建议配置业务库查询时限并监控 `duration_ms`、`row_count`。
 - 脱敏会沿嵌套派生表、CTE、`UNION` 分支、别名以及命名列与 `*` 混合投影追踪列血缘。支持范围之外的表达式仍使用保守规则合并或自动关键词兜底，可能过度脱敏。
 - 不解析存储过程/函数内部逻辑；数据库账号权限仍是最后一道边界。
 - 每个用户同时只能有一个未过期的启用 Token。创建时可设置可选过期时间；过期 Token 及其派生凭证都会被拒绝。停用立即生效，管理端列表展示过期时间与最近使用时间。不支持自动轮换或同一用户并行使用多个有效 Token。
 - Token 授权是数据源/库/表/列白名单，不做行级权限；字段受限时无法解析归属的 SQL 会被拒绝（宁可拒绝，不放宽）。
-- 一个数据源仍对应一台主机 + 一套连接账号，多个库靠可访问库清单表达；不做跨实例的逻辑聚合（跨实例请拆成多个数据源，Token 可同时授权多个）。
+- 一个数据源对应一台主机和一套连接账号。跨实例请按实例拆分数据源，按需授权 `join_query`。网关不支持任意跨源 SQL。
 - 授权选择器的表清单上限 2000、字段清单上限 5000；超出时只展示前 N 项（接口返回 `truncated=true`），可直接在编辑页保留原本已选对象。
 - 管理端会话空闲 30 分钟自动失效（`GATEWAY_ADMIN_SESSION_IDLE_MINUTES` 可调），绝对有效期 8 小时；改密、改角色、重置密码或停用账号都会立即使旧会话失效。
 - 多管理员 RBAC：`super_admin` 才能管理管理员账号、修改全局设置、手动清理审计、授予或签发明文导出；`operator` 负责日常数据源/Token/凭证管理；`auditor` 只读。停用替代删除以保留登录事件记录。默认 MFA 模式下未绑定 TOTP 的账号仍可仅凭密码登录，生产建议绑定并设 `GATEWAY_ADMIN_MFA_MODE=always`。

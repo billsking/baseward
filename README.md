@@ -183,7 +183,9 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 | `search_objects` | Keyword search over table/column names and comments |
 | `execute_sql` | Run a single statement under policy, scope and masking |
 | `issue_export_credential` | Exchange a `SELECT` for a short-lived MySQL credential |
-| `join_query` | Disabled by default; with explicit routes, joins two datasources on one restricted key and returns a masked small result |
+| [`join_query`](docs/mcp-tools.md#join_query) | Off by default. Join one table per datasource on one integer key in a read-only call and return a small masked result. |
+
+For joins across databases on one datasource, use `execute_sql`. Across instances, check `tools/list` for `join_query` and confirm that the right database may receive the keys. See the [first call](docs/mcp-tools.md#join_query) and [admin route configuration](docs/configuration.md#gateway_mcp_join_routes).
 
 Tool schemas, authorization rules and error codes: [docs/mcp-tools.md](docs/mcp-tools.md). Export protocol: [docs/export-credential.md](docs/export-credential.md).
 

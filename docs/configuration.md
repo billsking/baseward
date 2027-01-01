@@ -53,10 +53,10 @@
 | `GATEWAY_MCP_EXPORT_MAX_ACTIVE` | No | `3` | Cap on in-flight auto credentials for the same token + datasource; when exceeded, the oldest auto credential is revoked first; manually issued credentials are unaffected |
 | `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | No | `60` | Upper bound a request may ask for (minutes, 1-1440); must not be below `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` |
 | `GATEWAY_MCP_JOIN_ENABLED` | No | `false` | Enable the cross-instance `join_query` tool; registration happens at startup (disabled keeps the five-tool list) |
-| `GATEWAY_MCP_JOIN_ROUTES` | No | `[]` | JSON array of allowed directions. Each route binds `token_bindings` (`[{token_id, route_subject_id}]` with the token's non-reusable `api_token.route_subject_id`), left/right datasource IDs, databases, tables, keys, and the right target host/port; no wildcards or implicit reverse direction. Legacy `token_ids`-only routes are rejected and must be rebound. Empty or malformed routes fail startup when enabled |
+| `GATEWAY_MCP_JOIN_ROUTES` | No | `[]` | JSON array of directional routes. At least one is required when enabled. See the [route example](#gateway_mcp_join_routes). |
 | `GATEWAY_MCP_JOIN_MAX_LEFT_ROWS` | No | `2000` | Maximum left rows and final output rows; exceeding it fails the whole call with no right batches |
-| `GATEWAY_MCP_JOIN_BATCH_SIZE` | No | `200` | Maximum right keys per batch; must not exceed the left row limit; each batch binds exactly B placeholders |
-| `GATEWAY_MCP_JOIN_MAX_WORK_BYTES` | No | `8000000` | Accounting budget for intermediate join data (left rows, key set, right table, batch buffer, result); right batches are fetched in small budget-aware chunks and charged immediately. Exceeding it returns `JOIN_LIMIT_EXCEEDED`; this is a billed budget, not a strict process RSS cap |
+| `GATEWAY_MCP_JOIN_BATCH_SIZE` | No | `200` | Maximum right keys per batch; must not exceed the left row limit; the placeholder count matches the actual batch size |
+| `GATEWAY_MCP_JOIN_MAX_WORK_BYTES` | No | `8000000` | Per-call budget for left rows, distinct keys, right rows, batch buffers and results. Overflow returns `JOIN_LIMIT_EXCEEDED`. Driver buffers and concurrency also affect process RSS. |
 | `GATEWAY_MCP_JOIN_MAX_RESULT_BYTES` | No | `2000000` | UTF-8 byte limit of the tool-result JSON text exactly as serialized into MCP `TextContent` (same implementation as FastMCP; not the whole MCP transport message) |
 | `GATEWAY_MCP_JOIN_TIMEOUT_SECONDS` | No | `30` | Total budget from admission to terminal audit (seconds), enforced with one absolute deadline across preflight, audit intent, pool waits, metadata, both reads, merge, finalization and terminal audit; on timeout a separate short cleanup/failure-audit path runs |
 | `GATEWAY_MCP_JOIN_MAX_CONCURRENT` | No | `4` | Process-wide join concurrency cap; each token is additionally limited to one concurrent join |
@@ -66,3 +66,28 @@
 Management database precedence: `GATEWAY_DB_URL` → the MySQL shorthand such as `GATEWAY_DB_HOST` → the SQLite file pointed to by `GATEWAY_DB_PATH`. SQLite only suits single-instance, low-concurrency use; for multiple replicas or production deployments use an external MySQL (or PostgreSQL). A MySQL management database replays `migrations/*.sql` in filename order at startup, so the account needs table-creation privileges; other backends create their tables from the ORM metadata. MySQL 8.0 (both forms) and PostgreSQL 16 + `asyncpg` 0.32 have been tested.
 
 Keep `.env` on the deployment host only, with `chmod 600` permissions recommended, and do not commit it to Git.
+
+## GATEWAY_MCP_JOIN_ROUTES
+
+Keep `GATEWAY_MCP_JOIN_ENABLED=false` and `GATEWAY_MCP_JOIN_ROUTES=[]` by default. This isolated test configuration matches the [failed orders example](mcp-tools.md#join_query). It permits user IDs to flow only from orders to members. The route controls key transfer and grants no read access on either side.
+
+**Find the bindings.** After the [management database upgrade](deployment.md#join_query), an administrator can run these read-only queries against that database. Replace `42` and the source names, then check the owner and expiry. For short credentials, bind their issuing parent token. Keep the management database inaccessible to agents.
+
+```sql
+SELECT id, user_name, token_kind, route_subject_id, expires_at
+FROM api_token WHERE id = 42 AND enabled = 1;
+
+SELECT id, name, host, port
+FROM datasource WHERE name IN ('orders-ro', 'members-ro') AND enabled = 1;
+```
+
+**Example configuration.** Replace the IDs, `route_subject_id` and endpoints with the returned values. Keep the JSON on one line in `.env`. For a process environment variable, the value itself should start with `[` and end with `]`.
+
+```dotenv
+GATEWAY_MCP_JOIN_ENABLED=true
+GATEWAY_MCP_JOIN_ROUTES='[{"token_bindings":[{"token_id":42,"route_subject_id":"rs_example_only"}],"left":{"datasource_id":11,"database":"trade","table":"orders","key":"user_id","host":"orders.internal","port":3306},"right":{"datasource_id":23,"database":"crm","table":"members","key":"id","host":"members.internal","port":3306}}]'
+```
+
+- Each `token_bindings` list needs at least one `token_id` and `route_subject_id` pair. Rebind recreated tokens. Legacy `token_ids` routes and malformed JSON fail startup, so remove invalid configuration even when the tool is disabled.
+- Use distinct datasource IDs. Database, table and host names match exactly. Key column names match case-insensitively. The right `host` and `port` are required. The left pair is optional. Pin both values to prevent a replacement endpoint with the same datasource ID, database, table and key from sending keys under the old route. No wildcards are allowed. Reverse flows need separate approval.
+- When enabled, budgets and concurrency must be positive, the timeout finite, and batch size no greater than the configured left row limit. Left rows, result bytes and time each use the smaller of the dedicated limit and the nonzero `GATEWAY_MCP_RESULT_MAX_ROWS`, `GATEWAY_MCP_RESULT_MAX_BYTES` or `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` respectively. Setting a general limit to `0` leaves the dedicated limit in force.
