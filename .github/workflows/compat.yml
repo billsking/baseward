@@ -90,24 +90,35 @@ jobs:
     name: compat (${{ matrix.engine }})
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Validate engine selection
+        id: select
+        env:
+          FILTER: ${{ inputs.engine_filter }}
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          case "$FILTER" in
+            ""|mariadb-11.8|mysql-8.4|tidb-v8.5.0|oceanbase-ce-4.4.2.1) ;;
+            *) echo "Unknown engine_filter. Use an exact matrix name or leave it blank." >&2; exit 1 ;;
+          esac
+          if [[ -z "$FILTER" || "$FILTER" == "$ENGINE" ]]; then
+            echo "selected=true" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Skip non-selected leg on manual filter
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.engine_filter != '' && inputs.engine_filter != matrix.engine }}
-        run: exit 0
+      - uses: actions/checkout@v7
+        if: steps.select.outputs.selected == 'true'
 
       - uses: actions/setup-python@v7
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        if: steps.select.outputs.selected == 'true'
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install dependencies
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        if: steps.select.outputs.selected == 'true'
         run: pip install -r requirements-dev.txt
 
       - name: Start target engine container
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        if: steps.select.outputs.selected == 'true'
         env:
           IMAGE: ${{ matrix.image }}
           INTERNAL_PORT: ${{ matrix.internal_port }}
@@ -121,7 +132,7 @@ jobs:
           docker ps --filter name=baseward-engine
 
       - name: Wait for engine and apply test credentials/session prerequisites
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
+        if: steps.select.outputs.selected == 'true'
         env:
           BOOT_USER: ${{ matrix.boot_user }}
           BOOT_PASSWORD: ${{ matrix.boot_password }}
@@ -150,13 +161,14 @@ jobs:
 
       - name: Run full integration suite on target engine
         id: pytest_run
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine }}
-        run: pytest -q -m integration
+        if: steps.select.outputs.selected == 'true'
+        run: python scripts/verify_compat.py
 
       - name: Record run summary
-        if: always() && (github.event_name != 'workflow_dispatch' || inputs.engine_filter == '' || inputs.engine_filter == matrix.engine)
+        if: always() && steps.select.outputs.selected == 'true'
         env:
           OUTCOME: ${{ steps.pytest_run.outcome }}
+          COUNTS: ${{ steps.pytest_run.outputs.counts }}
           ENGINE: ${{ matrix.engine }}
           IMAGE: ${{ matrix.image }}
           SHA: ${{ github.sha }}
@@ -166,10 +178,11 @@ jobs:
             echo "- Image: \`${IMAGE}\`"
             echo "- Commit: \`${SHA}\`"
             echo "- Result: **${OUTCOME}**"
+            echo "- Tests: ${COUNTS:-unavailable}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dump container logs on failure and clean up
-        if: always()
+        if: always() && steps.select.outputs.selected == 'true'
         run: |
           docker logs --tail 200 baseward-engine || true
           docker rm -f baseward-engine || true

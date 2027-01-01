@@ -71,7 +71,9 @@ CI 的 `openclaw-bridge` 任务在每次 push/PR 上执行同样三步。
 
 ### 引擎兼容性矩阵（CI 定时与手动）
 
-PR/push CI 只跑 MySQL 8.0；`.github/workflows/compat.yml`（GitHub Actions 名称 **Engine Compatibility Matrix**）每天定时并支持 `workflow_dispatch` 手动触发，在独立 runner 上分别启动 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0（unistore 单机）与 OceanBase CE 4.4.2.1（`MODE=mini`）容器，自动初始化测试账号、`ob_query_timeout` 并执行 `pytest -q -m integration` 全量套件。手动触发时可传 `engine_filter`（如 `mariadb-11.8`、`mysql-8.4`、`tidb-v8.5.0`、`oceanbase-ce-4.4.2.1`）只跑单个引擎。
+PR 和 push CI 只跑 MySQL 8.0。[Engine Compatibility Matrix](../.github/workflows/compat.yml) 每晚运行，也支持手动触发。它在独立 runner 上分别启动 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0（unistore 单机）与 OceanBase CE 4.4.2.1（`MODE=mini`）容器，自动配置测试账号与 OceanBase 的 `ob_query_timeout`，再运行 `python scripts/verify_compat.py`。留存兼容性实测记录时请用这个[严格验收命令](compatibility.zh-CN.md#如何验证一个引擎)。日常开发仍可用上面的 pytest 命令，允许跳过用例。
+
+手动触发时将 `engine_filter` 留空可运行全部四个引擎。单独运行时须准确填写 `mariadb-11.8`、`mysql-8.4`、`tidb-v8.5.0` 或 `oceanbase-ce-4.4.2.1`。名称无效时，任务会在启动容器前失败。
 
 ### 性能
 

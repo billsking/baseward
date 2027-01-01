@@ -1,0 +1,148 @@
+"""Exercise the same CLI as the engine matrix without a database or real test settings."""
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_manual_filter_covers_exactly_the_matrix_engines():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/compat.yml").read_text(encoding="utf-8")
+    )
+    job = workflow["jobs"]["verify"]
+    engines = {entry["engine"] for entry in job["strategy"]["matrix"]["include"]}
+    selector = next(step for step in job["steps"] if step.get("id") == "select")
+    choices = next(
+        line.strip()
+        for line in selector["run"].splitlines()
+        if line.strip().startswith('""|')
+    )
+    assert set(choices.split(")", 1)[0].split("|")) == engines | {'""'}
+
+
+@pytest.fixture
+def run_compat(tmp_path):
+    script = Path("scripts/verify_compat.py")
+    (tmp_path / script.parent).mkdir()
+    shutil.copyfile(ROOT / script, tmp_path / script)
+    suite = tmp_path / "tests" / "integration"
+    suite.mkdir(parents=True)
+    output = tmp_path / "github-output"
+    env = os.environ.copy()
+    env.pop("PYTEST_PLUGINS", None)
+    env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", GITHUB_OUTPUT=str(output))
+    # Neither pytest.ini nor inherited options should silently narrow the suite.
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\naddopts = -k first\n", encoding="utf-8"
+    )
+
+    def run(source, *args, addopts=""):
+        (suite / "test_sample.py").write_text(
+            "import pytest\n" + source, encoding="utf-8"
+        )
+        result = subprocess.run(
+            [sys.executable, str(script), *args],
+            cwd=tmp_path,
+            env={**env, "PYTEST_ADDOPTS": addopts},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        counts = output.read_text(encoding="utf-8").strip() if output.is_file() else ""
+        return result, counts
+
+    return run
+
+
+def test_complete_run_reports_only_counts(run_compat):
+    result, counts = run_compat("def test_first(): pass\ndef test_second(): pass")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        counts
+        == "counts=selected=2 passed=2 failed=0 errors=0 skipped=0 xpassed=0 deselected=0"
+    )
+    assert counts.removeprefix("counts=") in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("source", "code", "expected"),
+    [
+        ("def test_first(): pytest.skip('private reason')", 1, "skipped=1"),
+        (
+            "def test_first(): pass\ndef test_second(): pytest.skip('private reason')",
+            1,
+            "passed=1",
+        ),
+        ("@pytest.mark.xfail\ndef test_first(): assert False", 1, "skipped=1"),
+        ("@pytest.mark.xfail\ndef test_first(): pass", 1, "xpassed=1"),
+        ("def test_first(): assert False, 'private value'", 1, "failed=1"),
+        ("def test_first(missing_fixture): pass", 1, "errors=1"),
+        ("def test_first(): pytest.exit('stop', returncode=0)", 1, "passed=0"),
+        ("raise RuntimeError('private collection error')", 2, "errors=1"),
+        ("", 5, "selected=0"),
+    ],
+)
+def test_incomplete_run_or_pytest_failure(run_compat, source, code, expected):
+    result, counts = run_compat(source)
+    assert result.returncode == code, result.stdout + result.stderr
+    assert expected in counts
+    assert "private" not in counts
+
+
+def test_module_skip_is_visible_even_when_every_collected_test_passes(
+    run_compat, tmp_path
+):
+    module = tmp_path / "tests/integration/test_optional.py"
+    module.write_text(
+        "import pytest\npytest.skip('missing engine', allow_module_level=True)"
+    )
+    result, counts = run_compat("def test_first(): pass")
+    assert result.returncode == 1
+    assert "selected=1 passed=1" in counts and "skipped=1" in counts
+
+
+def test_deselection_blocks_a_partial_pass(run_compat, tmp_path):
+    (tmp_path / "tests/integration/conftest.py").write_text(
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    config.hook.pytest_deselected(items=[items.pop()])\n"
+    )
+    result, counts = run_compat("def test_first(): pass\ndef test_second(): pass")
+    assert result.returncode == 1
+    assert "selected=1 passed=1" in counts and "deselected=1" in counts
+
+
+def test_failed_teardown_does_not_count_as_a_pass(run_compat):
+    result, counts = run_compat(
+        "@pytest.fixture\ndef engine():\n    yield\n    raise RuntimeError()\n"
+        "def test_first(engine): pass"
+    )
+    assert result.returncode == 1
+    assert "passed=0 failed=0 errors=1" in counts
+
+
+@pytest.mark.parametrize(("source", "code"), [("", 5), ("def test_first(): pass", 1)])
+def test_output_failure_preserves_pytest_errors(run_compat, tmp_path, source, code):
+    (tmp_path / "github-output").mkdir()
+    result, _ = run_compat(source)
+    assert result.returncode == code
+    assert "GITHUB_OUTPUT" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "addopts"), [(("-k", "first"), ""), ((), "--collect-only")]
+)
+def test_reject_options_before_running_fixtures(run_compat, args, addopts):
+    result, counts = run_compat(
+        "raise RuntimeError('should not run')", *args, addopts=addopts
+    )
+    assert result.returncode == 2
+    assert "should not run" not in result.stdout + result.stderr
+    assert counts == ""
