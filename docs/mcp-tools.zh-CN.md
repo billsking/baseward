@@ -4,7 +4,7 @@
 
 所有工具的 `datasource` 参数都支持**精确名称**或**唯一业务描述片段**：数据源备注（管理端「备注」）可作为别名，例如备注为“示例业务库”时可直接传 `"示例业务库"`；匹配到多个数据源时返回 `DATASOURCE_AMBIGUOUS` 和候选清单。
 
-推荐调用顺序：`list_datasources` → `describe_datasource`（或 `search_objects`）→ `execute_sql`，避免多轮试探。
+先用 `list_datasources` 确认数据源和库，再用 `describe_datasource` 或 `search_objects` 核对表与列。同一数据源内的查询（含跨库关联）用 `execute_sql`。两个数据源之间的小结果关联请先检查 [`join_query`](#join_query) 是否可用。
 
 ### list_datasources
 
@@ -123,9 +123,67 @@
 - 不要把返回的密码写进代码或配置文件；脚本从 `GATEWAY_EXPORT_PASSWORD` 环境变量读取（见 `sample_code`）。
 - 通道未启用或未配置 `ADVERTISE_HOST` 时返回 `EXPORT_UNAVAILABLE`；参数非法返回 `INVALID_ARGUMENT`。
 
+### join_query
+
+**首次调用。** 例如，要为失败订单补充会员等级和脱敏手机号，请先确认这条从订单源到会员源的数据流已经获准。右库会收到涉及的用户 ID，即使结果中不显示 ID。
+
+1. 读取 `initialize` 的说明，检查 `tools/list` 中 `join_query` 的 `inputSchema`。默认只有原来的五个工具。若没有第六个工具，重新连接后仍缺失，请让管理员核对[开关和路由](configuration.zh-CN.md#gateway_mcp_join_routes)。不要改用两次查询手动传递键值。
+2. 分别查看两个数据源的结构，核对实际库名、表和字段。工具可见不代表当前 Token 有权使用具体路由。示例需要左侧 `trade.orders` 的 `id, status, user_id` 和右侧 `crm.members` 的 `id, tier, phone` 的读取权限，包括筛选列与两个隐藏键。
+3. 用 `tools/call` 调用 `join_query`，将下面的对象作为 `arguments`。只在左侧写 SQL，右侧列出需要补充的字段。
+
+```json
+{
+  "left": {"datasource": "orders-ro", "database": "trade",
+           "sql": "SELECT id FROM orders WHERE status = 'failed' ORDER BY id"},
+  "right": {"datasource": "members-ro", "database": "crm",
+            "table": "members", "columns": ["tier", "phone"]},
+  "join": {"type": "left", "left_key": "user_id", "right_key": "id"}
+}
+```
+
+**合成结果。** 两笔订单属于同一会员，第三笔没有匹配的会员。
+
+```json
+{
+  "request_id": "example-42",
+  "datasources": ["orders-ro", "members-ro"],
+  "join_type": "left",
+  "consistency": "best_effort",
+  "columns": ["left.id", "right.tier", "right.phone"],
+  "rows": [[501, "gold", "138****1234"], [502, "gold", "138****1234"], [503, null, null]],
+  "row_count": 3,
+  "masked_columns": ["right.phone"],
+  "duration_ms": 42,
+  "truncated": false,
+  "export": null
+}
+```
+
+`left` 保留左侧每一行，键为 NULL 或未匹配时右侧补空。改成 `inner` 后示例只剩前两行。结果按左侧读取顺序排列，可用 `ORDER BY` 指定稳定顺序。左右列名带来源前缀，只有显式选择的键才会出现在结果里。空结果仍有 `columns` 和 `masked_columns`。`best_effort` 表示双侧和各批之间没有统一快照，数据可能变化。
+
+**适用范围**
+
+- 仅接受示例中的三个对象和已列出的字段。两侧 `database` 均可省略，默认库仍需授权。每侧一张物理表，最多 32 个不重复的输出列。虚拟生成列和存储生成列均不可用于输出、筛选、排序或关联键。拒绝写入、明文模式、导出、自定批大小和右侧 SQL。
+- 左侧为单条、不超过 16 KiB 的 `SELECT`。可以按物理列排序，`WHERE` 支持列与字面量比较、`IS [NOT] NULL`、最多 200 个字面量的 `IN`、`AND/OR` 与括号。拒绝星号、别名、表达式投影、函数、子查询、JOIN、CTE、集合运算、聚合、窗口、锁、注释、提示、`LIMIT/OFFSET` 与多语句。禁止用脱敏列筛选或排序。
+- 单键等值关联只接受两侧同为 `INT` 或同为 `BIGINT`、符号属性一致的物理列。键名不加表前缀。脱敏键和自动识别的敏感键均不可用，后者即使手动设为 `off` 也会拒绝。
+- 右侧关联键需要完整的单列主键或唯一索引，复合、前缀和表达式索引均不符合要求。网关须从 `information_schema.statistics` 确认 `IS_VISIBLE='YES'`。若引擎缺少该字段，则检查 `IGNORED='NO'`。无法确认可见性时拒绝关联。
+- 网关为左侧加 `LIMIT L+1` 检查溢出，去重非空键后按首次出现顺序分批发送给右侧。无键时跳过右侧业务查询，仍校验权限和元数据。默认上限为 2,000 行、每批 200 个键。单侧投影行宽上限为 64 KiB，不支持 `TEXT`、`BLOB`、`JSON` 等大字段。[预算与总时限](configuration.zh-CN.md#gateway_mcp_join_routes)涵盖整次请求。
+
+**失败处理。** MCP 工具失败时检查 `isError` 和错误中的 `error.code`、`error.message`、`error.request_id`。不会返回部分结果或导出凭证。
+
+| 错误码 | 下一步 |
+|---|---|
+| `INVALID_ARGUMENT`、`SQL_PARSE_ERROR` | 对照 `inputSchema`，只传示例中的字段，简化左侧 SQL。 |
+| `JOIN_ROUTE_DENIED`、`JOIN_ACCESS_CHANGED` | 停止调用，请管理员核对 Token、方向、端点、授权和规则。不要自动交换左右两侧。 |
+| `DATABASE_NOT_EXPOSED`、`DATABASE_DENIED`、`TABLE_DENIED`、`FIELD_DENIED` | 检查两侧可用库与最小授权，包括隐藏键、筛选和排序列。 |
+| `FIELD_SCOPE_CHECK_FAILED` | 检查两侧表和列的元数据，移除生成列，改选已授权的普通列。 |
+| `JOIN_MASKED_PREDICATE`、`JOIN_KEY_UNSUPPORTED` | 移除敏感列上的条件或排序，核对已批准的非敏感键、类型和右侧唯一索引的可见性。 |
+| `JOIN_LIMIT_EXCEEDED`、`QUERY_TIMEOUT` | 缩小左侧筛选范围、减少输出列或检查索引。不要添加 `LIMIT`。 |
+| `JOIN_RESULT_INVALID`、`AUDIT_UNAVAILABLE`、`DB_UNAVAILABLE`、`DB_ERROR` | 保留请求 ID，交由管理员核对上游结果、连接和审计状态。 |
+
 ### 并发与限流
 
-五个工具（包括元数据类工具）都经过同一套准入控制：
+五个工具（包括元数据类工具；开启 `join_query` 时为六个）都经过同一套准入控制，关联查询再额外占用专用并发名额：
 
 - `GATEWAY_MCP_MAX_CONCURRENT` 限制网关整体的在途工具调用数。
 - `GATEWAY_MCP_MAX_CONCURRENT_PER_TOKEN` 限制单个 Token 的在途调用数；`0` 表示不限制单 Token，只保留全局上限。
@@ -145,9 +203,9 @@
 
 ### 错误码
 
-`missing_token` / `invalid_token`（HTTP 401）、`auth_unavailable`（HTTP 503）、`INVALID_ARGUMENT`、`DATABASE_NOT_EXPOSED`、`DATABASE_DENIED`、`DATASOURCE_NOT_FOUND`、`DATASOURCE_AMBIGUOUS`、`DATASOURCE_DISABLED`、`DATASOURCE_DENIED`、`TABLE_DENIED`、`FIELD_DENIED`、`FIELDS_REQUIRED`、`FIELD_SCOPE_CHECK_FAILED`、`EMPTY_SQL`、`SQL_PARSE_ERROR`、`MULTI_STATEMENT`、`DDL_BLOCKED`、`UNSUPPORTED_STATEMENT`、`LOCKING_READ`、`INTO_OUTFILE`、`WRITE_ON_READONLY`、`NO_WHERE`、`QUERY_TIMEOUT`、`WRITE_LIMIT_EXCEEDED`、`RATE_LIMITED`、`TOO_MANY_CONCURRENT`、`EXPORT_UNAVAILABLE`、`CREDENTIAL_ISSUE_DENIED`、`AUDIT_UNAVAILABLE`、`DB_UNAVAILABLE`、`DB_ERROR`、`INTERNAL_ERROR`。
+`missing_token` / `invalid_token`（HTTP 401）、`auth_unavailable`（HTTP 503）、`INVALID_ARGUMENT`、`DATABASE_NOT_EXPOSED`、`DATABASE_DENIED`、`DATASOURCE_NOT_FOUND`、`DATASOURCE_AMBIGUOUS`、`DATASOURCE_DISABLED`、`DATASOURCE_DENIED`、`TABLE_DENIED`、`FIELD_DENIED`、`FIELDS_REQUIRED`、`FIELD_SCOPE_CHECK_FAILED`、`EMPTY_SQL`、`SQL_PARSE_ERROR`、`MULTI_STATEMENT`、`DDL_BLOCKED`、`UNSUPPORTED_STATEMENT`、`LOCKING_READ`、`INTO_OUTFILE`、`WRITE_ON_READONLY`、`NO_WHERE`、`QUERY_TIMEOUT`、`WRITE_LIMIT_EXCEEDED`、`RATE_LIMITED`、`TOO_MANY_CONCURRENT`、`EXPORT_UNAVAILABLE`、`JOIN_ROUTE_DENIED`、`JOIN_ACCESS_CHANGED`、`JOIN_KEY_UNSUPPORTED`、`JOIN_MASKED_PREDICATE`、`JOIN_RESULT_INVALID`、`JOIN_LIMIT_EXCEEDED`、`CREDENTIAL_ISSUE_DENIED`、`AUDIT_UNAVAILABLE`、`DB_UNAVAILABLE`、`DB_ERROR`、`INTERNAL_ERROR`。
 
-`NO_WHERE` 同时覆盖 WHERE 恒真的 UPDATE/DELETE（如 `WHERE 1=1`、`WHERE TRUE`）。`QUERY_TIMEOUT` 表示语句超过 `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` 并被上游 KILL；`WRITE_LIMIT_EXCEEDED` 表示 UPDATE/DELETE 影响行数超过 `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`，事务已回滚。`RATE_LIMITED` 表示当前 Token 用完了每分钟配额，`TOO_MANY_CONCURRENT` 表示网关或该 Token 的在途调用已达上限；两者都是瞬时错误，短暂等待后重试即可。
+`NO_WHERE` 同时覆盖 WHERE 恒真的 UPDATE/DELETE（如 `WHERE 1=1`、`WHERE TRUE`）。`QUERY_TIMEOUT` 表示 `execute_sql` 语句超时或 `join_query` 超过总时限，网关会尝试中止正在执行的业务查询；`WRITE_LIMIT_EXCEEDED` 表示 UPDATE/DELETE 影响行数超过 `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`，事务已回滚。`RATE_LIMITED` 表示当前 Token 用完了每分钟配额，`TOO_MANY_CONCURRENT` 表示网关或该 Token 的在途调用已达上限；两者都是瞬时错误，短暂等待后重试即可。
 
 `DATABASE_NOT_EXPOSED` 与 `DATABASE_DENIED` 的消息只含库名、不含表结构：前者说明该库没被管理员勾进数据源的可访问库，后者说明库已暴露但 Token 没有该库授权。
 

@@ -20,6 +20,7 @@ EXPECTED_TABLES = {
     "token_scope",
     "token_scope_history",
     "audit_log",
+    "audit_join_leg",
     "system_setting",
     "export_credential",
     "short_credential",
@@ -64,6 +65,33 @@ async def test_schema_tables_and_idempotent(env):
     async with env.services.session_factory() as session:
         count = await session.scalar(text("SELECT COUNT(*) FROM admin_user"))
     assert count == 1
+
+
+async def test_join_upgrade_backfills_unique_stable_route_identities(env):
+    """Simulate a populated pre-022 management DB and a restart after upgrading."""
+    engine = env.services.engine
+    await env.services.tokens.create("legacy-join-user")
+    async with engine.begin() as conn:
+        await conn.exec_driver_sql("DROP TABLE audit_join_leg")
+        await conn.exec_driver_sql("ALTER TABLE api_token DROP COLUMN route_subject_id")
+        before = (await conn.exec_driver_sql("SELECT id, token_hash FROM api_token ORDER BY id")).all()
+    assert len(before) >= 2
+    identities = None
+    for _ in range(2):
+        await ensure_schema(engine)
+        async with engine.connect() as conn:
+            rows = (await conn.exec_driver_sql(
+                "SELECT id, token_hash, route_subject_id FROM api_token ORDER BY id"
+            )).all()
+        assert [row[:2] for row in rows] == before
+        subjects = [row.route_subject_id for row in rows]
+        assert all(value.startswith("rs_") for value in subjects)
+        assert len(set(subjects)) == len(rows)
+        if identities is not None:
+            assert subjects == identities
+        identities = subjects
+    assert "attempted_batch_count" in await _column_names(env, "audit_join_leg")
+    assert await env.services.tokens.authenticate(env.token) is not None
 
 
 async def test_ensure_schema_upgrades_v13_database(env):

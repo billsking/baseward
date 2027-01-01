@@ -78,6 +78,7 @@ async def audit_list(request: Request) -> Response:
     except ValueError:
         page = 1
     rows, total = await services.audit.query(filters, page=page, page_size=AUDIT_PAGE_SIZE)
+    join_sources = await services.audit.join_sources(rows)
     pages = max(1, ceil(total / AUDIT_PAGE_SIZE))
     return _page(
         request,
@@ -86,6 +87,7 @@ async def audit_list(request: Request) -> Response:
             "session": session,
             "page_title": t("page.audit"),
             "rows": rows,
+            "join_sources": join_sources,
             "total": total,
             "page": page,
             "pages": pages,
@@ -140,6 +142,7 @@ async def audit_detail(request: Request, request_id: str) -> Response:
         back = "/admin/audit"
     scope_event = row.event_type in {"token_issued", "token_scope_changed"}
     change = await services.audit.scope_change(row.request_id) if scope_event else None
+    join_legs = await services.audit.join_legs(row.request_id) if row.tool == "join_query" else []
     return _page(
         request,
         "audit_detail.html",
@@ -149,6 +152,7 @@ async def audit_detail(request: Request, request_id: str) -> Response:
             "row": row,
             "back_url": back,
             "scope_event": scope_event,
+            "join_legs": join_legs,
             "detail": _grant_detail(
                 change, request.query_params, back, issued=row.event_type == "token_issued"
             ) if change else None,

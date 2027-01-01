@@ -137,7 +137,7 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 
 | 能力 | 说明 |
 |---|---|
-| 五个 MCP 工具 | `list_datasources`、`describe_datasource`、`search_objects`、`execute_sql`、`issue_export_credential` |
+| 五个 MCP 工具（可选第六个） | `list_datasources`、`describe_datasource`、`search_objects`、`execute_sql`、`issue_export_credential`；默认关闭的 `join_query` 开启后支持两个不同数据源间的受限单键关联查询 |
 | Token 授权 | 数据源 → 库 → 表 → 字段四级。授权不超出数据源的可访问库。已选数据源可以设为「无表权限」。有字段限制时，`SELECT *` 会自动改写为允许的字段。 |
 | [保存前核对权限](docs/admin-ui.zh-CN.md) | 预览具体字段，对比新增和移除的授权项，模拟 MCP 策略判断与脱敏结果。模拟不会执行输入的 SQL。 |
 | SQL 策略 | AST 默认拒绝：DDL、`GRANT`、`CALL`、多语句、锁读、`INTO OUTFILE`、可执行注释（`/*! ... */`）、无 `WHERE` 写（含恒真条件）；`UPDATE`/`DELETE` 的 JOIN 子查询也会做授权校验 |
@@ -163,6 +163,9 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 | `search_objects` | 按关键词搜索表名、字段名与注释 |
 | `execute_sql` | 在策略、授权与脱敏约束下执行单条 SQL |
 | `issue_export_credential` | 用一条 SELECT 换短期 MySQL 只读凭证 |
+| [`join_query`](docs/mcp-tools.zh-CN.md#join_query) | 默认关闭。用一条受限的只读查询从两个数据源各取一张表，按单个整数键关联并返回脱敏小结果。 |
+
+同一数据源内跨库关联用 `execute_sql`。跨实例时先在 `tools/list` 中检查 `join_query`，并确认允许向右库发送关联键。参见[首次调用示例](docs/mcp-tools.zh-CN.md#join_query)和[管理员路由配置](docs/configuration.zh-CN.md#gateway_mcp_join_routes)。
 
 工具参数、授权口径与错误码见 [docs/mcp-tools.zh-CN.md](docs/mcp-tools.zh-CN.md)；导出协议见 [docs/export-credential.zh-CN.md](docs/export-credential.zh-CN.md)。
 

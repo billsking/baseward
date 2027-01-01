@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+Agents can now join read-only results across two MySQL instances on an explicitly
+approved route. The tool stays off by default. Administrators can also review
+grant history, resolve conflicting edits and add database remarks.
+
 ### Changed
 
 - Raise the minimum SQLAlchemy version to 2.0.59. Verify pooled MySQL connections
@@ -14,6 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add [`join_query`](docs/mcp-tools.md#join_query), an optional sixth MCP tool. It is disabled
+  by default. When enabled, initialization explains when to use it and `tools/list` describes
+  the nested input schema. A restricted left `SELECT` can join one table on another datasource
+  by a single unmasked integer key with a visible unique index on the right.
+- Require [directional routes](docs/configuration.md#gateway_mcp_join_routes) bound to a token ID
+  and non-reusable `route_subject_id`. The right endpoint is required and the left can be pinned.
+  Replace legacy `token_ids` entries before startup. Both sides retain normal read grants and masking.
+- Bound join rows, bytes, concurrency and total runtime. Send distinct non-null keys in parameterized
+  batches. Audit both sides under one request, including attempted and completed batches. Filter by
+  either source and count the request once in reports. MySQL management store migrations 022–024 run even
+  when the tool is disabled. See [upgrade and rollback](docs/deployment.md#join_query).
 - Protect token grant editing with an optimistic version check. Conflicting saves preserve the
   local draft, show the latest grant differences and require confirmation before saving on top of
   the newer version. Scope updates, the version bump and audit history still commit in one
@@ -28,8 +45,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recheck join access after connection checkout on both sides and before returning results.
+  Reject reused short credential identities, masked filters and ordering, and auto-detected
+  sensitive join keys even with a manual masking override. Bound cleanup after timeouts and
+  keep driver and parser details out of tool errors.
+- Reject virtual and stored generated columns in join projections, filters, ordering and keys.
+  Require positive right index visibility evidence through `IS_VISIBLE` or `IGNORED`.
+- Mask short phone, ID and bank card values whose lengths exactly match the visible segments.
+- Fix join benchmark worker counts, bypass system proxies by default and measure sustained
+  `SELECT 1` traffic during joins using persistent MCP sessions.
 - Restrict table and column pickers and grant import checks to exposed databases.
   Preserve the write policy of a legacy default database when saving its first remark.
+
+### Upgrade notes (0.2.0 → 0.3.0)
+
+- Back up the management database and retain the master key. Allow MySQL migrations
+  019–024 to run at startup. SQLite and PostgreSQL use the ORM upgrade path.
+- Start with `GATEWAY_MCP_JOIN_ENABLED=false` and `GATEWAY_MCP_JOIN_ROUTES=[]`.
+  Verify the original five tools before testing joins in isolation.
+- To disable joins, clear the routes, turn off the switch, restart every gateway
+  and reconnect clients. Keep the audit records and schema. Older versions may
+  fail to create tokens after the upgrade. See the [rollback guide](docs/deployment.md#join_query).
 
 ## [0.2.0] - 2026-12-29
 

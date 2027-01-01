@@ -16,7 +16,12 @@ from app.db.pagination import page_rows
 from app.db.models import ApiToken, AuditLog, DataSource, TokenScopeHistory, TokenScopeRow
 from app.errors import NotFound, ScopeConflictError, ValidationError
 from app.i18n import t
-from app.security.crypto import generate_token, hash_token, token_prefix
+from app.security.crypto import (
+    generate_route_subject_id,
+    generate_token,
+    hash_token,
+    token_prefix,
+)
 from app.security.principal import Principal
 from app.tokens.history import record_scope
 from app.tokens.scope import BROKEN_SCOPE, UNRESTRICTED, TokenScope
@@ -156,6 +161,7 @@ class TokenService:
                 user_name=user_name,
                 token_hash=hash_token(plaintext),
                 token_prefix=token_prefix(plaintext),
+                route_subject_id=generate_route_subject_id(),
                 actor_policy=actor_policy,
                 token_kind=token_kind,
                 allow_unmasked_export=1 if allow_unmasked_export else 0,
@@ -212,6 +218,8 @@ class TokenService:
                 actor_policy=row.actor_policy,
                 token_kind=row.token_kind,
                 allow_unmasked_export=bool(row.allow_unmasked_export),
+                scope_version=int(row.scope_version or 0),
+                route_subject_id=row.route_subject_id,
             )
             await self._touch_last_used(session, row, now)
             return principal

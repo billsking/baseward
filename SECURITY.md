@@ -125,15 +125,15 @@ The entries below list, one by one, the capabilities the **current version genui
 - **Impact**: Authentication fails when the client goes through NAT or its egress IP changes.
 - **Mitigation**: Bind the client's fixed egress IP, or leave the binding empty and rely on a network-layer allowlist.
 
-### L11. Multiple databases are limited to one MySQL instance
+### L11. Each datasource maps to one instance
 
 - **Status**: One datasource maps to one host plus one set of credentials; multiple databases are expressed through the accessible-databases list (`app/datasources/databases.py`).
-- **Impact**: Cross-instance queries have to be aggregated outside the gateway, or you create several datasources and authorize them separately.
-- **Mitigation**: Split datasources per instance; a token can be authorized for several datasources at once.
+- **Impact**: `execute_sql` can join databases on one datasource. Distinct instances require separate datasources.
+- **Mitigation**: Authorize `join_query` only for specific tokens and approved directions of key transfer. See section 5.1.
 
-### L12. MCP SELECT has no hard upstream row cap
+### L12. MCP cannot bound upstream rows scanned
 
-- **Status**: MCP statements have a wall-clock timeout (`GATEWAY_MCP_QUERY_TIMEOUT_SECONDS`, default 30 seconds), and oversized UPDATE/DELETE statements are rolled back (`GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`, default 1000). MCP results are truncated at row/byte caps and can hand off to an export credential (`GATEWAY_MCP_RESULT_MAX_ROWS`, `GATEWAY_MCP_RESULT_MAX_BYTES`); the export channel has row, time and concurrency quotas. The gateway does not inject a `LIMIT` or otherwise cap how many rows a SELECT may process upstream.
+- **Status**: MCP statements have a wall-clock timeout (`GATEWAY_MCP_QUERY_TIMEOUT_SECONDS`, default 30 seconds), and oversized UPDATE/DELETE statements are rolled back (`GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`, default 1000). `execute_sql` results are truncated at row/byte caps and can hand off to an export credential (`GATEWAY_MCP_RESULT_MAX_ROWS`, `GATEWAY_MCP_RESULT_MAX_BYTES`); the export channel has row, time and concurrency quotas. `execute_sql` does not inject a `LIMIT`. `join_query` uses `LIMIT L+1` to detect left overflow, but the server may scan more rows.
 - **Impact**: A large SELECT can still make the upstream database perform substantial work before rows arrive, and write row limits are enforced only after the statement reports its affected-row count. Setting either MCP limit to `0` removes that protection.
 - **Mitigation**: Keep the MCP timeout and write cap enabled, set `max_execution_time`/`max_statement_time` on the upstream database where supported, monitor the audit fields, and retain separate export quotas.
 
@@ -196,6 +196,14 @@ Minimum requirements:
 5. **Source restrictions**: Configure source IP allowlists for MCP and export; when the gateway faces the internet directly, do not rely on `X-Forwarded-For` unless you have confirmed that only a controlled reverse proxy can set that header.
 6. **Audit**: Treat the audit store as sensitive data, restrict access and encrypt backups; set the retention period to your compliance requirements.
 7. **Upgrades**: Back up the management database before upgrading; after upgrading, check the migration version and `healthz`.
+
+## 5.1 Cross-instance join query (opt-in, disabled by default)
+
+- **Authorization and direction.** The tool is off by default. Only an [explicit route](docs/configuration.md#gateway_mcp_join_routes) permits keys to flow to a right database. It binds a token ID and non-reusable `route_subject_id`, both datasource IDs, databases, tables, keys and the right endpoint. Pin the left host and port as well to prevent a replacement source inheriting the route. A hostname alone cannot establish server identity. Withdraw and review routes before changing endpoints, DNS mappings or upstream accounts. Use `verify_identity` across networks.
+- **Exposure.** The right database sees distinct non-null keys even when results omit them. Its logs may retain these values. The gateway binds driver parameters and records the right SQL template and per-batch key counts without bound values or result rows. Left audit records contain the original SQL and literals. Restrict access to database logs on both sides, the management store, audit details and backups.
+- **Least privilege.** A route grants no reads and cannot prevent a client with independent read access from moving data itself. Restrict both upstream accounts and the token to required databases, tables and columns, including hidden keys, filters and sort columns. Masked columns cannot filter or order the left query. Virtual and stored generated columns are excluded on both sides to avoid indirect access to restricted fields. Automatically detected sensitive keys are rejected even with an `off` override. Name-based detection can miss sensitive business identifiers, so review the meaning and actual data of every proposed key. Both keys must have the same `INT` or `BIGINT` type and signedness. The right key needs a complete single-column unique index with visibility confirmed through `IS_VISIBLE` or `IGNORED`.
+- **Revocation.** The gateway rechecks credentials, routes, datasource configuration, database exposure, grants and masking rules after left checkout, before each right batch, after right checkout and before returning. Normal tokens use current grants. Short credentials retain their issue-time scope. Revoke an existing short credential or disable its parent to stop it. A failed recheck returns `JOIN_ACCESS_CHANGED`. Changes can still race with sending a query, and already transmitted keys cannot be recalled.
+- **Failures.** Admission through success audit shares one deadline, with separate bounded cleanup and failure auditing. Timeout or cancellation stops further batches and triggers a best-effort abort of an active business query. The work-byte budget cannot strictly cap process RSS. Failed audit intent blocks upstream reads. Unconfirmed success audit blocks result delivery. Failures return no partial results or export credential.
 
 ## 6. Security invariants
 

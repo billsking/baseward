@@ -17,7 +17,7 @@ from app.datasources.service import DataSourceService
 from app.db.schema import create_management_engine, create_session_factory
 from app.exchange.service import ShortCredentialService
 from app.masking.service import MaskingService
-from app.mcp.limits import McpLimiter
+from app.mcp.limits import JoinLimiter, McpLimiter
 from app.netallow import EXPORT_ALLOW_KEY, MCP_ALLOW_KEY, IpAllowlist
 from app.netip import parse_allow_networks
 from app.security.crypto import derive_key
@@ -38,6 +38,7 @@ class Services:
             settings.mcp_max_concurrent_per_token,
             settings.mcp_rate_limit_per_minute,
         )
+        self.join_limiter = JoinLimiter(settings.mcp_join_max_concurrent)
         self.audit = AuditService(self.session_factory)
         self.ai_reports = AiReportService(
             self.session_factory, self.audit, settings.master_key_bytes

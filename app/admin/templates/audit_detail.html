@@ -26,8 +26,13 @@
     </dd>
     <dt>{{ t("audit.detail.token_prefix") }}</dt><dd class="mono">{{ row.token_prefix or '—' }}</dd>
     <dt>{{ t("audit.table.credential") }}</dt><dd class="mono">{{ row.credential_account or '—' }}</dd>
+    {% if join_legs %}
+    <dt>{{ t("common.datasource") }}</dt><dd>{{ join_legs | map(attribute='datasource_name') | join(' → ') }}</dd>
+    <dt>{{ t("common.database") }}</dt><dd class="mono">{{ join_legs | map(attribute='database_name') | join(' → ') }}</dd>
+    {% else %}
     <dt>{{ t("common.datasource") }}</dt><dd>{{ row.datasource_name or '—' }}{% if row.datasource_id %}{{ t("audit.detail.datasource_id", id=row.datasource_id) }}{% endif %}</dd>
     <dt>{{ t("common.database") }}</dt><dd class="mono">{{ row.database_name or '—' }}</dd>
+    {% endif %}
     <dt>{{ t("audit.detail.mask_mode") }}</dt><dd>{% if row.mask_mode == 'off' %}<span class="badge badge-error">{{ t("credential.mask.off") }}</span>{% elif row.mask_mode %}{{ t("credential.mask.inherit") }}{% else %}—{% endif %}</dd>
     <dt>{{ t("common.tool") }}</dt><dd>{{ row.tool or '—' }}</dd>
     <dt>{{ t("audit.detail.client_ip") }}</dt><dd class="mono">{{ row.client_ip or '—' }}</dd>
@@ -41,7 +46,7 @@
 
 {% if scope_event %}
 {% include "_scope_change.html" %}
-{% else %}
+{% elif not join_legs %}
 <section class="card">
   <div class="card-head"><h2>SQL</h2></div>
   {% if row.sql_text %}
@@ -51,6 +56,57 @@
   {% endif %}
 </section>
 
+{% endif %}
+{% if join_legs %}
+<section class="card">
+  <div class="card-head"><h2>{{ t("audit.join.title") }}</h2></div>
+  <div class="table-wrap" role="region" tabindex="0" aria-label="{{ t('audit.join.title') }}">
+    <table class="table join-legs">
+      <thead>
+        <tr>
+          <th>{{ t("audit.join.status") }}</th>
+          <th>{{ t("audit.join.type") }}</th>
+          <th>{{ t("audit.join.datasource") }}</th>
+          <th>{{ t("audit.join.database") }}</th>
+          <th>{{ t("audit.join.table") }}</th>
+          <th>{{ t("audit.join.key") }}</th>
+          <th>{{ t("audit.join.rows") }}</th>
+          <th>{{ t("audit.join.batches") }}</th>
+          <th>{{ t("audit.join.attempted_batches") }}</th>
+          <th>{{ t("audit.join.batch_keys") }}</th>
+          <th>{{ t("audit.join.duration") }}</th>
+          <th>{{ t("audit.join.failed_stage") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for leg in join_legs %}
+        <tr>
+          <td>{{ t("audit.join." ~ leg.side) }} · <span class="badge badge-{{ leg.status }}">{{ status_labels.get(leg.status, leg.status) }}</span></td>
+          <td>{{ leg.join_type }}</td>
+          <td>{{ leg.datasource_name or '—' }}{% if leg.datasource_id %}{{ t("audit.detail.datasource_id", id=leg.datasource_id) }}{% endif %}</td>
+          <td class="mono small">{{ leg.database_name or '—' }}</td>
+          <td class="mono small">{{ leg.table_name or '—' }}</td>
+          <td class="mono small">{{ leg.key_column or '—' }}</td>
+          <td class="mono">{{ leg.row_count if leg.row_count is not none else '—' }}</td>
+          <td class="mono">{{ leg.batch_count }}</td>
+          <td class="mono">{{ leg.attempted_batch_count if leg.attempted_batch_count is defined and leg.attempted_batch_count is not none else leg.batch_count }}</td>
+          <td class="mono small">{{ leg.batch_key_counts or '—' }}</td>
+          <td class="mono nowrap">{% if leg.duration_ms is not none %}{{ leg.duration_ms }} ms{% else %}—{% endif %}</td>
+          <td class="mono small">{{ leg.failed_stage or '—' }}</td>
+        </tr>
+        {% if leg.sql_template %}
+        <tr>
+          <td colspan="12">
+            <span class="muted">{{ t("audit.join.sql_template") }}</span>
+            <pre class="sql">{{ leg.sql_template }}</pre>
+          </td>
+        </tr>
+        {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
 {% endif %}
 {% if row.error_message %}
 <section class="card">

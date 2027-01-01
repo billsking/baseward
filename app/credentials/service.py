@@ -556,6 +556,7 @@ class CredentialService:
             token_prefix=token.token_prefix,
             scope=scope,
             allow_unmasked_export=bool(token.allow_unmasked_export),
+            route_subject_id=token.route_subject_id,
         ), datasource
 
     async def datasource_for(self, credential: ExportCredential) -> DataSource:

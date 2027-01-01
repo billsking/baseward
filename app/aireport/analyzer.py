@@ -10,6 +10,7 @@ import asyncio
 import json
 import re
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
@@ -18,7 +19,7 @@ from sqlglot import exp
 from sqlalchemy import extract, func, select
 
 from app.clock import to_shanghai
-from app.db.models import AuditLog, DataSource, MaskingRule
+from app.db.models import AuditJoinLeg, AuditLog, DataSource, MaskingRule
 from app.i18n import normalize_locale
 
 LARGE_EXPORT_ROWS = 10_000
@@ -44,7 +45,8 @@ _REPORT_REASONS = frozenset("""
     DDL_BLOCKED DDL_DENIED EMPTY_SQL EXCHANGE_INVALID EXCHANGE_ONLY EXCHANGE_TOKEN_REQUIRED
     EXPORT_BUSY EXPORT_CONCURRENCY_LIMIT EXPORT_ROW_LIMIT EXPORT_TIME_LIMIT EXPORT_UNAVAILABLE
     FIELD_AMBIGUOUS FIELD_DENIED FIELD_SCOPE_CHECK_FAILED FIELDS_REQUIRED INTERNAL_ERROR
-    INTO_OUTFILE INVALID_ARGUMENT INVALID_CREDENTIALS IP_NOT_ALLOWED KILL_DENIED LOCKED_OUT
+    INTO_OUTFILE INVALID_ARGUMENT INVALID_CREDENTIALS IP_NOT_ALLOWED JOIN_ACCESS_CHANGED JOIN_KEY_UNSUPPORTED
+    JOIN_LIMIT_EXCEEDED JOIN_MASKED_PREDICATE JOIN_RESULT_INVALID JOIN_ROUTE_DENIED KILL_DENIED LOCKED_OUT
     LOCKING_READ MFA_INVALID MULTI_STATEMENT NO_DATABASE_SELECTED NO_WHERE PARENT_TOKEN_DISABLED
     QUERY_TIMEOUT RATE_LIMITED ROW_LIMIT_EXCEEDED SHORT_CREDENTIAL_EXPIRED
     SHORT_CREDENTIAL_IP_MISMATCH SHORT_CREDENTIAL_REVOKED SQL_PARSE_ERROR TABLE_DENIED
@@ -171,6 +173,7 @@ def _top_list(rows: list[tuple[Any, Any]], key: str, limit: int = TOP_LIMIT) -> 
 def _candidate_columns():
     """Read candidates with SQL truncated in the database so a few huge statements cannot blow up memory."""
     return (
+        AuditLog.id,
         AuditLog.event_type,
         AuditLog.tool,
         AuditLog.user_name,
@@ -189,7 +192,49 @@ def _candidate_columns():
     )
 
 
-async def _scan_risks(session, window, masked) -> dict[str, Any]:
+def _join_side_sensitive_hits(
+    legs: list[tuple[Any, Any, Any]], masked: dict[str, set[tuple[str, str]]]
+) -> list[str]:
+    """Sensitive-table labels for both sides of one join event; an event counts once."""
+    hits: set[str] = set()
+    for datasource_name, database, table_name in legs:
+        source = (datasource_name or "").strip().lower()
+        rules = masked.get(source)
+        table = (table_name or "").strip().lower()
+        if not rules or not table:
+            continue
+        db = (database or "").strip().lower()
+        if db and (db, table) in rules:
+            label = f"{db}.{table}"
+        elif not db and any(rule_table == table for _db, rule_table in rules):
+            label = table
+        else:
+            continue
+        hits.add(f"{(datasource_name or '-')}: {label}")
+    return sorted(hits)
+
+
+async def _join_legs_for_batch(session, audit_ids: list[int]) -> dict[int, list[tuple[Any, Any, Any]]]:
+    """Load join legs only for the current audit batch, so memory stays bounded."""
+    if not audit_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                AuditJoinLeg.audit_id,
+                AuditJoinLeg.datasource_name,
+                AuditJoinLeg.database_name,
+                AuditJoinLeg.table_name,
+            ).where(AuditJoinLeg.audit_id.in_(audit_ids))
+        )
+    ).all()
+    legs: dict[int, list[tuple[Any, Any, Any]]] = {}
+    for audit_id, datasource_name, database, table_name in rows:
+        legs.setdefault(audit_id, []).append((datasource_name, database, table_name))
+    return legs
+
+
+async def _scan_risks(session, window, masked, session_factory=None) -> dict[str, Any]:
     """Count the full window, keeping only a bounded batch and the newest examples."""
     dangerous_counts: Counter[str] = Counter()
     sensitive_table_hits: Counter[str] = Counter()
@@ -201,7 +246,7 @@ async def _scan_risks(session, window, masked) -> dict[str, Any]:
     denied_samples: list[dict[str, Any]] = []
     denial_counts: Counter[str] = Counter()
 
-    def scan_batch(rows):
+    def scan_batch(rows, join_legs):
         nonlocal sensitive_event_count, bulk_write_count
         # Identical queries in a batch only need parsing once. Never cache SQL across batches.
         parsed = {}
@@ -209,12 +254,21 @@ async def _scan_risks(session, window, masked) -> dict[str, Any]:
             if row.sql_text not in parsed:
                 parsed[row.sql_text] = classify_statement(row.sql_text) if row.sql_text else (None, [])
             statement, tables = parsed[row.sql_text]
-            sensitive = _sensitive_hits(row, tables, masked)
+            own_legs = join_legs.get(row.id) if row.tool == "join_query" else None
+            if own_legs:
+                # Join main rows have no single datasource: identify sensitive tables on both legs.
+                sensitive = _join_side_sensitive_hits(own_legs, masked)
+            else:
+                sensitive = _sensitive_hits(row, tables, masked)
             if sensitive:
                 sensitive_event_count += 1
-                label_prefix = row.datasource_name or "-"
-                for table in sensitive:
-                    sensitive_table_hits[f"{label_prefix}: {table}"] += 1
+                if own_legs:
+                    for label in sensitive:
+                        sensitive_table_hits[label] += 1
+                else:
+                    label_prefix = row.datasource_name or "-"
+                    for table in sensitive:
+                        sensitive_table_hits[f"{label_prefix}: {table}"] += 1
                 if len(sensitive_samples) < SAMPLE_LIMIT and (
                     row.event_type == "mysql_export"
                     or statement in HIGH_RISK_STATEMENTS
@@ -245,9 +299,13 @@ async def _scan_risks(session, window, masked) -> dict[str, Any]:
     )
     result = await session.stream(query)
     try:
-        async for batch in result.partitions(SCAN_BATCH_SIZE):
-            # SQLGlot is synchronous. Keep parsing off the gateway event loop.
-            await asyncio.to_thread(scan_batch, batch)
+        leg_context = session_factory() if session_factory is not None else nullcontext(session)
+        async with leg_context as leg_session:
+            async for batch in result.partitions(SCAN_BATCH_SIZE):
+                join_ids = [row.id for row in batch if row.tool == "join_query"]
+                join_legs = await _join_legs_for_batch(leg_session, join_ids)
+                # SQLGlot is synchronous. Keep parsing off the gateway event loop.
+                await asyncio.to_thread(scan_batch, batch, join_legs)
     finally:
         await result.close()
 
@@ -312,11 +370,27 @@ async def collect_report_data(
             .where(*window, AuditLog.status == "denied")
             .group_by(AuditLog.user_name)
         )).all()
-        datasource_rows = (await session.execute(
+        datasource_rows = list((await session.execute(
             select(AuditLog.datasource_name, count)
             .where(*window, AuditLog.datasource_name.is_not(None))
             .group_by(AuditLog.datasource_name)
+        )).all())
+        leg_datasource_rows = (await session.execute(
+            select(AuditJoinLeg.datasource_name, func.count(func.distinct(AuditJoinLeg.audit_id)))
+            .join(AuditLog, AuditLog.id == AuditJoinLeg.audit_id)
+            .where(
+                *window,
+                AuditLog.tool == "join_query",
+                AuditJoinLeg.datasource_name.is_not(None),
+            )
+            .group_by(AuditJoinLeg.datasource_name)
         )).all()
+        datasource_totals: dict[str, int] = {}
+        for source_name, value in datasource_rows:
+            datasource_totals[source_name] = datasource_totals.get(source_name, 0) + int(value)
+        for source_name, value in leg_datasource_rows:
+            datasource_totals[source_name] = datasource_totals.get(source_name, 0) + int(value)
+        datasource_rows = list(datasource_totals.items())
         hourly_rows = (await session.execute(
             select(hour_expr, count).where(*window).group_by(hour_expr)
         )).all()
@@ -371,7 +445,7 @@ async def collect_report_data(
             )
         ) or 0)
         masked = await _masked_tables(session)
-        risks = await _scan_risks(session, window, masked)
+        risks = await _scan_risks(session, window, masked, session_factory)
 
     hourly = {hour: 0 for hour in range(24)}
     for utc_hour, value in hourly_rows:

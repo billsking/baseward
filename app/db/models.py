@@ -17,6 +17,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from app.security.crypto import generate_route_subject_id
+
 
 class Base(DeclarativeBase):
     pass
@@ -146,12 +148,19 @@ class MaskingRule(Base):
 
 class ApiToken(Base):
     __tablename__ = "api_token"
-    __table_args__ = (Index("idx_token_user", "user_name", "enabled"),)
+    __table_args__ = (
+        Index("idx_token_user", "user_name", "enabled"),
+        UniqueConstraint("route_subject_id", name="uq_api_token_route_subject"),
+    )
 
     id: Mapped[int] = mapped_column(AutoId, primary_key=True, autoincrement=True)
     user_name: Mapped[str] = mapped_column(String(64), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Non-reusable identity bound by join routes; SQLite can reuse row ids after delete.
+    route_subject_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=generate_route_subject_id
+    )
     actor_policy: Mapped[str] = mapped_column(String(16), nullable=False, default="ignore")
     token_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="access")
     # Lets agent-issued export credentials request plaintext export when the global switch is on.
@@ -216,6 +225,40 @@ class AuditLog(Base):
     client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AuditJoinLeg(Base):
+    """Per-side detail for a cross-instance join MCP call (owned by one main audit row)."""
+
+    __tablename__ = "audit_join_leg"
+    __table_args__ = (
+        Index("idx_join_leg_ds", "datasource_name", "audit_id"),
+    )
+
+    audit_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("audit_log.id", ondelete="CASCADE"), primary_key=True
+    )
+    side: Mapped[str] = mapped_column(String(8), primary_key=True)
+    join_type: Mapped[str] = mapped_column(String(8), nullable=False, default="left")
+    datasource_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    datasource_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    database_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    table_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    key_column: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    sql_template: Mapped[str | None] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True
+    )
+    row_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    batch_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    attempted_batch_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    batch_key_counts: Mapped[str | None] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True
+    )
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    failed_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class TokenScopeHistory(Base):

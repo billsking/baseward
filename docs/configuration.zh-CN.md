@@ -52,9 +52,42 @@
 | `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` | 否 | `30` | 所有短期凭证的统一有效期（分钟，1-1440）：Agent 自动签发的导出账号、管理端签发的短期导出账号、`sc_` 换发凭证的缺省值；不得超过 `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` |
 | `GATEWAY_MCP_EXPORT_MAX_ACTIVE` | 否 | `3` | 同 Token + 数据源的在途自动凭证上限，超出时先撤销最旧的自动凭证；手工签发的凭证不受影响 |
 | `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | 否 | `60` | 换发请求可指定的有效期上限（分钟，1-1440）；不得小于 `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` |
+| `GATEWAY_MCP_JOIN_ENABLED` | 否 | `false` | 跨实例连表 `join_query` 开关；启动时决定是否注册该工具（关闭时工具清单仍为五个） |
+| `GATEWAY_MCP_JOIN_ROUTES` | 否 | `[]` | 有方向的路由 JSON 数组，启用时至少配置一条。见下方[路由示例](#gateway_mcp_join_routes)。 |
+| `GATEWAY_MCP_JOIN_MAX_LEFT_ROWS` | 否 | `2000` | 左侧读取与最终输出行数上限；溢出时整个查询失败且不向右侧发批 |
+| `GATEWAY_MCP_JOIN_BATCH_SIZE` | 否 | `200` | 右侧每批键数上限，不得大于左侧行数上限；占位符数等于本批实际键数 |
+| `GATEWAY_MCP_JOIN_MAX_WORK_BYTES` | 否 | `8000000` | 单次查询按左行、键集合、右表、批缓冲和结果累计的字节预算。超限返回 `JOIN_LIMIT_EXCEEDED`。进程 RSS 还受驱动缓冲与并发影响。 |
+| `GATEWAY_MCP_JOIN_MAX_RESULT_BYTES` | 否 | `2000000` | 工具结果 JSON 文本按实际 MCP `TextContent` 序列化后的 UTF-8 字节上限（与 FastMCP 使用同一实现，不是整条 MCP 传输消息） |
+| `GATEWAY_MCP_JOIN_TIMEOUT_SECONDS` | 否 | `30` | 从准入到终态审计的总预算（秒），以同一绝对截止时间约束预检、审计意图、等池、元数据、两侧读取、合并、收尾与终态审计；超时后进入独立的短时清理与失败审计路径 |
+| `GATEWAY_MCP_JOIN_MAX_CONCURRENT` | 否 | `4` | 单进程关联查询并发上限；另限制每 Token 同时 1 个 |
 | `GATEWAY_MCP_ALLOW_CIDRS` | 否 | 空 | MCP 入口来源白名单的首次引导值；同样在设置页维护。**与导出通道口径相反**：DB 和环境变量都没配过时不限制来源（升级不会挡掉已接入的调用方），配过之后白名单外一律 403 |
 | `GATEWAY_TRUSTED_PROXIES` | 否 | 空 | 逗号分隔的代理网段；只有 TCP 对端落在其中才采信 `X-Forwarded-For`，并自右向左取第一个非可信跳。直接对外暴露时留空，否则来源 IP 可被伪造 |
 
 管理库的取值顺序：`GATEWAY_DB_URL` → `GATEWAY_DB_HOST` 等 MySQL 简写 → `GATEWAY_DB_PATH` 指向的 SQLite 文件。SQLite 只适合单实例、低并发；多副本或生产部署请使用外部 MySQL（或 PostgreSQL）。MySQL 管理库启动时按文件名顺序重放 `migrations/*.sql`，账号需要建表权限；其他后端由 ORM 元数据建表。已实测 MySQL 8.0（两种写法）与 PostgreSQL 16 + `asyncpg` 0.32。
 
 `.env` 只放在部署机，权限建议 `chmod 600`，不要提交到 Git。
+
+## GATEWAY_MCP_JOIN_ROUTES
+
+默认保持 `GATEWAY_MCP_JOIN_ENABLED=false` 和 `GATEWAY_MCP_JOIN_ROUTES=[]`。下面的隔离测试示例对应[失败订单关联会员](mcp-tools.zh-CN.md#join_query)，只允许从订单源向会员源传递用户 ID。路由只决定键能否跨源发送，不能替代任一侧的读取授权。
+
+**查找绑定值。** 完成[管理库升级](deployment.zh-CN.md#join_query)后，由管理员在管理库执行以下只读查询。将 `42` 和数据源名称换成实际值，核对 Token 属主及有效期。使用短凭证时绑定签发它的父 Token。不要将管理库开放给 Agent。
+
+```sql
+SELECT id, user_name, token_kind, route_subject_id, expires_at
+FROM api_token WHERE id = 42 AND enabled = 1;
+
+SELECT id, name, host, port
+FROM datasource WHERE name IN ('orders-ro', 'members-ro') AND enabled = 1;
+```
+
+**配置示例。** 用查得的值替换示例中的 ID、`route_subject_id` 和地址。在 `.env` 里将 JSON 写在一行。直接设置进程环境变量时，变量值应以 `[` 开头，以 `]` 结尾。
+
+```dotenv
+GATEWAY_MCP_JOIN_ENABLED=true
+GATEWAY_MCP_JOIN_ROUTES='[{"token_bindings":[{"token_id":42,"route_subject_id":"rs_example_only"}],"left":{"datasource_id":11,"database":"trade","table":"orders","key":"user_id","host":"orders.internal","port":3306},"right":{"datasource_id":23,"database":"crm","table":"members","key":"id","host":"members.internal","port":3306}}]'
+```
+
+- 每条路由的 `token_bindings` 至少包含一对 `token_id` 和 `route_subject_id`。删除后重建的 Token 必须重新绑定。只填旧版 `token_ids` 或提供格式错误的 JSON 会导致启动失败，即使开关已关也应清除无效配置。
+- 两侧必须使用不同的数据源 ID。库名、表名和主机按配置精确匹配，列名匹配忽略大小写。右侧 `host` 和 `port` 必填，左侧建议同时填写这两项，也可同时省略。省略时，若有人修改左侧地址但保留原数据源 ID、库、表和键，新地址仍可能沿用原路由向右库发送键值。禁止通配符，反向数据流须单独批准。
+- 启用时预算和并发上限必须为正数，超时必须有限。批大小不能超过配置的左侧行数上限。左侧行数、结果字节和超时分别取专用值与非零的 `GATEWAY_MCP_RESULT_MAX_ROWS`、`GATEWAY_MCP_RESULT_MAX_BYTES`、`GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` 中的较小值。普通上限为 `0` 时仍执行专用限制。

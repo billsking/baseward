@@ -32,7 +32,9 @@
       <select name="status">
         <option value="">{{ t("common.all") }}</option>
         {% for value, label in status_labels.items() %}
+        {% if value != 'skipped' %}
         <option value="{{ value }}" {% if raw['status'] == value %}selected{% endif %}>{{ label }}</option>
+        {% endif %}
         {% endfor %}
       </select>
     </label>
@@ -63,7 +65,14 @@
           <td>{{ row.actor_name or row.actor_id or '—' }}</td>
           <td class="mono small">{{ row.credential_account or '—' }}</td>
           <td class="mono small">{{ row.client_ip or '—' }}</td>
-          <td>{{ row.datasource_name or '—' }}</td>
+          <td class="nowrap">
+            {% set join_pair = (join_sources.get(row.id) or join_sources.get(row.request_id)) if join_sources else none %}
+            {% if join_pair %}
+            <span class="join-sources" title="{{ join_pair }}">{{ join_pair }}</span>
+            {% else %}
+            {{ row.datasource_name or '—' }}
+            {% endif %}
+          </td>
           <td class="mono small">{{ row.database_name or '—' }}</td>
           <td>{{ row.tool or '—' }}</td>
           <td><span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span></td>

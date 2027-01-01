@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import re
 import secrets
 from contextlib import asynccontextmanager, suppress
@@ -141,7 +142,7 @@ def _parse_env_file(path: Path) -> dict[str, str]:
 def test_config() -> dict[str, str]:
     if not ENV_FILE.exists():
         pytest.skip("缺少 .env.test（参考 .env.test.example），跳过集成测试")
-    values = _parse_env_file(ENV_FILE)
+    values = {**_parse_env_file(ENV_FILE), **{k: v for k, v in os.environ.items() if k.startswith("TEST_DB_") or k.startswith("TEST_JOIN_DB_") or k in ("TEST_ADMIN_USER", "TEST_ADMIN_PASSWORD")}}
     required = ("TEST_DB_HOST", "TEST_DB_USER", "TEST_DB_PASSWORD")
     missing = [key for key in required if not values.get(key)]
     if missing:
@@ -159,6 +160,20 @@ def test_config() -> dict[str, str]:
         pytest.fail("TEST_DB_PREFIX 只能包含字母、数字与下划线")
     if len(config["admin_password"]) < 8:
         pytest.fail("TEST_ADMIN_PASSWORD 至少 8 字符")
+    join_required = ("TEST_JOIN_DB_HOST", "TEST_JOIN_DB_USER", "TEST_JOIN_DB_PASSWORD")
+    if all(values.get(key) for key in join_required):
+        join_prefix = values.get("TEST_JOIN_DB_PREFIX", "dbgw_join")
+        if not IDENTIFIER_RE.fullmatch(join_prefix):
+            pytest.fail("TEST_JOIN_DB_PREFIX 只能包含字母、数字与下划线")
+        config["join"] = {
+            "host": values["TEST_JOIN_DB_HOST"],
+            "port": int(values.get("TEST_JOIN_DB_PORT", "3307")),
+            "user": values["TEST_JOIN_DB_USER"],
+            "password": values["TEST_JOIN_DB_PASSWORD"],
+            "prefix": join_prefix,
+        }
+    else:
+        config["join"] = None
     return config
 
 
@@ -398,6 +413,33 @@ async def mcp_session(env: GatewayEnv, token: str | None = None, extra_headers: 
         f"{BASE_URL}/mcp",
         headers=headers,
         httpx_client_factory=env.mcp_http_client_factory(),
+        timeout=30,
+        sse_read_timeout=30,
+    ) as (read_stream, write_stream, _):
+        async with ClientSession(read_stream, write_stream) as session:
+            await session.initialize()
+            yield session
+
+
+@asynccontextmanager
+async def mcp_session_for_app(app, token: str, base_url: str = BASE_URL):
+    """Open a real MCP ClientSession against a standalone ASGI app (for join-enabled tests)."""
+    transport = httpx.ASGITransport(app=app)
+
+    def factory(headers=None, timeout=None, auth=None) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=transport,
+            base_url=base_url,
+            headers=headers,
+            timeout=timeout,
+            auth=auth,
+        )
+
+    headers = {"Authorization": f"Bearer {token}"}
+    async with streamablehttp_client(
+        f"{base_url}/mcp/",
+        headers=headers,
+        httpx_client_factory=factory,
         timeout=30,
         sse_read_timeout=30,
     ) as (read_stream, write_stream, _):

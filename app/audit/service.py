@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import SHANGHAI, utcnow
-from app.db.models import AdminLoginEvent, AdminUser, AuditLog, SystemSetting, TokenScopeHistory
+from app.db.models import AdminLoginEvent, AdminUser, AuditJoinLeg, AuditLog, SystemSetting, TokenScopeHistory
 from app.errors import AuditUnavailableError
 from app.sanitize import validate_retention_days
 from app.security.actor import current_actor
@@ -263,8 +264,9 @@ class AuditService:
         credential_account: str | None = None,
         database_name: str | None = None,
         mask_mode: str | None = None,
+        status: str = "denied",
     ) -> None:
-        """Denials are recorded as denied; on failure only log and still return the denial to the AI."""
+        """Denials are recorded as denied; on failure only log and still return the response."""
         user_name, token_id, token_prefix = self._principal_fields(principal)
         actor_provider, actor_id, actor_name, actor_trust = self._actor_fields()
         now = utcnow()
@@ -285,7 +287,7 @@ class AuditService:
             database_name=database_name,
             tool=tool,
             sql_text=sql_text,
-            status="denied",
+            status=status,
             deny_reason=code[:512],
             error_message=message[:ERROR_MESSAGE_LIMIT] if message else None,
             client_ip=client_ip[:64] if client_ip else None,
@@ -297,8 +299,8 @@ class AuditService:
             async with self._session_factory() as session:
                 session.add(row)
                 await session.commit()
-        except Exception:  # noqa: BLE001 - the deny path must not drop the response because auditing failed
-            logger.exception("审计 denied 写入失败 request_id=%s", request_id)
+        except Exception as exc:  # noqa: BLE001 - SQLAlchemy exceptions can contain audit parameters
+            logger.warning("审计 denied 写入失败 request_id=%s error_type=%s", request_id, type(exc).__name__)
 
     async def _insert_best_effort(
         self,
@@ -588,6 +590,321 @@ class AuditService:
         except Exception:  # noqa: BLE001 - best effort
             logger.exception("凭证事件审计写入失败 account=%s action=%s", account_name, action)
 
+    async def start_join(
+        self,
+        request_id: str,
+        event_type: str,
+        principal: Any | None,
+        tool: str,
+        sql_text: str | None,
+        client_ip: str,
+        *,
+        join_type: str,
+        legs: dict[str, dict[str, Any]],
+    ) -> None:
+        """Commit the main intent and both pending leg intents in one transaction.
+
+        Callers must not access upstream metadata before this succeeds.
+        """
+        user_name, token_id, token_prefix = self._principal_fields(principal)
+        actor_provider, actor_id, actor_name, actor_trust = self._actor_fields()
+        now = utcnow()
+        row = AuditLog(
+            request_id=request_id,
+            event_type=event_type,
+            mask_mode="inherit",
+            user_name=user_name,
+            token_id=token_id,
+            token_prefix=token_prefix,
+            credential_account=getattr(principal, "short_prefix", None),
+            actor_provider=actor_provider,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            actor_trust=actor_trust,
+            datasource_id=None,
+            datasource_name=None,
+            database_name=None,
+            tool=tool,
+            sql_text=sql_text,
+            status="pending",
+            client_ip=client_ip[:64] if client_ip else None,
+            created_at=now,
+        )
+        try:
+            async with self._session_factory() as session:
+                session.add(row)
+                await session.flush()
+                for side in ("left", "right"):
+                    meta = legs.get(side) or {}
+                    session.add(
+                        AuditJoinLeg(
+                            audit_id=row.id,
+                            side=side,
+                            join_type=join_type,
+                            datasource_id=meta.get("datasource_id"),
+                            datasource_name=meta.get("datasource_name"),
+                            database_name=meta.get("database_name"),
+                            table_name=meta.get("table_name"),
+                            key_column=meta.get("key_column"),
+                            sql_template=meta.get("sql_template"),
+                            row_count=None,
+                            batch_count=0,
+                            attempted_batch_count=0,
+                            batch_key_counts=None,
+                            duration_ms=None,
+                            status="pending",
+                            failed_stage=None,
+                        )
+                    )
+                await session.commit()
+        except Exception as exc:  # noqa: BLE001 - audit intent failure must block execution
+            logger.warning(
+                "关联审计 intent 写入失败 request_id=%s error_type=%s",
+                request_id,
+                type(exc).__name__,
+            )
+            raise AuditUnavailableError("审计服务不可用") from exc
+
+    async def mark_join_success(
+        self,
+        request_id: str,
+        duration_ms: int,
+        row_count: int,
+        legs: dict[str, dict[str, Any]],
+    ) -> None:
+        """Update the main row and both leg rows atomically; failure must block returning data."""
+        try:
+            async with self._session_factory() as session:
+                main = await session.scalar(
+                    select(AuditLog).where(AuditLog.request_id == request_id)
+                )
+                if main is None:
+                    await session.rollback()
+                    raise AuditUnavailableError("审计记录更新失败")
+                finished = utcnow()
+                result = await session.execute(
+                    update(AuditLog)
+                    .where(AuditLog.id == main.id, AuditLog.status == "pending")
+                    .values(
+                        status="success",
+                        duration_ms=duration_ms,
+                        row_count=row_count,
+                        finished_at=finished,
+                    )
+                )
+                if result.rowcount != 1:
+                    await session.rollback()
+                    raise AuditUnavailableError("审计记录更新失败")
+                for side in ("left", "right"):
+                    leg_update = legs.get(side) or {}
+                    counts = leg_update.get("batch_key_counts")
+                    if isinstance(counts, (list, tuple)):
+                        counts = json.dumps(list(counts), separators=(",", ":"))
+                    values = {
+                        "status": leg_update.get("status")
+                        or ("skipped" if side == "right" and leg_update.get("skipped") else "success"),
+                        "row_count": leg_update.get("row_count"),
+                        "batch_count": int(leg_update.get("batch_count") or 0),
+                        "attempted_batch_count": int(
+                            leg_update.get("attempted_batch_count")
+                            if leg_update.get("attempted_batch_count") is not None
+                            else leg_update.get("batch_count")
+                            or 0
+                        ),
+                        "batch_key_counts": counts,
+                        "duration_ms": leg_update.get("duration_ms"),
+                        "failed_stage": leg_update.get("failed_stage"),
+                    }
+                    if leg_update.get("sql_template") is not None:
+                        values["sql_template"] = leg_update["sql_template"]
+                    leg_result = await session.execute(
+                        update(AuditJoinLeg)
+                        .where(
+                            AuditJoinLeg.audit_id == main.id,
+                            AuditJoinLeg.side == side,
+                        )
+                        .values(**values)
+                    )
+                    if leg_result.rowcount != 1:
+                        await session.rollback()
+                        raise AuditUnavailableError("审计记录更新失败")
+                await session.commit()
+        except AuditUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "关联审计 success 更新失败 request_id=%s error_type=%s",
+                request_id,
+                type(exc).__name__,
+            )
+            raise AuditUnavailableError("审计服务不可用") from exc
+
+    async def mark_join_failure(
+        self,
+        request_id: str,
+        status: str,
+        code: str,
+        message: str,
+        duration_ms: int,
+        *,
+        failed_stage: str | None = None,
+        row_count: int | None = None,
+        legs: dict[str, dict[str, Any]] | None = None,
+        best_effort: bool = True,
+    ) -> None:
+        """Record a failed join (denied/error/interrupted) on the main and leg rows.
+
+        Best-effort mode logs write failures and leaves rows pending for later lookup by request id.
+        """
+        try:
+            async with self._session_factory() as session:
+                main = await session.scalar(
+                    select(AuditLog).where(AuditLog.request_id == request_id)
+                )
+                if main is None:
+                    await session.rollback()
+                    raise AuditUnavailableError("审计记录更新失败")
+                finished = utcnow()
+                # A merge/finalization failure can follow two successful reads.
+                # Keep the overall stage on the main row without relabeling either leg.
+                detail = f"[{failed_stage}] {message}" if failed_stage and message else message
+                values = {
+                    "status": status,
+                    "deny_reason": code[:512],
+                    "error_message": detail[:ERROR_MESSAGE_LIMIT] if detail else None,
+                    "duration_ms": duration_ms,
+                    "finished_at": finished,
+                }
+                if row_count is not None:
+                    values["row_count"] = row_count
+                result = await session.execute(
+                    update(AuditLog)
+                    .where(AuditLog.id == main.id, AuditLog.status == "pending")
+                    .values(**values)
+                )
+                if result.rowcount != 1:
+                    await session.rollback()
+                    raise AuditUnavailableError("审计记录更新失败")
+                for side in ("left", "right"):
+                    leg_update = (legs or {}).get(side) or {}
+                    counts = leg_update.get("batch_key_counts")
+                    if isinstance(counts, (list, tuple)):
+                        counts = json.dumps(list(counts), separators=(",", ":"))
+                    leg_values = {
+                        "status": leg_update.get("status", status),
+                        "row_count": leg_update.get("row_count"),
+                        "batch_count": int(leg_update.get("batch_count") or 0),
+                        "attempted_batch_count": int(
+                            leg_update.get("attempted_batch_count")
+                            if leg_update.get("attempted_batch_count") is not None
+                            else leg_update.get("batch_count")
+                            or 0
+                        ),
+                        "batch_key_counts": counts,
+                        "duration_ms": leg_update.get("duration_ms"),
+                        "failed_stage": leg_update.get("failed_stage", failed_stage),
+                    }
+                    if leg_update.get("sql_template") is not None:
+                        leg_values["sql_template"] = leg_update["sql_template"]
+                    leg_result = await session.execute(
+                        update(AuditJoinLeg)
+                        .where(
+                            AuditJoinLeg.audit_id == main.id,
+                            AuditJoinLeg.side == side,
+                        )
+                        .values(**leg_values)
+                    )
+                    if leg_result.rowcount != 1:
+                        await session.rollback()
+                        raise AuditUnavailableError("审计记录更新失败")
+                await session.commit()
+        except AuditUnavailableError:
+            if best_effort:
+                logger.error(
+                    "关联审计失败状态回写失败（保留 pending）request_id=%s status=%s",
+                    request_id,
+                    status,
+                )
+                return
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "关联审计失败状态回写异常（保留 pending）request_id=%s status=%s error_type=%s",
+                request_id,
+                status,
+                type(exc).__name__,
+            )
+            if not best_effort:
+                raise AuditUnavailableError("审计服务不可用") from None
+
+    async def record_join_denied(
+        self,
+        request_id: str,
+        principal: Any | None,
+        client_ip: str,
+        code: str,
+        message: str,
+        duration_ms: int = 0,
+        sql_text: str | None = None,
+        *,
+        status: str = "denied",
+    ) -> None:
+        """Early rejection before the intent exists: only confirmable main-row fields are written."""
+        await self.record_denied(
+            request_id,
+            "mcp_tool",
+            principal,
+            None,
+            "join_query",
+            sql_text,
+            client_ip,
+            code,
+            message,
+            duration_ms,
+            credential_account=getattr(principal, "short_prefix", None) if principal else None,
+            mask_mode="inherit",
+            status=status,
+        )
+
+    async def join_legs(self, request_id: str) -> list[AuditJoinLeg]:
+        async with self._session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(AuditJoinLeg)
+                    .join(AuditLog, AuditLog.id == AuditJoinLeg.audit_id)
+                    .where(AuditLog.request_id == request_id)
+                )
+            ).all()
+        order = {"left": 0, "right": 1}
+        return sorted(rows, key=lambda item: order.get(item.side, 9))
+
+    async def join_sources(self, rows: list[AuditLog]) -> dict[int, str]:
+        """Batch-load left -> right datasource labels for join main rows on an audit page."""
+        ids = [row.id for row in rows if row.tool == "join_query" and row.id is not None]
+        if not ids:
+            return {}
+        async with self._session_factory() as session:
+            leg_rows = (
+                await session.execute(
+                    select(
+                        AuditJoinLeg.audit_id,
+                        AuditJoinLeg.side,
+                        AuditJoinLeg.datasource_name,
+                    ).where(AuditJoinLeg.audit_id.in_(ids))
+                )
+            ).all()
+        sides: dict[int, dict[str, str | None]] = {}
+        for audit_id, side, name in leg_rows:
+            sides.setdefault(audit_id, {})[side] = name
+        labels: dict[int, str] = {}
+        for audit_id, pair in sides.items():
+            left = pair.get("left") or "—"
+            right = pair.get("right") or "—"
+            if left == "—" and right == "—":
+                continue
+            labels[audit_id] = f"{left} → {right}"
+        return labels
+
     async def query(
         self,
         filters: dict[str, Any],
@@ -602,7 +919,18 @@ class AuditService:
         if filters.get("user_name"):
             conditions.append(AuditLog.user_name == filters["user_name"])
         if filters.get("datasource_name"):
-            conditions.append(AuditLog.datasource_name == filters["datasource_name"])
+            source_name = filters["datasource_name"]
+            conditions.append(
+                or_(
+                    AuditLog.datasource_name == source_name,
+                    exists(
+                        select(AuditJoinLeg.audit_id).where(
+                            AuditJoinLeg.audit_id == AuditLog.id,
+                            AuditJoinLeg.datasource_name == source_name,
+                        )
+                    ),
+                )
+            )
         if filters.get("status"):
             conditions.append(AuditLog.status == filters["status"])
         if filters.get("actor"):
@@ -620,6 +948,12 @@ class AuditService:
                     AuditLog.sql_text.like(pattern, escape="\\"),
                     AuditLog.user_name.like(pattern, escape="\\"),
                     AuditLog.datasource_name.like(pattern, escape="\\"),
+                    exists(
+                        select(AuditJoinLeg.audit_id).where(
+                            AuditJoinLeg.audit_id == AuditLog.id,
+                            AuditJoinLeg.datasource_name.like(pattern, escape="\\"),
+                        )
+                    ),
                     AuditLog.credential_account.like(pattern, escape="\\"),
                     AuditLog.actor_id.like(pattern, escape="\\"),
                     AuditLog.actor_name.like(pattern, escape="\\"),

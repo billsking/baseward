@@ -61,6 +61,52 @@ class Metrics:
             buckets=HTTP_DURATION_BUCKETS,
             registry=self.registry,
         )
+        join_buckets = (0, 1, 10, 50, 100, 200, 500, 1000, 2000, 5000, 10000)
+        self.mcp_join_rows = Histogram(
+            "baseward_mcp_join_rows",
+            "Rows processed per join query side.",
+            ["side"],
+            buckets=join_buckets,
+            registry=self.registry,
+        )
+        self.mcp_join_distinct_keys = Histogram(
+            "baseward_mcp_join_distinct_keys",
+            "Distinct non-null join keys in one join query.",
+            buckets=join_buckets,
+            registry=self.registry,
+        )
+        self.mcp_join_batches = Histogram(
+            "baseward_mcp_join_batches",
+            "Right-side key batches in one join query.",
+            buckets=(0, 1, 2, 5, 10, 20, 50, 100),
+            registry=self.registry,
+        )
+        self.mcp_join_work_bytes = Histogram(
+            "baseward_mcp_join_work_bytes",
+            "Work budget bytes accounted for one join query.",
+            ["kind"],
+            buckets=(0, 65536, 262144, 1048576, 4194304, 8000000, 16000000, 64000000),
+            registry=self.registry,
+        )
+        self.mcp_join_stage_duration = Histogram(
+            "baseward_mcp_join_stage_duration_seconds",
+            "Join query phase duration by bounded stage name.",
+            ["stage"],
+            buckets=HTTP_DURATION_BUCKETS,
+            registry=self.registry,
+        )
+        self.mcp_join_failures = Counter(
+            "baseward_mcp_join_failures_total",
+            "Join query failures by bounded stage and error code.",
+            ["stage", "code"],
+            registry=self.registry,
+        )
+        self.mcp_join_requests = Counter(
+            "baseward_mcp_join_requests_total",
+            "Join query outcomes by bounded result category.",
+            ["result"],
+            registry=self.registry,
+        )
         self.mcp_active = Gauge(
             "baseward_mcp_active_calls",
             "MCP tool calls currently in flight.",

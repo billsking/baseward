@@ -76,10 +76,27 @@ unmask 默认 false，保持脱敏；只有用户明确要求导出非脱敏原�
 Token 授予该能力时才传 true。非脱敏导出需要网关全局开关开启，未授权或未启用会直接
 拒绝，不会静默降级。
 """,
+        "instructions.join": """3. 同一数据源（包括跨库）使用 execute_sql。两个不同数据源的小结果等值关联使用 join_query，先核对两侧表、列、授权方向和唯一右键。不要用 information_schema 或 SHOW 探索元数据。路由拒绝时请管理员核对授权，不要自行把键传到另一数据源。""",
+        "tool.join_query": """跨实例连表查询：按一次请求从两个不同数据源各取一张物理表并做单键等值关联，返回已脱敏的完整小结果。
+
+示例 {"left":{"datasource":"orders-ro","sql":"SELECT id FROM orders WHERE status = 'failed'"},"right":{"datasource":"members-ro","table":"members","columns":["tier"]},"join":{"type":"left","left_key":"user_id","right_key":"id"}}
+需管理员授权此方向。左键会发送到右库。禁止使用自动识别的敏感键、按脱敏字段筛选或排序。
+
+请求由 left、right、join 三个对象组成，不接受其他字段：
+- left: {datasource, database?, sql}。datasource 为数据源名称或唯一备注片段；database 可省略取默认库；sql 必须是一条单表 SELECT，只允许不重复的物理列投影、WHERE（列与字面量比较、IS [NOT] NULL、字面量 IN 最多 200 项、AND/OR 与括号）和按物理列 ORDER BY；最多 32 列、16 KiB。禁止星号、别名、表达式、函数、子查询、JOIN、CTE、集合运算、聚合、窗口、锁、注释提示、LIMIT/OFFSET 和多语句。
+- right: {datasource, database?, table, columns}。table 为单表名；columns 为非空且不重复的物理列名数组（最多 32 个）；不接受自定义 SQL。
+- join: {type, left_key, right_key}。type 只能是 left 或 inner；键名为不带前缀的物理列名；两侧键必须是同种且符号性一致的 INT 或 BIGINT，未脱敏且已授权；右侧键必须有完整的单列唯一索引。
+
+未投影的关联键由网关内部补入并在输出中移除。输出列按来源加前缀（left./right.），固定先左后右。一致性为 best_effort：无跨实例统一快照，批次间数据可能变化。
+不支持写操作、脱敏关闭、导出凭证、自定义批量或跨源聚合排序分页；结果超限时明确报错，请缩小时间范围或减少字段。错误以 JSON {error:{code,message,request_id}} 返回且不附部分数据。
+""",
         "error.unauthenticated": "未认证的 MCP 调用",
         "error.rate_limited": "请求过于频繁：当前 Token 每分钟最多 {limit} 次，请稍后重试。",
         "error.too_many_concurrent": "网关并发请求过多（上限 {limit}），请稍后重试。",
         "error.too_many_concurrent_token": "当前 Token 并发请求过多（上限 {limit}），请稍后重试。",
+        "error.join_invalid_argument": "关联查询请求参数不合法：必须且只能包含 left、right、join 三个对象",
+        "error.too_many_concurrent_join": "网关关联查询并发已达上限（{limit}），请稍后重试。",
+        "error.too_many_concurrent_join_token": "当前 Token 同时只能执行一个关联查询（上限 {limit}），请稍后重试。",
     },
     "en": {
         "instructions": """Database query gateway. Work in this order to reduce round trips:
@@ -121,10 +138,27 @@ The credential is bound to source_ip in the response (the source IP the gateway 
 
 unmask defaults to false and keeps masking. Set it to true only when the user explicitly asks for unmasked raw data and an administrator has granted that capability to this token. Plaintext export also requires the gateway-wide switch; a missing grant or disabled switch is rejected, never silently downgraded.
 """,
+        "instructions.join": """3. Use execute_sql within one datasource, including across databases. For a small equality join across two datasources, check both schemas, the approved direction and the unique right key, then use join_query. Do not explore metadata with information_schema or SHOW. On route denial, ask an administrator to check access. Never transfer keys manually.""",
+        "tool.join_query": """Cross-instance join query: in one call, read one physical table from each of two different datasources, join on a single equality key, and return the complete masked small result.
+
+Example {"left":{"datasource":"orders-ro","sql":"SELECT id FROM orders WHERE status = 'failed'"},"right":{"datasource":"members-ro","table":"members","columns":["tier"]},"join":{"type":"left","left_key":"user_id","right_key":"id"}}
+Requires an approved route in this direction. Left keys go to the right database. Avoid automatically detected sensitive keys and masked filter or sort columns.
+
+The request has exactly three objects left, right, and join, with no other fields:
+- left: {datasource, database?, sql}. datasource is a datasource name or unique remark fragment; database defaults to the datasource default database; sql must be one single-table SELECT with distinct physical columns, an optional WHERE (column-literal comparisons, IS [NOT] NULL, literal IN up to 200 items, AND/OR and parentheses), and optional physical-column ORDER BY; at most 32 columns and 16 KiB. Stars, aliases, expressions, functions, subqueries, joins, CTEs, set operations, aggregates, windows, locks, comment hints, LIMIT/OFFSET, and multiple statements are rejected.
+- right: {datasource, database?, table, columns}. table is a single table name; columns is a non-empty array of distinct physical column names (at most 32); custom SQL is rejected.
+- join: {type, left_key, right_key}. type is left or inner; keys are unprefixed physical column names; both keys must be the same INT or BIGINT type with matching signedness, unmasked and authorized; the right key must have a complete single-column unique index.
+
+An unprojected join key is added internally and removed from the output. Output columns carry source prefixes (left./right.), left side first. Consistency is best_effort: there is no cross-instance snapshot, so batches may change between reads.
+Writes, plaintext mode, export credentials, custom batch sizes, and cross-source aggregation/sorting/pagination are not supported; limit errors fail explicitly, so narrow the time range or select fewer columns. Errors use JSON {error:{code,message,request_id}} without partial data.
+""",
         "error.unauthenticated": "Unauthenticated MCP call",
         "error.rate_limited": "Too many requests: this token is limited to {limit} per minute; retry later.",
         "error.too_many_concurrent": "The gateway is handling too many concurrent requests (limit {limit}); retry later.",
         "error.too_many_concurrent_token": "This token has too many concurrent requests (limit {limit}); retry later.",
+        "error.join_invalid_argument": "Invalid join query request: provide exactly the left, right, and join objects",
+        "error.too_many_concurrent_join": "The gateway join query concurrency limit is reached ({limit}); retry later.",
+        "error.too_many_concurrent_join_token": "This token may run only one join query at a time (limit {limit}); retry later.",
     },
 }
 

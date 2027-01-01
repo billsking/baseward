@@ -787,6 +787,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "audit.status.error": {"zh-CN": "失败", "en": "Failed"},
     "audit.status.failed": {"zh-CN": "生成失败", "en": "Failed"},
     "audit.status.interrupted": {"zh-CN": "已中断", "en": "Interrupted"},
+    "audit.status.skipped": {"zh-CN": "已跳过", "en": "Skipped"},
     "audit.event.mcp_tool": {"zh-CN": "MCP 调用", "en": "MCP call"},
     "audit.event.auth_failure": {"zh-CN": "认证失败", "en": "Authentication failure"},
     "audit.event.mysql_export": {"zh-CN": "MySQL 导出", "en": "MySQL export"},
@@ -2806,5 +2807,185 @@ MESSAGES.update({
     "error.retention_days_range": {
         "zh-CN": "审计保留天数必须在 1-3650 之间",
         "en": "Audit retention days must be between 1 and 3650",
+    },
+    "error.join.disabled": {
+        "zh-CN": "跨实例连表查询未启用",
+        "en": "Cross-instance join queries are not enabled",
+    },
+    "error.join.invalid_argument": {
+        "zh-CN": "关联查询参数不合法：请检查 left、right、join 三个对象及字段",
+        "en": "Invalid join query arguments: check the left, right, and join objects and fields",
+    },
+    "error.join.same_source": {
+        "zh-CN": "跨实例连表要求两侧使用不同数据源；同源关联请改用 execute_sql",
+        "en": "Cross-instance join requires two different datasources; use execute_sql for same-source joins",
+    },
+    "error.join.sql_too_long": {
+        "zh-CN": "左侧 SQL 超过 16 KiB 上限，请缩小查询范围",
+        "en": "Left SQL exceeds the 16 KiB limit; narrow the query",
+    },
+    "error.join.sql_parse_error": {
+        "zh-CN": "左侧 SQL 无法解析，请检查语法与引号配对",
+        "en": "Left SQL could not be parsed; check syntax and quote pairing",
+    },
+    "error.join.unsupported_sql": {
+        "zh-CN": "左侧 SQL 只能是一条单表 SELECT：仅支持物理列、受限 WHERE、物理列 ORDER BY；禁止星号、别名、函数、子查询、JOIN、CTE、集合运算、聚合、窗口、锁、注释提示、LIMIT/OFFSET 与多语句",
+        "en": "Left SQL must be one single-table SELECT with physical columns, restricted WHERE, and physical-column ORDER BY only; stars, aliases, functions, subqueries, joins, CTEs, set operations, aggregates, windows, locks, comments/hints, LIMIT/OFFSET, and multiple statements are rejected",
+    },
+    "error.join.identifier_invalid": {
+        "zh-CN": "表名、列名或键名不合法，请使用物理列名",
+        "en": "Invalid table, column, or key name; use physical column names",
+    },
+    "error.join.unknown_object": {
+        "zh-CN": "无法在已核对的上游元数据中找到指定的表或列",
+        "en": "The requested table or column could not be verified in upstream metadata",
+    },
+    "error.join.metadata_unavailable": {
+        "zh-CN": "无法读取或核对上游表结构元数据，查询已拒绝",
+        "en": "Upstream metadata could not be read or verified; the query was rejected",
+    },
+    "error.join.route_denied": {
+        "zh-CN": "当前 Token、方向或目标的关联路由未获许可",
+        "en": "This token, direction, or target is not permitted by any join route",
+    },
+    "error.join.access_changed": {
+        "zh-CN": "执行期间凭证、授权、路由或脱敏规则发生变化，查询已停止",
+        "en": "Credentials, grants, route, or masking rules changed during execution; the query was stopped",
+    },
+    "error.join.key_unsupported": {
+        "zh-CN": "关联键不受支持：两侧必须是同种有符号性一致的 INT 或 BIGINT 物理列，未被脱敏且已授权，右侧键必须是完整的单列唯一索引",
+        "en": "Unsupported join key: both sides must be physical INT or BIGINT columns of the same signedness, unmasked and authorized, and the right key must have a complete single-column unique index",
+    },
+    "error.join.masked_predicate": {
+        "zh-CN": "左侧 WHERE 和 ORDER BY 不允许引用脱敏列，请改用已授权的非敏感列",
+        "en": "Left WHERE and ORDER BY cannot use masked columns. Use an authorized non-sensitive column.",
+    },
+    "error.join.key_masked": {
+        "zh-CN": "关联键被脱敏或自动识别为敏感列。请使用已授权的非敏感整数键，关闭脱敏无法解除敏感键限制",
+        "en": "The key is masked or automatically detected as sensitive. Use an authorized non-sensitive integer key. Disabling masking cannot allow sensitive keys.",
+    },
+    "error.join.key_type": {
+        "zh-CN": "两侧关联键类型不兼容：必须是同种 INT 或同种 BIGINT，且符号属性一致",
+        "en": "Join key types are incompatible: both must be the same INT or BIGINT type with the same signedness",
+    },
+    "error.join.key_unique": {
+        "zh-CN": "无法确认右键具有可见、完整的单列唯一索引。请核对索引及其可见性元数据",
+        "en": "Cannot verify a visible, full single-column unique index on the right key. Check the index and its visibility metadata.",
+    },
+    "error.join.result_invalid": {
+        "zh-CN": "右侧返回的键或列结构异常（重复键、批外键或列数不符），整次关联已失败",
+        "en": "The right side returned an unexpected key or column structure (duplicate key, out-of-batch key, or column mismatch); the join failed",
+    },
+    "error.join.limit_rows": {
+        "zh-CN": "结果行数超过上限 {limit}；请缩小时间范围、增加过滤条件或减少字段",
+        "en": "Result rows exceed the limit of {limit}; narrow the time range, filter more, or select fewer columns",
+    },
+    "error.join.limit_budget": {
+        "zh-CN": "本次关联处理的中间数据超过内存预算；请缩小查询范围、减少字段或行数",
+        "en": "Intermediate join data exceeded the work budget; narrow the query, select fewer columns, or reduce rows",
+    },
+    "error.join.limit_result": {
+        "zh-CN": "最终响应超过 UTF-8 字节预算；请减少字段或行数",
+        "en": "The final response exceeds the UTF-8 byte budget; select fewer columns or rows",
+    },
+    "error.join.limit_width": {
+        "zh-CN": "单行投影过宽或包含无界大字段；请减少字段或改用有界类型",
+        "en": "A projected row is too wide or contains an unbounded large field; select fewer or bounded columns",
+    },
+    "error.join.timeout": {
+        "zh-CN": "关联查询超过总时限（{seconds} 秒），已停止后续读取",
+        "en": "The join query exceeded its total time budget ({seconds} seconds); further reads were stopped",
+    },
+    "error.join.db_unavailable": {
+        "zh-CN": "上游数据库暂时不可用，关联查询已失败",
+        "en": "An upstream database is unavailable; the join query failed",
+    },
+    "error.join.db_error": {
+        "zh-CN": "上游数据库执行关联读取失败",
+        "en": "An upstream database failed while reading join data",
+    },
+    "error.join.audit_unavailable": {
+        "zh-CN": "审计服务不可用，无法确认关联查询结果，已阻止返回",
+        "en": "The audit service is unavailable and the join result cannot be confirmed; returning data is blocked",
+    },
+    "error.join.internal_error": {
+        "zh-CN": "关联查询内部错误（请求 ID {request_id}）",
+        "en": "Internal join query error (request ID {request_id})",
+    },
+    "error.join.interrupted": {
+        "zh-CN": "关联查询已取消或客户端断开",
+        "en": "The join query was cancelled or the client disconnected",
+    },
+    "error.too_many_concurrent_join": {
+        "zh-CN": "网关关联查询并发已达上限（{limit}），请稍后重试。",
+        "en": "The gateway join query concurrency limit is reached ({limit}); retry later.",
+    },
+    "error.too_many_concurrent_join_token": {
+        "zh-CN": "当前 Token 同时只能执行一个关联查询（上限 {limit}），请稍后重试。",
+        "en": "This token may run only one join query at a time (limit {limit}); retry later.",
+    },
+    "audit.join.title": {
+        "zh-CN": "关联两侧",
+        "en": "Join sides",
+    },
+    "audit.join.left": {
+        "zh-CN": "左侧",
+        "en": "Left",
+    },
+    "audit.join.right": {
+        "zh-CN": "右侧",
+        "en": "Right",
+    },
+    "audit.join.type": {
+        "zh-CN": "关联类型",
+        "en": "Join type",
+    },
+    "audit.join.datasource": {
+        "zh-CN": "数据源",
+        "en": "Datasource",
+    },
+    "audit.join.database": {
+        "zh-CN": "库",
+        "en": "Database",
+    },
+    "audit.join.table": {
+        "zh-CN": "表",
+        "en": "Table",
+    },
+    "audit.join.key": {
+        "zh-CN": "键列",
+        "en": "Key column",
+    },
+    "audit.join.sql_template": {
+        "zh-CN": "SQL 模板",
+        "en": "SQL template",
+    },
+    "audit.join.rows": {
+        "zh-CN": "处理行数",
+        "en": "Processed rows",
+    },
+    "audit.join.batches": {
+        "zh-CN": "完成批次",
+        "en": "Completed batches",
+    },
+    "audit.join.attempted_batches": {
+        "zh-CN": "尝试批次",
+        "en": "Attempted batches",
+    },
+    "audit.join.batch_keys": {
+        "zh-CN": "每批键数量",
+        "en": "Keys per batch",
+    },
+    "audit.join.duration": {
+        "zh-CN": "耗时",
+        "en": "Duration",
+    },
+    "audit.join.status": {
+        "zh-CN": "状态",
+        "en": "Status",
+    },
+    "audit.join.failed_stage": {
+        "zh-CN": "失败阶段",
+        "en": "Failed stage",
     },
 })

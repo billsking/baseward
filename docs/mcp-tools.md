@@ -4,7 +4,7 @@
 
 The `datasource` parameter of every tool accepts an **exact name** or a **unique business-description fragment**: the datasource remark (the "Remark" field in the admin console) can serve as an alias, so when the remark is "示例业务库" you can pass `"示例业务库"` directly. When the value matches multiple datasources, the call returns `DATASOURCE_AMBIGUOUS` together with the candidate list.
 
-Recommended call order: `list_datasources` → `describe_datasource` (or `search_objects`) → `execute_sql`, to avoid repeated rounds of probing.
+Use `list_datasources` to find databases, then `describe_datasource` or `search_objects` to check tables and columns. Use `execute_sql` within one datasource, including joins across its databases. For small joins across two datasources, check for [`join_query`](#join_query).
 
 ### list_datasources
 
@@ -123,9 +123,67 @@ When you already know the result set will exceed the return limit, or that `exec
 - Do not write the returned password into code or configuration files; the script reads it from the `GATEWAY_EXPORT_PASSWORD` environment variable (see `sample_code`).
 - When the channel is not enabled or `ADVERTISE_HOST` is not configured, the call returns `EXPORT_UNAVAILABLE`; invalid parameters return `INVALID_ARGUMENT`.
 
+### join_query
+
+**First call.** To enrich failed orders with a membership tier and a masked phone number, first confirm that the flow from orders to members is approved. The members database receives the relevant user IDs even if the result omits them.
+
+1. Read the `initialize` instructions and check the `join_query` `inputSchema` in `tools/list`. Only the five original tools appear by default. If the sixth tool is still missing after reconnecting, ask the administrator to check the [switch and routes](configuration.md#gateway_mcp_join_routes). Do not transfer keys manually between two queries.
+2. Inspect both schemas for actual database, table and column names. Seeing the tool does not grant access to a route. The example needs read access to `id, status, user_id` on `trade.orders` and `id, tier, phone` on `crm.members`, including the filter and both hidden keys.
+3. Call `join_query` via `tools/call` with the following `arguments`. Write SQL only on the left. On the right, list the fields to add.
+
+```json
+{
+  "left": {"datasource": "orders-ro", "database": "trade",
+           "sql": "SELECT id FROM orders WHERE status = 'failed' ORDER BY id"},
+  "right": {"datasource": "members-ro", "database": "crm",
+            "table": "members", "columns": ["tier", "phone"]},
+  "join": {"type": "left", "left_key": "user_id", "right_key": "id"}
+}
+```
+
+**Synthetic result.** Two orders belong to the same member. The third has no matching member.
+
+```json
+{
+  "request_id": "example-42",
+  "datasources": ["orders-ro", "members-ro"],
+  "join_type": "left",
+  "consistency": "best_effort",
+  "columns": ["left.id", "right.tier", "right.phone"],
+  "rows": [[501, "gold", "138****1234"], [502, "gold", "138****1234"], [503, null, null]],
+  "row_count": 3,
+  "masked_columns": ["right.phone"],
+  "duration_ms": 42,
+  "truncated": false,
+  "export": null
+}
+```
+
+`left` retains every left row, filling the right columns with nulls for missing matches or NULL keys. Switching to `inner` keeps only the first two rows in this example. Results follow the left read order. Use `ORDER BY` for a stable order. Output columns carry source prefixes and include only explicitly selected keys. Empty results retain `columns` and `masked_columns`. With `best_effort` consistency there is no common snapshot. Data can change between reads or batches.
+
+**Supported queries**
+
+- Pass exactly the three objects shown above, with no unknown fields. Either `database` can be omitted if the default is authorized. Each side uses one physical table and up to 32 distinct output columns. Virtual and stored generated columns are excluded from projections, filters, ordering and join keys. Writes, unmasking, exports, custom batch sizes and right-side SQL are rejected.
+- The left side accepts a single `SELECT` up to 16 KiB. Order by physical columns. `WHERE` allows column-to-literal comparisons, `IS [NOT] NULL`, `IN` with up to 200 literals, `AND/OR` and parentheses. Stars, aliases, computed projections, functions, subqueries, joins, CTEs, set operations, aggregates, windows, locks, comments, hints, `LIMIT/OFFSET` and multiple statements are rejected. Masked columns cannot filter or order the result.
+- Use one unqualified physical key per side for equality. Both must be `INT` or both `BIGINT` with matching signedness. Masked keys and automatically detected sensitive keys are rejected, even with a manual `off` override for the latter.
+- The right key needs a full single-column primary or unique index. Composite, prefix and expression indexes do not qualify. The gateway checks `information_schema.statistics` for `IS_VISIBLE='YES'`. If that field is unavailable, it checks for `IGNORED='NO'` instead. Unverified visibility blocks the join.
+- The gateway adds `LIMIT L+1` on the left to detect overflow. It batches distinct non-null keys in first-seen order. No keys means no right business query, though authorization and metadata checks still apply. Defaults are 2,000 left rows and 200 keys per batch. Each side has a 64 KiB projected row limit. Large types such as `TEXT`, `BLOB` and `JSON` are rejected. [Budgets and the deadline](configuration.md#gateway_mcp_join_routes) cover the whole request.
+
+**Handling failures.** Check MCP `isError` and the error's `error.code`, `error.message` and `error.request_id`. Failures return no partial rows or export credential.
+
+| Error code | Next step |
+|---|---|
+| `INVALID_ARGUMENT`, `SQL_PARSE_ERROR` | Check `inputSchema` for allowed fields and simplify the left SQL. |
+| `JOIN_ROUTE_DENIED`, `JOIN_ACCESS_CHANGED` | Stop and ask the administrator to check token identity, direction, endpoints, grants and rules. Do not reverse the join automatically. |
+| `DATABASE_NOT_EXPOSED`, `DATABASE_DENIED`, `TABLE_DENIED`, `FIELD_DENIED` | Check exposure and grants on both sides, including hidden keys, filter and sort columns. |
+| `FIELD_SCOPE_CHECK_FAILED` | Check table and column metadata on both sides. Replace generated columns with authorized base columns. |
+| `JOIN_MASKED_PREDICATE`, `JOIN_KEY_UNSUPPORTED` | Remove filters or ordering on masked columns. Verify approved non-sensitive keys, types and visibility of the right unique index. |
+| `JOIN_LIMIT_EXCEEDED`, `QUERY_TIMEOUT` | Narrow the left filter, project fewer columns or check indexes. Do not add `LIMIT`. |
+| `JOIN_RESULT_INVALID`, `AUDIT_UNAVAILABLE`, `DB_UNAVAILABLE`, `DB_ERROR` | Keep the request ID for an administrator to check upstream results, connectivity and audit status. |
+
 ### Concurrency and rate limits
 
-All five tools go through the same admission control, including the metadata tools:
+All tools share admission control. `join_query` also takes one dedicated join slot.
 
 - `GATEWAY_MCP_MAX_CONCURRENT` caps in-flight tool calls across the gateway.
 - `GATEWAY_MCP_MAX_CONCURRENT_PER_TOKEN` caps in-flight calls per token; `0` disables the per-token cap and leaves only the global one.
@@ -145,9 +203,9 @@ A call over a cap is rejected immediately with `TOO_MANY_CONCURRENT` or `RATE_LI
 
 ### Error codes
 
-`missing_token` / `invalid_token` (HTTP 401), `auth_unavailable` (HTTP 503), `INVALID_ARGUMENT`, `DATABASE_NOT_EXPOSED`, `DATABASE_DENIED`, `DATASOURCE_NOT_FOUND`, `DATASOURCE_AMBIGUOUS`, `DATASOURCE_DISABLED`, `DATASOURCE_DENIED`, `TABLE_DENIED`, `FIELD_DENIED`, `FIELDS_REQUIRED`, `FIELD_SCOPE_CHECK_FAILED`, `EMPTY_SQL`, `SQL_PARSE_ERROR`, `MULTI_STATEMENT`, `DDL_BLOCKED`, `UNSUPPORTED_STATEMENT`, `LOCKING_READ`, `INTO_OUTFILE`, `WRITE_ON_READONLY`, `NO_WHERE`, `QUERY_TIMEOUT`, `WRITE_LIMIT_EXCEEDED`, `RATE_LIMITED`, `TOO_MANY_CONCURRENT`, `EXPORT_UNAVAILABLE`, `CREDENTIAL_ISSUE_DENIED`, `AUDIT_UNAVAILABLE`, `DB_UNAVAILABLE`, `DB_ERROR`, `INTERNAL_ERROR`.
+`missing_token` / `invalid_token` (HTTP 401), `auth_unavailable` (HTTP 503), `INVALID_ARGUMENT`, `DATABASE_NOT_EXPOSED`, `DATABASE_DENIED`, `DATASOURCE_NOT_FOUND`, `DATASOURCE_AMBIGUOUS`, `DATASOURCE_DISABLED`, `DATASOURCE_DENIED`, `TABLE_DENIED`, `FIELD_DENIED`, `FIELDS_REQUIRED`, `FIELD_SCOPE_CHECK_FAILED`, `EMPTY_SQL`, `SQL_PARSE_ERROR`, `MULTI_STATEMENT`, `DDL_BLOCKED`, `UNSUPPORTED_STATEMENT`, `LOCKING_READ`, `INTO_OUTFILE`, `WRITE_ON_READONLY`, `NO_WHERE`, `QUERY_TIMEOUT`, `WRITE_LIMIT_EXCEEDED`, `RATE_LIMITED`, `TOO_MANY_CONCURRENT`, `EXPORT_UNAVAILABLE`, `JOIN_ROUTE_DENIED`, `JOIN_ACCESS_CHANGED`, `JOIN_KEY_UNSUPPORTED`, `JOIN_MASKED_PREDICATE`, `JOIN_RESULT_INVALID`, `JOIN_LIMIT_EXCEEDED`, `CREDENTIAL_ISSUE_DENIED`, `AUDIT_UNAVAILABLE`, `DB_UNAVAILABLE`, `DB_ERROR`, `INTERNAL_ERROR`.
 
-`NO_WHERE` also covers UPDATE/DELETE whose `WHERE` is always true (for example `WHERE 1=1` or `WHERE TRUE`). `QUERY_TIMEOUT` means the statement exceeded `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` and was killed upstream. `WRITE_LIMIT_EXCEEDED` means the UPDATE/DELETE touched more than `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS` rows and was rolled back. `RATE_LIMITED` means the token spent its per-minute budget, and `TOO_MANY_CONCURRENT` means the gateway or the token already has the maximum number of calls in flight; both are transient and safe to retry after a short delay.
+`NO_WHERE` also covers UPDATE/DELETE whose `WHERE` is always true (for example `WHERE 1=1` or `WHERE TRUE`). `QUERY_TIMEOUT` covers an `execute_sql` statement timeout or the overall `join_query` deadline. The gateway attempts to cancel an active business query. `WRITE_LIMIT_EXCEEDED` means the UPDATE/DELETE touched more than `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS` rows and was rolled back. `RATE_LIMITED` means the token spent its per-minute budget, and `TOO_MANY_CONCURRENT` means the gateway or the token already has the maximum number of calls in flight; both are transient and safe to retry after a short delay.
 
 The messages of `DATABASE_NOT_EXPOSED` and `DATABASE_DENIED` contain only the database name, not table schemas: the former says an admin has not checked that database into the datasource's accessible databases, the latter says the database is exposed but the token has no authorization for it.
 

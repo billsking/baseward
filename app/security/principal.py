@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.security.actor import Actor
 from app.tokens.scope import UNRESTRICTED, TokenScope
@@ -22,6 +22,15 @@ class Principal:
     # Set only for short-lived credentials: the actor is bound at exchange time, not per request.
     bound_actor: Actor | None = None
     short_prefix: str | None = None
+    # Optimistic-lock version of the normal token at authentication time; join_query compares it
+    # before every right batch so a mid-request grant change stops the query.
+    scope_version: int = 0
+    # Short-lived credential primary key (no prefix lookup needed for join revalidation).
+    short_credential_id: int | None = None
+    # Non-reusable token identity carried by normal tokens and their short-lived credentials.
+    route_subject_id: str = ""
+    # The row ID alone may be reused after cleanup on SQLite.
+    short_credential_hash: str | None = field(default=None, repr=False, compare=False)
 
 
 current_principal: ContextVar[Principal | None] = ContextVar("current_principal", default=None)

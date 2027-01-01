@@ -718,3 +718,142 @@ def test_admins_page_self_guard_and_password_reset_in_chromium():
         assert pw_fields["password"] == ["brand-new-pass-99"]
         assert pw_fields["_csrf"] == ["csrf-token-1"]
         browser.close()
+
+
+def test_join_audit_list_detail_and_narrow_viewport():
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs
+
+    from app.clock import utcnow
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    long_right = "members-readonly-very-long-datasource-name-会员只读源"
+    pair = f"orders-ro → {long_right}"
+    now = utcnow()
+    main = SimpleNamespace(
+        id=1,
+        request_id="req-join-1",
+        event_type="mcp_tool",
+        user_name="tester",
+        actor_name=None,
+        actor_id=None,
+        credential_account=None,
+        client_ip="127.0.0.1",
+        datasource_id=None,
+        datasource_name=None,
+        database_name=None,
+        tool="join_query",
+        status="success",
+        deny_reason=None,
+        duration_ms=25,
+        row_count=2,
+        created_at=now,
+        finished_at=now,
+        sql_text="SELECT id FROM orders",
+        error_message=None,
+        mask_mode="inherit",
+        token_prefix="gw_test",
+    )
+    legs = [
+        SimpleNamespace(
+            side="left", join_type="left", datasource_name="orders-ro", datasource_id=1,
+            database_name="trade", table_name="orders", key_column="user_id", row_count=2,
+            batch_count=1, attempted_batch_count=1, batch_key_counts=None, duration_ms=5,
+            status="success", failed_stage=None, sql_template="SELECT id FROM orders",
+        ),
+        SimpleNamespace(
+            side="right", join_type="left", datasource_name=long_right, datasource_id=2,
+            database_name="crm", table_name="members", key_column="id", row_count=0,
+            batch_count=0, attempted_batch_count=0, batch_key_counts=None, duration_ms=None,
+            status="skipped", failed_stage=None, sql_template="SELECT `tier` FROM `members` WHERE `id` IN (%s)",
+        ),
+    ]
+    raw = {
+        "from": "", "to": "", "user_name": "", "datasource_name": long_right,
+        "status": "success", "q": "", "actor": "",
+    }
+
+    def list_html(request):
+        return render(request, "audit.html", {
+            "session": {"username": "admin", "csrf": "c" * 64}, "rows": [main],
+            "join_sources": {1: pair}, "total": 1, "page": 1, "pages": 1, "raw": raw,
+            "prev_url": None, "next_url": None,
+        }).body
+
+    def detail_html(request):
+        back = request.query_params.get("back", "")
+        if not (back == "/admin/audit" or back.startswith("/admin/audit?")) or "\\" in back:
+            back = "/admin/audit"
+        return render(request, "audit_detail.html", {
+            "session": {"username": "admin", "csrf": "c" * 64}, "row": main,
+            "back_url": back, "scope_event": False, "join_legs": legs,
+            "detail": None, "page_title": "audit detail",
+        }).body
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.path.startswith("/admin/static/") and url.path.endswith(".css"):
+            route.fulfill(path=BASE_DIR / "static" / url.path.split("/")[-1], content_type="text/css")
+        elif url.path.startswith("/admin/static/") and url.path.endswith(".js"):
+            route.fulfill(path=BASE_DIR / "static" / url.path.split("/")[-1], content_type="application/javascript")
+        elif url.path == "/admin/audit":
+            request = Request(dict(
+                type="http", method="GET", path=url.path, headers=[],
+                query_string=url.query.encode(),
+            ))
+            route.fulfill(body=list_html(request), content_type="text/html")
+        elif url.path == "/admin/static/baseward-logo-reverse.png":
+            route.fulfill(path=BASE_DIR / "static" / "baseward-logo-reverse.png", content_type="image/png")
+        elif url.path == "/admin/audit/req-join-1":
+            request = Request(dict(
+                type="http", method="GET", path=url.path, headers=[],
+                query_string=url.query.encode(),
+            ))
+            route.fulfill(body=detail_html(request), content_type="text/html")
+        else:
+            route.fulfill(status=204)
+
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_EXECUTABLE_PATH"))
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.set_default_timeout(4000)
+        page.route("**/*", serve)
+        try:
+            page.goto(f"http://test.invalid/admin/audit?status=success&datasource_name={long_right}")
+            assert page.locator('select[name="status"] option[value="skipped"]').count() == 0
+            assert page.locator(".join-sources").inner_text() == pair
+            no_page_overflow = page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            assert no_page_overflow
+
+            # Keyboard navigation to detail link preserves the active filters via back=.
+            page.locator("tbody tr").first.locator("a.link").focus()
+            page.keyboard.press("Enter")
+            page.wait_for_url(lambda url: "/admin/audit/req-join-1?back=" in url)
+            back = parse_qs(urlsplit(page.url).query)["back"][0]
+            assert back.startswith("/admin/audit?status=success")
+            assert page.locator(".page-actions a.btn").get_attribute("href") == back
+
+            # Detail legs render statuses; narrow 390px scrolls inside the table container only.
+            assert page.locator(".badge-skipped").inner_text() != ""
+            assert pair in page.locator(".detail-grid").inner_text()
+            assert page.locator("pre.sql").count() == 2
+            page.set_viewport_size({"width": 390, "height": 844})
+            metrics = page.evaluate("""() => {
+              const wrap = document.querySelector('.card .table-wrap');
+              wrap.scrollLeft = 180;
+              return {
+                pageWidth: document.documentElement.scrollWidth,
+                viewport: window.innerWidth,
+                innerScrollable: wrap.scrollWidth > wrap.clientWidth,
+                scrolled: wrap.scrollLeft > 0,
+              };
+            }""")
+            assert metrics["pageWidth"] <= metrics["viewport"]
+            assert metrics["innerScrollable"] and metrics["scrolled"]
+
+            page.locator(".page-actions a.btn").focus()
+            page.keyboard.press("Enter")
+            page.wait_for_url(lambda url: "/admin/audit?status=success" in url)
+            assert "datasource_name=" in page.url
+        finally:
+            browser.close()
