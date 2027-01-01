@@ -59,7 +59,7 @@
 | `GATEWAY_MCP_JOIN_MAX_WORK_BYTES` | 否 | `8000000` | 单次查询按左行、键集合、右表、批缓冲和结果累计的字节预算。超限返回 `JOIN_LIMIT_EXCEEDED`。进程 RSS 还受驱动缓冲与并发影响。 |
 | `GATEWAY_MCP_JOIN_MAX_RESULT_BYTES` | 否 | `2000000` | 工具结果 JSON 文本按实际 MCP `TextContent` 序列化后的 UTF-8 字节上限（与 FastMCP 使用同一实现，不是整条 MCP 传输消息） |
 | `GATEWAY_MCP_JOIN_TIMEOUT_SECONDS` | 否 | `30` | 从准入到终态审计的总预算（秒），以同一绝对截止时间约束预检、审计意图、等池、元数据、两侧读取、合并、收尾与终态审计；超时后进入独立的短时清理与失败审计路径 |
-| `GATEWAY_MCP_JOIN_MAX_CONCURRENT` | 否 | `4` | 单进程关联查询并发上限；另限制每 Token 同时 1 个 |
+| `GATEWAY_MCP_JOIN_MAX_CONCURRENT` | 否 | `2` | 单进程关联查询并发上限；另限制每 Token 同时 1 个。四并发超过本地普通查询干扰门槛，详见[验收证据](join-acceptance.zh-CN.md)。 |
 | `GATEWAY_MCP_ALLOW_CIDRS` | 否 | 空 | MCP 入口来源白名单的首次引导值；同样在设置页维护。**与导出通道口径相反**：DB 和环境变量都没配过时不限制来源（升级不会挡掉已接入的调用方），配过之后白名单外一律 403 |
 | `GATEWAY_TRUSTED_PROXIES` | 否 | 空 | 逗号分隔的代理网段；只有 TCP 对端落在其中才采信 `X-Forwarded-For`，并自右向左取第一个非可信跳。直接对外暴露时留空，否则来源 IP 可被伪造 |
 

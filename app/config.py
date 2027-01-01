@@ -269,7 +269,8 @@ class Settings(BaseSettings):
     mcp_join_max_work_bytes: int = 8_000_000
     mcp_join_max_result_bytes: int = 2_000_000
     mcp_join_timeout_seconds: float = 30.0
-    mcp_join_max_concurrent: int = 4
+    # Two concurrent joins met the local interference gate; four did not.
+    mcp_join_max_concurrent: int = 2
     # One lifetime for every short-lived credential: auto-issued MCP export accounts and the sc_ exchange credentials.
     short_credential_ttl_minutes: int = Field(default=30, ge=1, le=1440)
     mcp_export_max_active: int = Field(default=3, ge=1, le=64)
