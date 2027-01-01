@@ -148,6 +148,7 @@ async def test_route_identity_change_and_short_parent_reuse_rejected(join_env):
         token_kind="short",
         short_prefix="sc_test",
         short_credential_id=credential.id,
+        short_credential_hash=credential.credential_hash,
         route_subject_id=join_env["token"].route_subject_id,
     )
     async with services.session_factory() as session:
@@ -167,13 +168,28 @@ async def join_query_review_call(env, principal):
     return await _call(env, principal=principal)
 
 
-async def test_right_connection_revalidates_after_pool_wait(join_env):
+@pytest.mark.parametrize("side", ["left", "right"])
+async def test_business_connection_revalidates_after_pool_wait(join_env, side, monkeypatch):
     services = join_env["services"]
     gate = asyncio.Event()
-    right_engine = join_env["right_engine"]
-    right_engine.connect = lambda: GatedAsyncConn(right_engine, gate)
+    waiting = asyncio.Event()
+    engine = join_env[f"{side}_engine"]
+    original_get = services.pool.get
+    checkouts = 0
+
+    async def block_business_checkout(ds):
+        nonlocal checkouts
+        current = await original_get(ds)
+        if current is engine:
+            checkouts += 1
+            if checkouts == 2:  # Metadata lookup is the first checkout.
+                monkeypatch.setattr(engine, "connect", lambda: GatedAsyncConn(engine, gate))
+                waiting.set()
+        return current
+
+    monkeypatch.setattr(services.pool, "get", block_business_checkout)
     task = asyncio.create_task(_call(join_env))
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(waiting.wait(), 5)
     async with services.session_factory() as session:
         ds = await session.get(DataSource, join_env["right_ds"].id)
         ds.enabled = 0
@@ -182,11 +198,15 @@ async def test_right_connection_revalidates_after_pool_wait(join_env):
     with pytest.raises(ToolError) as exc_info:
         await asyncio.wait_for(task, 5)
     assert error_payload(exc_info.value)["error"]["code"] == "JOIN_ACCESS_CHANGED"
-    assert right_engine.right_calls == []
+    assert join_env["right_engine"].right_calls == []
     rows, total = await services.audit.query({"tool": "join_query"})
     assert total == 1 and rows[0].status == "error"
     legs = await services.audit.join_legs(rows[0].request_id)
-    assert legs[0].status == "success"
+    if side == "left":
+        assert join_env["left_engine"].left_calls == []
+        assert legs[0].status == "error" and legs[0].attempted_batch_count == 0
+    else:
+        assert legs[0].status == "success"
     assert legs[1].status == "error" and legs[1].attempted_batch_count == 0
     assert legs[1].batch_count == 0
 
@@ -289,6 +309,65 @@ async def test_preflight_errors_are_safe_and_audited(join_env, monkeypatch):
     error = error_payload(exc_info.value)["error"]
     assert error["code"] == "INVALID_ARGUMENT"
     assert "audit-secret" not in str(exc_info.value)
+
+
+async def test_invalid_top_level_audit_timeout_releases_slots(join_env, monkeypatch):
+    from app.mcp.server import build_mcp
+    from app.security.principal import current_principal
+
+    services = join_env["services"]
+
+    async def blocked(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(services.audit, "record_join_denied", blocked)
+    monkeypatch.setattr("app.mcp.join.FAILURE_AUDIT_TIMEOUT_SECONDS", 0.03)
+    server = build_mcp(services)
+    token = current_principal.set(join_env["principal"])
+    try:
+        with pytest.raises(ToolError) as exc:
+            await asyncio.wait_for(server._tool_manager.call_tool("join_query", {"unmask": True}), 1)
+        assert error_payload(exc.value)["error"]["code"] == "INVALID_ARGUMENT"
+        assert services.mcp_limiter.active == services.join_limiter.active == 0
+    finally:
+        current_principal.reset(token)
+
+
+@pytest.mark.parametrize("change", ["actor", "ip", "switch", "credentials", "tls"])
+async def test_left_read_rechecks_live_policy_and_connection(join_env, monkeypatch, change):
+    import app.mcp.join as adapter
+
+    services = join_env["services"]
+    original = adapter._revalidate
+
+    async def changed(s, principal, ip, plan, stage):
+        assert stage == "left_read"
+        if change == "actor":
+            await services.tokens.update_actor_policy(principal.token_id, "require")
+        elif change == "ip":
+            async def blocked(_ip):
+                return False
+
+            monkeypatch.setattr(services.mcp_allowlist, "is_allowed", blocked)
+        elif change == "switch":
+            services.settings.mcp_join_enabled = False
+        else:
+            async with services.session_factory() as session:
+                ds = await session.get(DataSource, plan.right.datasource_id)
+                if change == "credentials":
+                    ds.username = "replacement"
+                else:
+                    ds.tls_mode = "require"
+                await session.commit()
+        await original(s, principal, ip, plan, stage)
+
+    monkeypatch.setattr(adapter, "_revalidate", changed)
+    with pytest.raises(ToolError) as exc:
+        await _call(join_env)
+    error = error_payload(exc.value)["error"]
+    assert error["code"] == "JOIN_ACCESS_CHANGED"
+    assert not join_env["left_engine"].left_calls and not join_env["right_engine"].right_calls
+    assert (await services.audit.get(error["request_id"])).error_message.startswith("[left_read]")
 
 
 async def test_invalid_join_arguments_after_quota_do_not_audit(join_env):
@@ -470,6 +549,8 @@ async def test_failure_audit_preserves_completed_side_and_batch_counts(join_env,
     original = __import__("app.mcp.join", fromlist=["_revalidate"])._revalidate
 
     async def deny_first(services, principal, client_ip, plan, stage):
+        if stage != "right_read":
+            return await original(services, principal, client_ip, plan, stage)
         raise JoinError("JOIN_ACCESS_CHANGED", "changed", stage=stage, status="error")
 
     monkeypatch.setattr("app.mcp.join._revalidate", deny_first)
@@ -512,6 +593,75 @@ async def test_right_budget_stops_without_reading_whole_batch(join_env):
     right_engine = join_env["right_engine"]
     assert right_engine.rows_fetched <= 2
     assert right_engine.fetch_sizes and all(size == 1 for size in right_engine.fetch_sizes)
+
+
+async def test_known_batch_cost_is_reserved_before_key_transfer(join_env):
+    # One left row (112 bytes) and one distinct key (48) fit. The batch (64) does not.
+    join_env["left_engine"].left_rows = [(501, 7)]
+    join_env["settings"].mcp_join_max_work_bytes = 200
+    with pytest.raises(ToolError) as exc:
+        await _call(join_env)
+    error = error_payload(exc.value)["error"]
+    assert error["code"] == "JOIN_LIMIT_EXCEEDED"
+    assert not join_env["right_engine"].right_calls
+    left, right = await join_env["services"].audit.join_legs(error["request_id"])
+    assert left.status == "success"
+    assert right.attempted_batch_count == 0 and right.failed_stage == "right_read"
+
+
+@pytest.mark.parametrize("clause", ["WHERE status = 'failed'", "ORDER BY status"])
+async def test_masked_predicate_stops_before_reads(join_env, clause):
+    async with join_env["services"].session_factory() as session:
+        session.add(MaskingRule(
+            datasource_id=join_env["left_ds"].id, database_name="trade", table_name="orders",
+            column_name="status", strategy="hash", created_at=utcnow(), updated_at=utcnow(),
+        ))
+        await session.commit()
+    with pytest.raises(ToolError) as exc:
+        await _call(join_env, left={"datasource": "orders-ro", "sql": f"SELECT id FROM orders {clause}"})
+    code = error_payload(exc.value)["error"]["code"]
+    assert code == analyzer._report_reason(code) == "JOIN_MASKED_PREDICATE"
+    assert not join_env["left_engine"].left_calls and not join_env["right_engine"].right_calls
+
+
+@pytest.mark.parametrize("pattern,value", [("phone", "1234567"), ("id_card", "1234567890"), ("bank_card", "1234")])
+def test_short_sensitive_values_are_masked(pattern, value):
+    from app.masking.rules import Rule, mask_value
+
+    masked = mask_value(value, Rule("mask", pattern), b"")
+    assert masked != value and "*" in masked
+
+
+async def test_sensitive_key_rejected_despite_off_override(join_env):
+    meta = join_env["right_engine"].tables[("crm", "members")]
+    meta["columns"].append({"name": "mobile", "data_type": "int", "column_type": "int"})
+    meta["indexes"] = [("uk", 0, 1, "mobile", None, "BTREE", "YES")]
+    join_env["template"]["right"]["key"] = "mobile"
+    async with join_env["services"].session_factory() as session:
+        session.add(MaskingRule(
+            datasource_id=join_env["right_ds"].id, database_name="crm", table_name="members",
+            column_name="mobile", strategy="off", created_at=utcnow(), updated_at=utcnow(),
+        ))
+        await session.commit()
+    with pytest.raises(ToolError) as exc:
+        await _call(join_env, join={"type": "inner", "left_key": "user_id", "right_key": "mobile"})
+    assert error_payload(exc.value)["error"]["code"] == "JOIN_KEY_UNSUPPORTED"
+    assert not join_env["left_engine"].left_calls
+
+
+async def test_route_source_binding_and_right_exposure_error(join_env):
+    join_env["template"]["left"].update(host="replaced.internal", port=3306)
+    with pytest.raises(ToolError) as exc:
+        await _call(join_env)
+    assert error_payload(exc.value)["error"]["code"] == "JOIN_ROUTE_DENIED"
+    with pytest.raises(ToolError) as exc:
+        await _call(join_env, right={
+            "datasource": "members-ro", "database": "unlisted", "table": "members", "columns": ["tier"],
+        })
+    error = error_payload(exc.value)["error"]
+    assert error["code"] == "DATABASE_NOT_EXPOSED"
+    assert "unlisted" in error["message"] and "orders-ro" not in error["message"]
+    assert not join_env["left_engine"].calls and not join_env["right_engine"].calls
 
 
 async def _mcp_call(session, payload):

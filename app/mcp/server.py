@@ -106,9 +106,16 @@ async def _admission(
 
 def build_mcp(services, metrics: Any = None) -> FastMCP:
     texts = mcp_texts(services.settings.mcp_language)
+    join_enabled = getattr(services.settings, "mcp_join_enabled", False)
+    instructions = texts["instructions"]
+    if join_enabled:
+        instructions = "\n".join(
+            texts["instructions.join"] if line.startswith("3. ") else line
+            for line in instructions.split("\n")
+        )
     mcp = FastMCP(
         "baseward",
-        instructions=texts["instructions"],
+        instructions=instructions,
         stateless_http=True,
         streamable_http_path="/",
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -200,7 +207,7 @@ def build_mcp(services, metrics: Any = None) -> FastMCP:
                 unmask,
             )
 
-    if getattr(services.settings, "mcp_join_enabled", False):
+    if join_enabled:
 
         @mcp.tool(description=texts["tool.join_query"])
         async def join_query(left: dict, right: dict, join: dict) -> dict:
@@ -221,6 +228,7 @@ def build_mcp(services, metrics: Any = None) -> FastMCP:
         # exhausted quotas never write extra denial rows under overload.
         tool = mcp._tool_manager.get_tool("join_query")
         if tool is not None:
+            tool.parameters = join_tool.input_schema()
             original_run = tool.run
 
             async def strict_run(arguments, context=None, convert_result=False):
@@ -240,31 +248,10 @@ def build_mcp(services, metrics: Any = None) -> FastMCP:
                             for key in ("left", "right", "join")
                         )
                     ):
-                        request_id = new_request_id()
-                        message = texts["error.join_invalid_argument"]
-                        payload = {
-                            "error": {
-                                "code": "INVALID_ARGUMENT",
-                                "message": message,
-                                "request_id": request_id,
-                            }
-                        }
-                        try:
-                            await services.audit.record_join_denied(
-                                request_id,
-                                principal,
-                                current_client_ip.get(),
-                                "INVALID_ARGUMENT",
-                                message,
-                                0,
-                                None,
-                            )
-                        except Exception:  # noqa: BLE001 - denial response still stands
-                            logger.warning(
-                                "channel=mcp join_argument_audit_failed request_id=%s",
-                                request_id,
-                            )
-                        raise ToolError(json.dumps(payload, ensure_ascii=False))
+                        await join_tool.reject_arguments(
+                            services, principal, current_client_ip.get(),
+                            texts["error.join_invalid_argument"], metrics,
+                        )
                     return await original_run(
                         arguments, context=context, convert_result=convert_result
                     )

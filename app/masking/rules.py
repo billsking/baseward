@@ -101,7 +101,7 @@ def _mask_generic(value: str) -> str:
 
 
 def _mask_phone(value: str) -> str:
-    if len(value) < 7:
+    if len(value) <= 7:
         return _mask_generic(value)
     return value[:3] + "*" * (len(value) - 7) + value[-4:]
 
@@ -116,7 +116,7 @@ def _mask_email(value: str) -> str:
 
 
 def _mask_id_card(value: str) -> str:
-    if len(value) < 10:
+    if len(value) <= 10:
         return _mask_generic(value)
     return value[:6] + "*" * (len(value) - 10) + value[-4:]
 
@@ -128,7 +128,7 @@ def _mask_name(value: str) -> str:
 
 
 def _mask_bank_card(value: str) -> str:
-    if len(value) < 4:
+    if len(value) <= 4:
         return _mask_generic(value)
     return "*" * (len(value) - 4) + value[-4:]
 

@@ -291,7 +291,7 @@ def _backfill_route_subject_ids(conn: Connection) -> str:
     inspector = inspect(conn)
     if "api_token" not in set(inspector.get_table_names()):
         return "无"
-    present = {column["name"] for column in inspector.get_columns("api_token")}
+    present = {column["name"]: column for column in inspector.get_columns("api_token")}
     if "route_subject_id" not in present:
         return "无"
     rows = conn.execute(
@@ -301,6 +301,8 @@ def _backfill_route_subject_ids(conn: Connection) -> str:
         )
     ).all()
     if not rows:
+        if conn.dialect.name == "postgresql" and present["route_subject_id"]["nullable"]:
+            conn.execute(DDL("ALTER TABLE api_token ALTER COLUMN route_subject_id SET NOT NULL"))
         return "无"
     existing = {
         value
@@ -318,7 +320,8 @@ def _backfill_route_subject_ids(conn: Connection) -> str:
             candidate = generate_route_subject_id()
         existing.add(candidate)
         conn.execute(
-            text("UPDATE api_token SET route_subject_id = :subject WHERE id = :id"),
+            text("UPDATE api_token SET route_subject_id = :subject WHERE id = :id "
+                 "AND (route_subject_id IS NULL OR route_subject_id = '')"),
             {"subject": candidate, "id": token_id},
         )
         count += 1

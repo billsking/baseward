@@ -299,8 +299,8 @@ class AuditService:
             async with self._session_factory() as session:
                 session.add(row)
                 await session.commit()
-        except Exception:  # noqa: BLE001 - the deny path must not drop the response because auditing failed
-            logger.exception("审计 denied 写入失败 request_id=%s", request_id)
+        except Exception as exc:  # noqa: BLE001 - SQLAlchemy exceptions can contain audit parameters
+            logger.warning("审计 denied 写入失败 request_id=%s error_type=%s", request_id, type(exc).__name__)
 
     async def _insert_best_effort(
         self,
@@ -765,10 +765,13 @@ class AuditService:
                     await session.rollback()
                     raise AuditUnavailableError("审计记录更新失败")
                 finished = utcnow()
+                # A merge/finalization failure can follow two successful reads.
+                # Keep the overall stage on the main row without relabeling either leg.
+                detail = f"[{failed_stage}] {message}" if failed_stage and message else message
                 values = {
                     "status": status,
                     "deny_reason": code[:512],
-                    "error_message": message[:ERROR_MESSAGE_LIMIT] if message else None,
+                    "error_message": detail[:ERROR_MESSAGE_LIMIT] if detail else None,
                     "duration_ms": duration_ms,
                     "finished_at": finished,
                 }

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.security.actor import Actor
 from app.tokens.scope import UNRESTRICTED, TokenScope
@@ -29,6 +29,8 @@ class Principal:
     short_credential_id: int | None = None
     # Non-reusable token identity carried by normal tokens and their short-lived credentials.
     route_subject_id: str = ""
+    # The row ID alone may be reused after cleanup on SQLite.
+    short_credential_hash: str | None = field(default=None, repr=False, compare=False)
 
 
 current_principal: ContextVar[Principal | None] = ContextVar("current_principal", default=None)

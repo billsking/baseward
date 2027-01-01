@@ -802,6 +802,8 @@ def test_join_audit_list_detail_and_narrow_viewport():
                 query_string=url.query.encode(),
             ))
             route.fulfill(body=list_html(request), content_type="text/html")
+        elif url.path == "/admin/static/baseward-logo-reverse.png":
+            route.fulfill(path=BASE_DIR / "static" / "baseward-logo-reverse.png", content_type="image/png")
         elif url.path == "/admin/audit/req-join-1":
             request = Request(dict(
                 type="http", method="GET", path=url.path, headers=[],
@@ -833,6 +835,8 @@ def test_join_audit_list_detail_and_narrow_viewport():
 
             # Detail legs render statuses; narrow 390px scrolls inside the table container only.
             assert page.locator(".badge-skipped").inner_text() != ""
+            assert pair in page.locator(".detail-grid").inner_text()
+            assert page.locator("pre.sql").count() == 2
             page.set_viewport_size({"width": 390, "height": 844})
             metrics = page.evaluate("""() => {
               const wrap = document.querySelector('.card .table-wrap');

@@ -199,7 +199,7 @@ class FakeEngine:
                         c.get("data_type", "int"),
                         c.get("column_type", c.get("data_type", "int")),
                         "YES" if c.get("nullable", False) else "NO",
-                        "",
+                        c.get("extra", ""),
                         c.get("char_max_length"),
                         c.get("char_octet_length"),
                         c.get("numeric_precision"),
@@ -349,7 +349,7 @@ DEFAULT_RIGHT_META = {
                 "char_octet_length": 80,
             },
         ],
-        "indexes": [("PRIMARY", 0, 1, "id", None, "BTREE")],
+        "indexes": [("PRIMARY", 0, 1, "id", None, "BTREE", "YES")],
     }
 }
 
@@ -844,7 +844,7 @@ async def test_join_access_change_between_batches_stops(join_env, monkeypatch):
 
     async def stop_before_second(services, principal, client_ip, plan, stage):
         nonlocal calls
-        calls += 1
+        calls += stage == "right_read"
         if calls >= 3:
             raise JoinError(
                 "JOIN_ACCESS_CHANGED",
@@ -948,9 +948,18 @@ async def test_join_short_credential_uses_parent_route_and_revocation_stops(join
         short_prefix="sc_test",
         bound_actor=None,
         short_credential_id=row.id,
+        short_credential_hash=row.credential_hash,
         scope_version=0,
         route_subject_id=join_env["token"].route_subject_id,
     )
+    from dataclasses import replace
+
+    # An expired row can be deleted and its numeric ID reused for the same parent and IP.
+    stale = replace(principal, short_credential_hash="x" * 64)
+    with pytest.raises(ToolError) as denied:
+        await _call(join_env, principal=stale)
+    assert error_payload(denied.value)["error"]["code"] == "JOIN_ACCESS_CHANGED"
+    assert not join_env["left_engine"].left_calls
     result = await _call(join_env, principal=principal)
     assert result["row_count"] == 4
 
@@ -992,7 +1001,7 @@ async def test_join_short_credential_uses_parent_route_and_revocation_stops(join
 
     async def expire_before_second_batch(s, p, ip, plan, stage):
         nonlocal checks
-        checks += 1
+        checks += stage == "right_read"
         if checks >= 3:
             async with join_env["services"].session_factory() as session:
                 cred = await session.get(ShortCredential, row.id)
@@ -1076,7 +1085,8 @@ def test_join_request_and_ast_contract_edges():
     shape = analyze_left_select("SELECT id FROM t WHERE id IS NOT NULL ORDER BY id DESC", ast)
     assert shape.table == "t"
     assert shape.order_columns == ("id",)
-    assert index_supports_unique_key([("PRIMARY", 0, 1, "id", None, "BTREE")], "ID")
+    assert index_supports_unique_key([("PRIMARY", 0, 1, "id", None, "BTREE", "YES")], "ID")
+    assert not index_supports_unique_key([("PRIMARY", 0, 1, "id", None, "BTREE")], "ID")
     assert not index_supports_unique_key([("PRIMARY", 0, 1, "id", None, "BTREE")], "other")
     assert not index_supports_unique_key([("uk", 0, 1, "id", 4, "BTREE")], "id")  # prefix index
     assert not index_supports_unique_key([("uk", 0, 1, None, None, "BTREE")], "id")  # expression index
@@ -1138,6 +1148,8 @@ def test_join_config_validation_defaults_and_effective_limits():
         {"mcp_join_enabled": True, "mcp_join_routes": [route], "mcp_join_max_work_bytes": -1},
         {"mcp_join_enabled": True, "mcp_join_routes": [route], "mcp_join_max_result_bytes": 0},
         {"mcp_join_enabled": True, "mcp_join_routes": [route], "mcp_join_timeout_seconds": 0},
+        {"mcp_join_enabled": True, "mcp_join_routes": [route], "mcp_join_timeout_seconds": float("nan")},
+        {"mcp_join_enabled": True, "mcp_join_routes": [route], "mcp_join_timeout_seconds": float("inf")},
         {"mcp_join_enabled": True, "mcp_join_routes": [route], "mcp_join_max_concurrent": 0},
         {"mcp_join_enabled": True, "mcp_join_routes": [route], "mcp_join_batch_size": 2001},
     ):
@@ -1158,6 +1170,8 @@ def test_join_config_validation_defaults_and_effective_limits():
         [dict(route, token_bindings=[{"token_id": 42, "route_subject_id": "rs_a"}, {"token_id": 42, "route_subject_id": "rs_b"}])],
         [dict(route, token_bindings=[{"token_id": 42}])],
         [dict(route, right=dict(route["right"], port=70000))],
+        [dict(route, left=dict(route["left"], host="orders.internal"))],
+        [dict(route, left=dict(route["left"], port=3306))],
         [dict(route, left=dict(route["left"], datasource_id=23))],  # same datasource
         [dict(route, left=dict(route["left"], key="user_id"), right=dict(route["right"], key="id; DROP"))],
     ):
@@ -1215,6 +1229,16 @@ async def test_join_tool_registration_bilingual_and_strict_arguments(join_env):
     en_tools = {tool.name: tool.description for tool in en_mcp._tool_manager.list_tools()}
     assert len(en_tools) == 6
     assert "Cross-instance" in en_tools["join_query"]
+    for server in (zh_mcp, en_mcp):
+        assert "join_query" in server.instructions
+        schema = next(t.inputSchema for t in await server.list_tools() if t.name == "join_query")
+        assert schema["required"] == ["left", "right", "join"]
+        assert schema["additionalProperties"] is False
+        fields = schema["properties"]
+        assert all(not obj["additionalProperties"] for obj in fields.values())
+        assert fields["left"]["required"] == ["datasource", "sql"]
+        assert fields["right"]["properties"]["columns"]["maxItems"] == 32
+        assert fields["join"]["properties"]["type"]["enum"] == ["left", "inner"]
     assert not any("一" <= ch <= "鿿" for ch in en_tools["join_query"])
 
     token = current_principal.set(join_env["principal"])
@@ -1259,7 +1283,7 @@ async def test_join_tool_registration_bilingual_and_strict_arguments(join_env):
     assert 'baseward_mcp_join_distinct_keys_count' in body
     assert 'baseward_mcp_join_batches_count' in body
     assert 'baseward_mcp_join_requests_total{result="success"} 1.0' in body
-    assert 'baseward_mcp_join_failures_total{' not in body
+    assert 'baseward_mcp_join_failures_total{code="INVALID_ARGUMENT",stage="preflight"} 1.0' in body
     # Metrics labels never contain dynamic SQL, request ids, users or key values.
     label_parts = [
         line.split("}")[0]

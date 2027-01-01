@@ -264,7 +264,7 @@ async def _run(args) -> dict:
             extra[name] = {"success": len(sample.latencies), "errors": len(sample.errors),
                            "p50_ms": percentile(sample.latencies, 0.50),
                            "p95_ms": percentile(sample.latencies, 0.95)}
-        if baseline.latencies and mixed.latencies:
+        if baseline.latencies and mixed.latencies and not (baseline.errors or mixed.errors or samples.errors):
             extra["probe_p95_delta_ms"] = extra["mixed"]["p95_ms"] - extra["baseline"]["p95_ms"]
     return {
         **extra,

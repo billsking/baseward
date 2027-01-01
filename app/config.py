@@ -6,6 +6,7 @@ import base64
 import binascii
 import json
 import logging
+import math
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -135,7 +136,8 @@ def _normalize_join_route(item: object, index: int) -> dict[str, Any]:
 
     def endpoint(raw: object, side: str, right: bool) -> dict[str, Any]:
         keys = {"datasource_id", "database", "table", "key"}
-        if right:
+        bind_address = right or isinstance(raw, dict) and ("host" in raw or "port" in raw)
+        if bind_address:
             keys |= {"host", "port"}
         if not isinstance(raw, dict) or set(raw) != keys:
             raise ValueError(f"{label}.{side} 字段结构不正确")
@@ -145,7 +147,7 @@ def _normalize_join_route(item: object, index: int) -> dict[str, Any]:
             "table": _join_name(raw.get("table"), f"{label}.{side}.table", 128),
             "key": _join_name(raw.get("key"), f"{label}.{side}.key", 128),
         }
-        if right:
+        if bind_address:
             host = raw.get("host")
             if (
                 not isinstance(host, str)
@@ -154,11 +156,11 @@ def _normalize_join_route(item: object, index: int) -> dict[str, Any]:
                 or any(ord(ch) < 33 or ord(ch) == 127 for ch in host.strip())
                 or any(token in host for token in ("*", "%", "?"))
             ):
-                raise ValueError(f"{label}.right.host 不合法")
+                raise ValueError(f"{label}.{side}.host 不合法")
             result["host"] = host.strip()
             port = raw.get("port")
             if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-                raise ValueError(f"{label}.right.port 必须是 1-65535")
+                raise ValueError(f"{label}.{side}.port 必须是 1-65535")
             result["port"] = port
         return result
 
@@ -434,7 +436,7 @@ class Settings(BaseSettings):
             ("GATEWAY_MCP_JOIN_TIMEOUT_SECONDS", self.mcp_join_timeout_seconds),
             ("GATEWAY_MCP_JOIN_MAX_CONCURRENT", self.mcp_join_max_concurrent),
         ):
-            if value <= 0:
+            if value <= 0 or (isinstance(value, float) and not math.isfinite(value)):
                 raise ConfigError(f"{name} 必须为正数")
         if self.mcp_join_batch_size > self.mcp_join_max_left_rows:
             raise ConfigError(
@@ -443,6 +445,8 @@ class Settings(BaseSettings):
         for route in self.mcp_join_routes:
             if route["left"]["datasource_id"] == route["right"]["datasource_id"]:
                 raise ConfigError("GATEWAY_MCP_JOIN_ROUTES 的左右数据源必须不同")
+        if any("host" not in route["left"] for route in self.mcp_join_routes):
+            logger.warning("存在未固定左侧地址的关联路由，建议同时绑定 left.host 和 left.port，防止数据源替换后沿用授权")
         return self
 
     @model_validator(mode="after")

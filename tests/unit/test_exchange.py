@@ -368,6 +368,20 @@ async def test_exchange_snapshots_scope_after_authentication(env, monkeypatch):
     assert issued.scope == narrowed
 
 
+async def test_exchange_rechecks_immutable_parent_identity(env) -> None:
+    services, _ = env
+    token, row = await _exchange_token(services)
+    parent = await services.tokens.authenticate(token)
+    async with services.session_factory() as session:
+        await session.execute(update(ApiToken).where(ApiToken.id == row.id).values(route_subject_id="rs_new"))
+        await session.commit()
+    with pytest.raises(ValidationError):
+        await services.short_credentials.issue(
+            parent=parent, actor=Actor(provider="dingtalk", actor_id="actor", name="Test"),
+            client_ip="127.0.0.1",
+        )
+
+
 async def test_short_credential_inherits_scope_snapshot(env) -> None:
     services, client = env
     scope = await _create_datasource_scope(services)
@@ -378,6 +392,7 @@ async def test_short_credential_inherits_scope_snapshot(env) -> None:
     assert principal is not None
     assert principal.scope.allows_datasource(datasource_id)
     assert principal.token_kind == "short"
+    assert principal.short_credential_hash and principal.short_credential_hash not in repr(principal)
     assert principal.bound_actor == Actor(provider="dingtalk", actor_id="manager1234", name="李四")
     assert principal.user_name == "bot"
 

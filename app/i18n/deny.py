@@ -82,6 +82,7 @@ DENY_REASONS: dict[str, dict[str, str]] = {
     "JOIN_ROUTE_DENIED": {"zh-CN": "关联路由未许可", "en": "Join route not permitted"},
     "JOIN_ACCESS_CHANGED": {"zh-CN": "执行中权限或配置发生变化", "en": "Access or configuration changed during execution"},
     "JOIN_KEY_UNSUPPORTED": {"zh-CN": "关联键不受支持", "en": "Unsupported join key"},
+    "JOIN_MASKED_PREDICATE": {"zh-CN": "不可按脱敏列筛选或排序", "en": "Masked filter or sort column"},
     "JOIN_RESULT_INVALID": {"zh-CN": "关联右侧结果异常", "en": "Invalid join result"},
     "JOIN_LIMIT_EXCEEDED": {"zh-CN": "关联查询超限", "en": "Join query limit exceeded"},
 }

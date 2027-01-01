@@ -92,6 +92,7 @@ class ShortCredentialService:
             token = await lock_token(session, parent.token_id)
             now = utcnow()
             if (token is None or token.token_kind != "exchange" or not token.enabled
+                    or token.route_subject_id != parent.route_subject_id
                     or (token.expires_at is not None and token.expires_at <= now)):
                 raise ValidationError(t("error.exchange.invalid_parent"))
             # Authentication can precede a scope change. Snapshot only after locking the parent.
@@ -209,6 +210,7 @@ class ShortCredentialService:
                 bound_actor=actor,
                 short_prefix=row.credential_prefix,
                 short_credential_id=row.id,
+                short_credential_hash=row.credential_hash,
                 route_subject_id=parent.route_subject_id,
             )
 

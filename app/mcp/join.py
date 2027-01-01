@@ -15,6 +15,7 @@ from sqlglot.errors import SqlglotError
 
 from app.audit.service import AuditUnavailableError
 from app.clock import utcnow
+from app.datasources.pool import DataSourcePool
 from app.db.models import (
     ApiToken,
     DataSource,
@@ -30,6 +31,8 @@ from app.observability import new_request_id
 from app.query import join as join_exec
 from app.query.join_plan import (
     LEFT,
+    MAX_COLUMNS,
+    MAX_IDENTIFIER_LENGTH,
     MAX_SQL_BYTES,
     RIGHT,
     STAGE_FINALIZE,
@@ -53,6 +56,37 @@ from app.query.pipeline import elapsed_ms
 logger = logging.getLogger(__name__)
 
 FAILURE_AUDIT_TIMEOUT_SECONDS = 2.0
+
+
+def input_schema() -> dict:
+    """Describe the wire contract without moving validation ahead of admission and audit."""
+    def obj(**fields):
+        return {
+            "type": "object", "properties": fields, "additionalProperties": False,
+            "required": [key for key in fields if key != "database"],
+        }
+
+    source = {"type": "string", "minLength": 1, "maxLength": 255}
+    database = {"type": ["string", "null"], "maxLength": 128}
+    name = {"type": "string", "minLength": 1, "maxLength": MAX_IDENTIFIER_LENGTH}
+    return obj(
+        left=obj(datasource=source, database=database, sql={
+            "type": "string", "minLength": 1, "maxLength": MAX_SQL_BYTES,
+            "examples": ["SELECT id FROM orders WHERE status = 'failed' ORDER BY id"],
+        }),
+        right=obj(datasource=source, database=database, table=name, columns={
+            "type": "array", "items": name, "minItems": 1, "maxItems": MAX_COLUMNS, "uniqueItems": True,
+        }),
+        join=obj(type={"type": "string", "enum": ["left", "inner"]}, left_key=name, right_key=name),
+    )
+
+
+async def reject_arguments(services, principal, client_ip, message, metrics):
+    await _record_early_failure(
+        services, request_id=new_request_id(), principal=principal, client_ip=client_ip,
+        error=JoinError("INVALID_ARGUMENT", message, stage=STAGE_PREFLIGHT, status="denied"),
+        started=time.perf_counter(), sql_text=None, metrics=metrics,
+    )
 
 
 def _tool_error(code: str, message: str, request_id: str) -> ToolError:
@@ -200,6 +234,8 @@ async def _revalidate(
 ) -> None:
     """Re-check credentials, route target, datasource state, exposure, grants and masking rules."""
     try:
+        if not services.settings.mcp_join_enabled or not await services.mcp_allowlist.is_allowed(client_ip):
+            raise _AccessChanged
         now = utcnow()
         left_id, right_id = plan.left.datasource_id, plan.right.datasource_id
         # Read every management-store input in one session/transaction: same checks, far fewer
@@ -207,7 +243,7 @@ async def _revalidate(
         async with services.session_factory() as session:
             if getattr(principal, "token_kind", "access") == "short":
                 credential_id = getattr(principal, "short_credential_id", None)
-                if credential_id is None:
+                if credential_id is None or not principal.short_credential_hash:
                     raise _AccessChanged
                 cred_row = (
                     await session.execute(
@@ -221,7 +257,10 @@ async def _revalidate(
                             ApiToken.route_subject_id,
                         )
                         .outerjoin(ApiToken, ApiToken.id == ShortCredential.parent_token_id)
-                        .where(ShortCredential.id == credential_id)
+                        .where(
+                            ShortCredential.id == credential_id,
+                            ShortCredential.credential_hash == principal.short_credential_hash,
+                        )
                     )
                 ).first()
                 if cred_row is None:
@@ -252,7 +291,7 @@ async def _revalidate(
                             TokenScopeRow.scope_json,
                         )
                         .outerjoin(TokenScopeRow, TokenScopeRow.token_id == ApiToken.id)
-                        .where(ApiToken.id == principal.token_id)
+                        .where(ApiToken.id == principal.token_id, ApiToken.actor_policy == principal.actor_policy)
                     )
                 ).first()
                 if token_row is None:
@@ -285,7 +324,11 @@ async def _revalidate(
                         DataSource.port,
                         DataSource.default_database,
                         DataSource.enabled,
-                        DataSourceDatabase.name,
+                        DataSourceDatabase.name.label("database_name"),
+                        DataSource.username,
+                        DataSource.password_cipher,
+                        DataSource.tls_mode,
+                        DataSource.tls_ca,
                     )
                     .outerjoin(
                         DataSourceDatabase,
@@ -294,22 +337,19 @@ async def _revalidate(
                     .where(DataSource.id.in_([left_id, right_id]))
                 )
             ).all()
-            datasources_by_id: dict[int, tuple] = {}
+            datasources_by_id = {}
             names_by_id: dict[int, set[str]] = {}
-            for ds_id, host, port, default_db, enabled, db_name in ds_rows:
-                ds_id = int(ds_id)
-                datasources_by_id.setdefault(ds_id, (ds_id, host, port, default_db, enabled))
-                if db_name is not None:
-                    names_by_id.setdefault(ds_id, set()).add(db_name)
+            for row in ds_rows:
+                datasources_by_id.setdefault(row.id, row)
+                if row.database_name is not None:
+                    names_by_id.setdefault(row.id, set()).add(row.database_name)
             left_ds = datasources_by_id.get(left_id)
             right_ds = datasources_by_id.get(right_id)
-            if left_ds is None or right_ds is None or not left_ds[4] or not right_ds[4]:
+            if left_ds is None or right_ds is None or not left_ds.enabled or not right_ds.enabled:
                 raise _AccessChanged
             if (
-                left_ds[1] != plan.left.host
-                or int(left_ds[2]) != plan.left.port
-                or right_ds[1] != plan.right.host
-                or int(right_ds[2]) != plan.right.port
+                DataSourcePool._signature(left_ds) != plan.left.connection_signature
+                or DataSourcePool._signature(right_ds) != plan.right.connection_signature
             ):
                 raise _AccessChanged
             route = match_join_route(
@@ -317,6 +357,8 @@ async def _revalidate(
                 token_id=principal.token_id,
                 route_subject_id=getattr(principal, "route_subject_id", ""),
                 left_datasource_id=plan.left.datasource_id,
+                left_host=left_ds.host,
+                left_port=left_ds.port,
                 left_database=plan.left.database,
                 left_table=plan.left.table,
                 left_key=plan.left.key_column,
@@ -324,8 +366,8 @@ async def _revalidate(
                 right_database=plan.right.database,
                 right_table=plan.right.table,
                 right_key=plan.right.key_column,
-                right_host=right_ds[1],
-                right_port=int(right_ds[2]),
+                right_host=right_ds.host,
+                right_port=right_ds.port,
             )
             if route is None:
                 raise _AccessChanged
@@ -334,7 +376,7 @@ async def _revalidate(
                 ds_id: (
                     frozenset(names_by_id[ds_id])
                     if names_by_id.get(ds_id)
-                    else frozenset({datasources_by_id[ds_id][3]})
+                    else frozenset({datasources_by_id[ds_id].default_database})
                 )
                 for ds_id in (left_id, right_id)
             }
@@ -375,18 +417,18 @@ async def _revalidate(
 
             for side, datasource in ((plan.left, left_ds), (plan.right, right_ds)):
                 database = side.database
-                if database not in exposed_by_id[datasource[0]]:
+                if database not in exposed_by_id[datasource.id]:
                     raise _AccessChanged
-                if not principal.scope.allows_database(datasource[0], database):
+                if not principal.scope.allows_database(datasource.id, database):
                     raise _AccessChanged
-                if not principal.scope.allows_table(datasource[0], database, side.table):
+                if not principal.scope.allows_table(datasource.id, database, side.table):
                     raise _AccessChanged
                 for column in side.internal_columns:
-                    if not principal.scope.allows_column(datasource[0], database, side.table, column):
+                    if not principal.scope.allows_column(datasource.id, database, side.table, column):
                         raise _AccessChanged
-                if tuple(rules_by_id.get(datasource[0], ())) != side.rules:
+                if tuple(rules_by_id.get(datasource.id, ())) != side.rules:
                     raise _AccessChanged
-        if expires_at is not None and expires_at <= utcnow():
+        if not services.settings.mcp_join_enabled or (expires_at is not None and expires_at <= utcnow()):
             raise _AccessChanged
     except _AccessChanged:
         raise JoinError(
@@ -706,13 +748,16 @@ async def join_query(
         budget = join_exec.JoinBudget(plan.limits.max_work_bytes)
         current_stage = STAGE_LEFT_READ
         left_started = time.perf_counter()
-        state["left_attempted_batches"] = 1
+        async def revalidate(current_plan, stage):
+            await _revalidate(services, principal, client_ip, current_plan, stage)
+
         left_rows = await join_exec.read_left(
             services,
             preflight.left_datasource,
             plan,
             deadline,
             budget,
+            revalidate,
             metrics=metrics,
             state=state,
         )
@@ -733,7 +778,7 @@ async def join_query(
             keys,
             deadline,
             budget,
-            lambda p, stage: _revalidate(services, principal, client_ip, p, stage),
+            revalidate,
             request_id,
             metrics=metrics,
             state=state,

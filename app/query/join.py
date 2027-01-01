@@ -202,14 +202,16 @@ def _read_left_sync(
 ) -> list[tuple[list, int | None]]:
     """Synchronous streaming body executed inside AsyncConnection.run_sync."""
     result = sync_conn.exec_driver_sql(
-        write_exec.literal_sql(side.query_sql),
+        side.query_sql,
+        side.parameters,
         execution_options={"stream_results": True, "max_row_buffer": LEFT_BATCH_SIZE},
     )
     rows: list[tuple[list, int | None]] = []
     raw_count = 0
     try:
         while True:
-            batch = result.fetchmany(LEFT_BATCH_SIZE)
+            available = max(1, (budget.limit - budget.used) // max(1, side.estimated_row_bytes))
+            batch = result.fetchmany(min(LEFT_BATCH_SIZE, available, limits.max_left_rows + 1 - raw_count))
             if not batch:
                 break
             if raw_count + len(batch) > limits.max_left_rows:
@@ -220,6 +222,8 @@ def _read_left_sync(
                 raise result_invalid(STAGE_LEFT_READ)
             keys: list[int | None] = []
             for row in batch:
+                if row_bytes(row) > MAX_ROW_WIDTH_BYTES:
+                    raise limit_error("error.join.limit_width", STAGE_LEFT_READ)
                 raw_key = row[side.key_index]
                 if raw_key is not None and not _valid_key(raw_key):
                     raise result_invalid(STAGE_LEFT_READ)
@@ -255,6 +259,7 @@ async def read_left(
     plan: JoinPlan,
     deadline: float,
     budget: JoinBudget,
+    revalidate: Revalidate,
     *,
     metrics: Any = None,
     state: dict[str, Any] | None = None,
@@ -266,22 +271,30 @@ async def read_left(
     engine = None
     conn = None
     thread_id: int | None = None
+    sent = False
     try:
         async with asyncio.timeout(rem):
             engine = await services.pool.get(datasource)
             conn = await engine.connect()
             # Planned SQL already qualifies every table as `database`.`table`, no USE needed.
             thread_id = await _connection_id(conn)
+            await revalidate(plan, STAGE_LEFT_READ)
+            remaining(deadline, limits, STAGE_LEFT_READ)
+            if state is not None:
+                state["left_attempted_batches"] = 1
+            sent = True
             rows = await conn.run_sync(
                 _read_left_sync, side, services.mask_key, limits, budget, state
             )
         return rows
     except asyncio.CancelledError:
-        await _kill_query(engine, thread_id)
+        if sent:
+            await _kill_query(engine, thread_id)
         await _invalidate(conn)
         raise
     except TimeoutError as exc:
-        await _kill_query(engine, thread_id)
+        if sent:
+            await _kill_query(engine, thread_id)
         await _invalidate(conn)
         raise _timeout_stage_error(STAGE_LEFT_READ, limits) from exc
     except JoinError:
@@ -340,7 +353,6 @@ def _read_right_sync(
         },
     )
     try:
-        budget.add("batch_buffer", len(batch) * 64, stage=STAGE_RIGHT_READ)
         batch_set = set(batch)
         local_seen: set[int] = set()
         pairs: list[tuple[int, tuple]] = []
@@ -358,7 +370,7 @@ def _read_right_sync(
                 chunk_size = 1
             else:
                 chunk_size = max(1, min(max_chunk, remaining_budget // estimated_row))
-            chunk = result.fetchmany(chunk_size)
+            chunk = result.fetchmany(min(chunk_size, len(batch) + 1 - total_fetched))
             if not chunk:
                 break
             if total_fetched + len(chunk) > len(batch):
@@ -367,6 +379,8 @@ def _read_right_sync(
                 raise result_invalid(STAGE_RIGHT_READ)
             chunk_keys: list[int] = []
             for row in chunk:
+                if row_bytes(row) > MAX_ROW_WIDTH_BYTES:
+                    raise limit_error("error.join.limit_width", STAGE_RIGHT_READ)
                 raw_key = row[side.key_index]
                 if not _valid_key(raw_key):
                     raise result_invalid(STAGE_RIGHT_READ)
@@ -443,6 +457,8 @@ async def read_right_batches(
 
     for offset in range(0, len(keys), batch_size):
         batch = keys[offset : offset + batch_size]
+        # Reserve known overhead before sending any keys, including on a partial last batch.
+        budget.add("batch_buffer", len(batch) * 64, stage=STAGE_RIGHT_READ)
         # Re-check credentials/grants/route/target sources/rules before every batch.
         revalidate_rem = remaining(deadline, limits, STAGE_RIGHT_READ)
         try:
@@ -465,6 +481,7 @@ async def read_right_batches(
                 recheck_rem = remaining(deadline, limits, STAGE_RIGHT_READ)
                 async with asyncio.timeout(recheck_rem):
                     await revalidate(plan, STAGE_RIGHT_READ)
+                remaining(deadline, limits, STAGE_RIGHT_READ)
                 attempted += 1
                 _write_progress()
                 sent = True

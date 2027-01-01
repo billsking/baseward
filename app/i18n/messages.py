@@ -2856,17 +2856,21 @@ MESSAGES.update({
         "zh-CN": "关联键不受支持：两侧必须是同种有符号性一致的 INT 或 BIGINT 物理列，未被脱敏且已授权，右侧键必须是完整的单列唯一索引",
         "en": "Unsupported join key: both sides must be physical INT or BIGINT columns of the same signedness, unmasked and authorized, and the right key must have a complete single-column unique index",
     },
+    "error.join.masked_predicate": {
+        "zh-CN": "左侧 WHERE 和 ORDER BY 不允许引用脱敏列，请改用已授权的非敏感列",
+        "en": "Left WHERE and ORDER BY cannot use masked columns. Use an authorized non-sensitive column.",
+    },
     "error.join.key_masked": {
-        "zh-CN": "关联键被脱敏规则覆盖，无法用于关联",
-        "en": "The join key is covered by a masking rule and cannot be used for joining",
+        "zh-CN": "关联键被脱敏或自动识别为敏感列。请使用已授权的非敏感整数键，关闭脱敏无法解除敏感键限制",
+        "en": "The key is masked or automatically detected as sensitive. Use an authorized non-sensitive integer key. Disabling masking cannot allow sensitive keys.",
     },
     "error.join.key_type": {
         "zh-CN": "两侧关联键类型不兼容：必须是同种 INT 或同种 BIGINT，且符号属性一致",
         "en": "Join key types are incompatible: both must be the same INT or BIGINT type with the same signedness",
     },
     "error.join.key_unique": {
-        "zh-CN": "右侧关联键没有完整的单列唯一索引（复合索引首列、前缀索引和表达式索引均不可用）",
-        "en": "The right join key has no complete single-column unique index (composite leading columns, prefix indexes, and expression indexes are rejected)",
+        "zh-CN": "无法确认右键具有可见、完整的单列唯一索引。请核对索引及其可见性元数据",
+        "en": "Cannot verify a visible, full single-column unique index on the right key. Check the index and its visibility metadata.",
     },
     "error.join.result_invalid": {
         "zh-CN": "右侧返回的键或列结构异常（重复键、批外键或列数不符），整次关联已失败",

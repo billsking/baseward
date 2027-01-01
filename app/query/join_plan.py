@@ -12,15 +12,16 @@ import asyncio
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlglot import exp
 
 from app.datasources import databases
+from app.datasources.pool import DataSourcePool
 from app.i18n import t
 from app.masking import engine as masking
-from app.masking.rules import STRATEGY_OFF, ManualRule
+from app.masking.rules import STRATEGY_OFF, ManualRule, detect_auto
 from app.policy import scope as scope_policy
 from app.query import pipeline as query_pipeline
 from app.sanitize import map_db_error
@@ -234,6 +235,7 @@ class JoinSidePlan:
     datasource_name: str
     host: str
     port: int
+    connection_signature: str
     database: str
     table: str
     key_column: str
@@ -246,9 +248,10 @@ class JoinSidePlan:
     rules: tuple[ManualRule, ...]
     estimated_row_bytes: int
     sql_template: str
-    # Left: final SELECT including hidden key (without the gateway LIMIT); Right: SELECT + WHERE prefix.
+    # Left: final SELECT including hidden key and gateway LIMIT. Right: SELECT + WHERE prefix.
     query_sql: str
     columns_sql: tuple[str, ...]  # quoted identifiers for right-side SELECT
+    parameters: dict[str, str] = field(default_factory=dict, repr=False)
     quoted_table: str = ""
     quoted_key: str = ""
 
@@ -647,6 +650,8 @@ def match_join_route(
     token_id: int,
     route_subject_id: str = "",
     left_datasource_id: int,
+    left_host: str | None = None,
+    left_port: int | None = None,
     left_database: str,
     left_table: str,
     left_key: str,
@@ -665,6 +670,7 @@ def match_join_route(
         right = route.get("right", {})
         if (
             left.get("datasource_id") == left_datasource_id
+            and ("host" not in left or (left["host"], left["port"]) == (left_host, left_port))
             and left.get("database") == left_database
             and left.get("table") == left_table
             and _same_key(left.get("key"), left_key)
@@ -750,6 +756,10 @@ async def preflight_join(
                 force_read_only=True,
             )
         except query_pipeline.GatewayError as exc:
+            if exc.code == "SQL_PARSE_ERROR":
+                raise _sql_parse_join_error() from None
+            if exc.code == "WRITE_ON_READONLY":
+                raise invalid("error.join.unsupported_sql", code=exc.code) from None
             raise JoinError(exc.code, exc.message, stage=STAGE_PREFLIGHT, status="denied") from exc
         except SqlglotError as exc:
             logger.warning(
@@ -767,9 +777,9 @@ async def preflight_join(
             code = _classify_db_error(exc)
             raise _db_join_error(code, STAGE_PREFLIGHT, request_id) from exc
         try:
-            exposed_right = frozenset(
-                await databases.list_exposed(services.session_factory, right_ds.id)
-            )
+            # Match exposed_and_policies' legacy fallback without loading unused write policies.
+            names = await databases.list_exposed(services.session_factory, right_ds.id)
+            exposed_right = frozenset(names or [right_ds.default_database])
         except Exception as exc:  # noqa: BLE001 - management store failures stay whitelisted
             code = _classify_db_error(exc)
             raise _db_join_error(code, STAGE_PREFLIGHT, request_id) from exc
@@ -787,9 +797,6 @@ async def preflight_join(
             raise _sql_parse_join_error(STAGE_PREFLIGHT) from exc
         if shape.table_database is not None and shape.table_database != left_database:
             raise invalid("error.join.unsupported_sql")
-        if left_database not in exposed_left or right_database not in exposed_right:
-            # check_sql_policy already checks this, kept as a defensive invariant.
-            raise invalid("error.query.database_not_exposed", code="DATABASE_NOT_EXPOSED", database=left_database, datasource=left_ds.name)
 
         left_columns = list(shape.referenced_columns)
         if request.left_key.lower() not in {name.lower() for name in left_columns}:
@@ -821,6 +828,8 @@ async def preflight_join(
             token_id=principal.token_id,
             route_subject_id=getattr(principal, "route_subject_id", ""),
             left_datasource_id=left_ds.id,
+            left_host=left_ds.host,
+            left_port=int(left_ds.port),
             left_database=left_database,
             left_table=shape.table,
             left_key=request.left_key,
@@ -920,7 +929,7 @@ def _is_missing_visibility_column(exc: BaseException) -> bool:
 
 
 async def _fetch_index_rows(conn, database: str, table: str):
-    """Read index metadata; MySQL 8.0 adds IS_VISIBLE, older engines fall back to all-visible."""
+    """Require affirmative visibility metadata. Never infer visibility from a missing column."""
     query_visible = (
         "SELECT index_name, non_unique, seq_in_index, column_name, sub_part, index_type, "
         "is_visible FROM information_schema.statistics "
@@ -930,17 +939,20 @@ async def _fetch_index_rows(conn, database: str, table: str):
     try:
         rows = (await conn.exec_driver_sql(query_visible, (database, table))).fetchall()
         return tuple(tuple(row) for row in rows)
-    except Exception as exc:  # noqa: BLE001 - only fall back for engines without IS_VISIBLE
+    except Exception as exc:  # noqa: BLE001
         if not _is_missing_visibility_column(exc):
             raise
-    query_legacy = (
-        "SELECT index_name, non_unique, seq_in_index, column_name, sub_part, index_type "
-        "FROM information_schema.statistics "
-        "WHERE table_schema = %s AND table_name = %s "
-        "ORDER BY index_name, seq_in_index"
-    )
-    rows = (await conn.exec_driver_sql(query_legacy, (database, table))).fetchall()
-    return tuple(tuple(row) for row in rows)
+        # MariaDB 10.6+ exposes the inverse flag instead.
+        try:
+            rows = (await conn.exec_driver_sql(
+                query_visible.replace("is_visible", "CASE WHEN ignored = 'NO' THEN 'YES' ELSE 'NO' END"),
+                (database, table),
+            )).fetchall()
+        except Exception as legacy_exc:  # noqa: BLE001
+            if _is_missing_visibility_column(legacy_exc):
+                return ()
+            raise
+        return tuple(tuple(row) for row in rows)
 
 
 async def _fetch_metadata_body(conn, database: str, table: str, *, need_indexes: bool):
@@ -954,7 +966,8 @@ async def _fetch_metadata_body(conn, database: str, table: str, *, need_indexes:
     if not table_rows:
         return None
     schema_name, table_name, table_type = table_rows[0]
-    if str(table_type or "").upper() not in {"BASE TABLE", "TABLE"}:
+    if (len(table_rows) != 1 or (schema_name, table_name) != (database, table)
+            or str(table_type or "").upper() not in {"BASE TABLE", "TABLE"}):
         raise invalid("error.join.unknown_object", code=scope_policy.FIELD_SCOPE_CHECK_FAILED, stage=STAGE_METADATA)
     column_rows = (
         await conn.exec_driver_sql(
@@ -1005,19 +1018,17 @@ async def _fetch_metadata(
     limits: JoinLimits | None = None,
 ):
     rem = _remaining(deadline, limits, STAGE_METADATA)
+    from app.query.join import _close, _invalidate
+
+    conn = None
     try:
         async with asyncio.timeout(rem):
-            async with engine.connect() as conn:
-                try:
-                    return await _fetch_metadata_body(
-                        conn, database, table, need_indexes=need_indexes
-                    )
-                except BaseException:
-                    try:
-                        await conn.invalidate()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    raise
+            conn = await engine.connect()
+            try:
+                return await _fetch_metadata_body(conn, database, table, need_indexes=need_indexes)
+            except BaseException:
+                await _invalidate(conn)
+                raise
     except TimeoutError as exc:
         raise _timeout_error(limits, STAGE_METADATA) from exc
     except JoinError:
@@ -1030,6 +1041,8 @@ async def _fetch_metadata(
             stage=STAGE_METADATA,
             status="error",
         ) from exc
+    finally:
+        await _close(conn)
 
 
 def _opt_int(value: Any) -> int | None:
@@ -1063,14 +1076,10 @@ def index_supports_unique_key(index_rows: tuple[tuple[Any, ...], ...] | list[Any
             continue
         if column_name is None or str(column_name).lower() != key_lower:
             continue
-        if len(rows[0]) > 6:
-            visible = str(rows[0][6]).strip().upper()
-            if visible not in {"YES", "1", "TRUE"}:
-                continue
-        if len(rows[0]) > 5 and rows[0][5] is not None:
-            index_type = str(rows[0][5]).upper()
-            if index_type in {"FULLTEXT", "SPATIAL"}:
-                continue
+        if len(rows[0]) < 7 or str(rows[0][6]).strip().upper() not in {"YES", "1", "TRUE"}:
+            continue
+        if str(rows[0][5]).upper() not in {"BTREE", "HASH"}:
+            continue
         return True
     return False
 
@@ -1164,18 +1173,22 @@ def _build_left_ast(
     return select
 
 
-def _build_left_select(
-    shape: LeftShape,
-    internal_columns: tuple[str, ...],
-    meta: TableMeta,
-    database: str,
-    *,
-    limit: int | None = None,
-) -> str:
-    return _build_left_ast(shape, internal_columns, meta, database, limit=limit).sql(dialect="mysql")
+def _bind_left_select(ast: exp.Select, limit: int) -> tuple[str, dict[str, str]]:
+    """Leave string escaping to the connection's driver, including NO_BACKSLASH_ESCAPES."""
+    query = ast.limit(limit)
+    params = {}
+    # Only generated bind names enter SQL. Named binds do not depend on AST traversal order.
+    for identifier in query.find_all(exp.Identifier):
+        identifier.set("this", identifier.name.replace("%", "%%"))
+    for literal in list(query.find_all(exp.Literal)):
+        if literal.is_string:
+            key = f"v{len(params)}"
+            params[key] = literal.this
+            literal.replace(exp.Var(this=f"%({key})s"))
+    return query.sql(dialect="mysql"), params
 
 
-def _build_right_ast(
+def _projection_ast(
     columns: tuple[str, ...], meta: TableMeta, database: str
 ) -> exp.Select:
     table = exp.Table(
@@ -1195,7 +1208,8 @@ def _build_right_template(
 
 def _resolve_identifier(meta: TableMeta, name: str, *, key: bool = False, stage: str = STAGE_METADATA) -> ColumnMeta:
     column = meta.column(name)
-    if column is None:
+    # Generated expressions may derive data from columns outside the token's grants.
+    if column is None or re.search(r"\b(VIRTUAL|STORED|PERSISTENT) GENERATED\b", column.extra, re.I):
         if key:
             raise JoinError(
                 "JOIN_KEY_UNSUPPORTED",
@@ -1210,7 +1224,7 @@ def _resolve_identifier(meta: TableMeta, name: str, *, key: bool = False, stage:
 def _check_key_masking(plan: masking.MaskPlan, internal_columns: tuple[str, ...], key_index: int) -> None:
     rules = masking.column_rules(plan, list(internal_columns))
     rule = rules[key_index] if key_index < len(rules) else None
-    if rule is not None and rule.strategy != STRATEGY_OFF:
+    if detect_auto(internal_columns[key_index]) or (rule is not None and rule.strategy != STRATEGY_OFF):
         raise JoinError(
             "JOIN_KEY_UNSUPPORTED",
             t("error.join.key_masked"),
@@ -1399,7 +1413,7 @@ async def build_join_plan(
         ) from exc
 
     left_ast = _build_left_ast(preflight.left_shape, left_internal, left_meta, preflight.left_database)
-    right_ast = _build_right_ast(right_internal, right_meta, preflight.right_database)
+    right_ast = _projection_ast(right_internal, right_meta, preflight.right_database)
     try:
         left_plan = masking.build_plan(
             left_ast, preflight.left_datasource.id, preflight.left_database, list(left_rules)
@@ -1407,6 +1421,23 @@ async def build_join_plan(
         right_plan = masking.build_plan(
             right_ast, preflight.right_datasource.id, preflight.right_database, list(right_rules)
         )
+        # Filter/order columns need the same physical-column masking decision as projections.
+        # Otherwise row membership or order can disclose a masked value.
+        shape = preflight.left_shape
+        predicates = tuple(dict.fromkeys(
+            _resolve_identifier(left_meta, name).name
+            for name in (*shape.where_columns, *shape.order_columns)
+        ))
+        if predicates:
+            predicate_ast = _projection_ast(predicates, left_meta, preflight.left_database)
+            predicate_plan = masking.build_plan(
+                predicate_ast, left_ds_id, preflight.left_database, list(left_rules)
+            )
+            if any(rule and rule.strategy != STRATEGY_OFF
+                   for rule in masking.column_rules(predicate_plan, list(predicates))):
+                raise invalid("error.join.masked_predicate", code="JOIN_MASKED_PREDICATE", stage=STAGE_PLAN)
+    except JoinError:
+        raise
     except masking.MaskingPlanUnresolved as exc:
         raise invalid("error.join.metadata_unavailable", code=scope_policy.FIELD_SCOPE_CHECK_FAILED, stage=STAGE_PLAN) from exc
     except Exception as exc:  # noqa: BLE001
@@ -1456,13 +1487,7 @@ async def build_join_plan(
         rule is not None and rule.strategy != STRATEGY_OFF for rule in right_mask_rules
     )
 
-    left_exec_sql = _build_left_select(
-        preflight.left_shape,
-        left_internal,
-        left_meta,
-        preflight.left_database,
-        limit=limits.max_left_rows + 1,
-    )
+    left_exec_sql, params = _bind_left_select(left_ast, limits.max_left_rows + 1)
     right_quoted_table = (
         f"{_quote_ident(right_meta.database or preflight.right_database)}."
         f"{_quote_ident(right_meta.table)}"
@@ -1483,6 +1508,7 @@ async def build_join_plan(
         datasource_name=preflight.left_datasource.name,
         host=preflight.left_datasource.host,
         port=int(preflight.left_datasource.port),
+        connection_signature=DataSourcePool._signature(preflight.left_datasource),
         database=preflight.left_database,
         table=left_meta.table,
         key_column=left_key_meta.name,
@@ -1496,6 +1522,7 @@ async def build_join_plan(
         estimated_row_bytes=left_estimate,
         sql_template=req.left_sql,
         query_sql=left_exec_sql,
+        parameters=params,
         columns_sql=tuple(_quote_ident_param(name) for name in left_internal),
     )
     right_side = JoinSidePlan(
@@ -1504,6 +1531,7 @@ async def build_join_plan(
         datasource_name=preflight.right_datasource.name,
         host=preflight.right_datasource.host,
         port=int(preflight.right_datasource.port),
+        connection_signature=DataSourcePool._signature(preflight.right_datasource),
         database=preflight.right_database,
         table=right_meta.table,
         key_column=right_key_meta.name,

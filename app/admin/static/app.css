@@ -834,3 +834,8 @@ pre.report-content {
 .admin-password-reset[open] summary { margin-bottom: 8px; }
 .admin-password-reset form { min-width: 230px; margin-top: 6px; }
 .join-sources { display: inline-block; max-width: 28ch; white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
+.join-legs .badge-skipped { background: #f1f5f9; color: var(--muted); }
+.join-legs td:first-child:not([colspan]), .join-legs td.nowrap { white-space: nowrap; }
+.join-legs td:nth-child(3) { min-width: 13em; max-width: 23em; overflow-wrap: anywhere; }
+.join-legs td:nth-child(10) { max-width: 16em; overflow-wrap: anywhere; }
+.join-legs pre.sql { white-space: pre-wrap; overflow-wrap: anywhere; max-width: min(78vw, 1100px); }

@@ -186,6 +186,7 @@ async def _join_setup(env, join_config):
         ]
         yield {
             "principal": principal,
+            "left": left,
             "primary": primary,
             "right": right,
             "right_db": right_db,
@@ -230,6 +231,9 @@ async def test_join_query_real_mcp_client_reads_second_instance(env, join_config
         }
         async with mcp.session_manager.run():
             async with mcp_session_for_app(standalone, env.token) as session:
+                tools = (await session.list_tools()).tools
+                schema = next(tool.inputSchema for tool in tools if tool.name == "join_query")
+                assert schema["properties"]["right"]["required"] == ["datasource", "table", "columns"]
                 is_error, result = await call_tool(session, "join_query", arguments)
         assert is_error is False, result
         assert result["rows"] == [
@@ -317,6 +321,24 @@ async def _join(env, setup, *, kind="left", sql="SELECT id FROM join_members ORD
         },
         {"type": kind, "left_key": "user_id", "right_key": right_key},
     )
+
+
+async def test_left_literal_binding_and_generated_column_guard(env, join_config):
+    async with _join_setup(env, join_config) as setup:
+        value = "O'Brien 50%"
+        async with setup["primary"].begin() as conn:
+            await conn.exec_driver_sql("UPDATE join_members SET marker = %s WHERE id = 2", (value,))
+            await conn.exec_driver_sql(
+                "ALTER TABLE join_members ADD derived_id INT GENERATED ALWAYS AS (user_id) STORED"
+            )
+        result = await _join(env, setup, sql="SELECT id FROM join_members WHERE marker IN ('O''Brien 50%', 'no')")
+        assert result["rows"] == [[2, "right-silver"]]
+        with pytest.raises(ToolError) as denied:
+            await _join(env, setup, sql="SELECT derived_id FROM join_members")
+        error = json.loads(str(denied.value))["error"]
+        assert error["code"] == "FIELD_SCOPE_CHECK_FAILED"
+        legs = await env.services.audit.join_legs(error["request_id"])
+        assert len(legs) == 2 and not any(leg.attempted_batch_count for leg in legs)
 
 
 async def test_join_matches_native_mysql_for_100_seeds(env, join_config):
@@ -436,34 +458,39 @@ async def test_join_mixed_case_key_and_invisible_index(env, join_config):
         assert "`User_ID`" in legs[1].sql_template
 
 
-async def test_join_revocation_during_second_batch_pool_wait(env, join_config, monkeypatch):
+@pytest.mark.parametrize("side", ["left", "right"])
+async def test_join_revocation_during_business_pool_wait(env, join_config, monkeypatch, side):
     async with _join_setup(env, join_config) as setup:
         env.services.settings.mcp_join_batch_size = 1
         pool = env.services.pool
         monkeypatch.setattr(pool, "_pool_size", 1)
         monkeypatch.setattr(pool, "_max_overflow", 0)
         get_engine = pool.get
-        engine = await get_engine(setup["right"])
+        engine = await get_engine(setup[side])
         waiting = asyncio.Event()
         queries = []
         held = None
 
         @event.listens_for(engine.sync_engine, "before_cursor_execute")
         def record_query(conn, cursor, statement, parameters, context, executemany):
-            if "`join_members`" in statement and " IN (" in statement.upper():
+            if "`join_members`" in statement and (" IN (" in statement.upper() or " LIMIT " in statement.upper()):
                 queries.append(tuple(parameters))
 
-        async def occupy_before_second_batch(datasource):
-            nonlocal held
+        checkouts = 0
+
+        async def occupy_before_query(datasource):
+            nonlocal held, checkouts
             current = await get_engine(datasource)
-            if current is engine and len(queries) == 1 and held is None:
-                # The first revalidation already passed. Reserve the only slot so the
-                # next checkout blocks before this task yields to the revoker.
+            if current is engine:
+                checkouts += 1
+            target = checkouts == 2 if side == "left" else len(queries) == 1
+            if current is engine and target and held is None:
+                # Hold the only connection before the first left or second right business read.
                 held = await engine.connect()
                 waiting.set()
             return current
 
-        monkeypatch.setattr(pool, "get", occupy_before_second_batch)
+        monkeypatch.setattr(pool, "get", occupy_before_query)
         task = asyncio.create_task(_join(env, setup))
         try:
             await asyncio.wait_for(waiting.wait(), timeout=10)
@@ -482,10 +509,15 @@ async def test_join_revocation_during_second_batch_pool_wait(env, join_config, m
 
         error = json.loads(str(exc.value))["error"]
         assert error["code"] == "JOIN_ACCESS_CHANGED"
-        assert queries == [(1,)]
         left, right = await env.services.audit.join_legs(error["request_id"])
-        assert left.status == "success" and right.status == "error"
-        assert right.batch_count == right.attempted_batch_count == 1
+        if side == "left":
+            assert queries == []
+            assert left.status == "error" and left.failed_stage == "left_read"
+            assert left.batch_count == left.attempted_batch_count == right.attempted_batch_count == 0
+        else:
+            assert queries == [(1,)]
+            assert left.status == "success" and right.status == "error"
+            assert right.batch_count == right.attempted_batch_count == 1
         assert engine.pool.checkedout() == 0
         async with engine.connect() as conn:
             assert (await conn.exec_driver_sql("SELECT 1")).scalar_one() == 1
