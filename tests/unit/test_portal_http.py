@@ -440,6 +440,13 @@ async def test_portal_http_flow(tmp_path, monkeypatch):
                         data={"_csrf": a_csrf, "username": "forbidden"},
                     )
                 ).status_code in (401, 403)
+            from app.security.login_guard import LoginGuard
+
+            # A fixed 300-second window may roll over during password hashing.
+            # Keep this scenario inside one window to test the cross-username IP
+            # limit, not wall-clock timing. All prior HTTP actions still use the
+            # real login guard and the existing lock arrays.
+            app.state.portal_login_guard = LoginGuard(5, 300, 300, clock=lambda: 6000.0)
             for i in range(6):
                 page = await user.post(
                     "/portal/login",

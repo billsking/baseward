@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS = [
     "test_portal_http",
     "test_portal_security_audit",
+    "test_access_upstream_decoder",
     "test_user_access_mvp",
     "test_user_bound_boundary",
     "test_pipeline_failclosed",

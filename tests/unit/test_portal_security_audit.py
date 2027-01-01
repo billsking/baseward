@@ -44,6 +44,7 @@ async def test_login_audit_failure_and_flood_bound(tmp_path, monkeypatch):
             actor = await session.scalar(select(AdminUser.id))
         access = AccessService(factory)
         user = await access.create_user("verified-user", "test-password-123", actor)
+        other = await access.create_user("other-user", "other-password-123", actor)
         transport = httpx.ASGITransport(app=app, client=("192.0.2.100", 1234))
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test"
@@ -104,3 +105,74 @@ async def test_login_audit_failure_and_flood_bound(tmp_path, monkeypatch):
                 for x in records
             )
             assert all("sensitive-" not in str(x.__dict__) for x in records)
+
+            # One valid account cannot exhaust a process-wide "successful" audit
+            # budget or deny a different account, even behind the same IP.
+            monkeypatch.setattr(routes, "LOGIN_SUCCESS_SOURCE_LIMIT", 2)
+            monkeypatch.setattr(routes, "LOGIN_SUCCESS_ACCOUNT_LIMIT", 3)
+
+            async def sign_in(client, name, password):
+                client.cookies.clear()
+                page = await client.get("/portal/login")
+                return await client.post(
+                    "/portal/login",
+                    data={
+                        "_csrf": csrf(page),
+                        "username": name,
+                        "password": password,
+                    },
+                )
+
+            assert (
+                await sign_in(browser, "verified-user", "test-password-123")
+            ).status_code == 303
+            for _ in range(3):
+                assert (
+                    await sign_in(browser, "verified-user", "test-password-123")
+                ).status_code == 429
+                assert browser.cookies.get("gw_portal_session") is None
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, client=("192.0.2.101", 1234)),
+                base_url="http://test",
+            ) as rotated:
+                assert (
+                    await sign_in(rotated, "verified-user", "test-password-123")
+                ).status_code == 303
+                assert (
+                    await sign_in(rotated, "verified-user", "test-password-123")
+                ).status_code == 429
+            assert (
+                await sign_in(browser, "other-user", "other-password-123")
+            ).status_code == 303
+            # Same actor can authenticate again only when its own window advances.
+            monkeypatch.setattr(routes, "_audit_clock", lambda: 6061.0)
+            assert (
+                await sign_in(browser, "verified-user", "test-password-123")
+            ).status_code == 303
+            async with factory() as session:
+                records = list(
+                    (
+                        await session.scalars(
+                            select(AuditLog).where(
+                                AuditLog.event_type == "portal_security"
+                            )
+                        )
+                    ).all()
+                )
+            assert any(
+                x.tool == "portal_login_rate"
+                and x.actor_id == user.id
+                and x.status == "denied"
+                for x in records
+            )
+            assert any(
+                x.tool == "portal_login"
+                and x.actor_id == other.id
+                and x.status == "success"
+                for x in records
+            )
+            assert not any(
+                "test-password-123" in str(x.__dict__)
+                or "other-password-123" in str(x.__dict__)
+                for x in records
+            )

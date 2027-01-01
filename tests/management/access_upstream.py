@@ -47,12 +47,32 @@ def decode_mcp(response):
         payload = next(row for row in messages if row.get("id") == 1)
     else:
         payload = response.json()
+    assert payload.get("id") == 1 and "result" in payload
     result = payload["result"]
+    failed = result.get("isError", False)
+    assert isinstance(failed, bool)
     if result.get("structuredContent") is not None:
         content = result["structuredContent"]
     else:
-        content = json.loads(result["content"][0]["text"])
-    return result.get("isError", False), content
+        text = next(
+            item["text"] for item in result["content"] if item.get("type") == "text"
+        ).strip()
+        try:
+            content = json.loads(text)
+        except json.JSONDecodeError:
+            # FastMCP wraps ToolError JSON; reject other prefixes, malformed JSON or
+            # a successful result pretending to be an error.
+            wrapped = re.fullmatch(
+                r"Error executing tool [A-Za-z0-9_]+: (\{.*\})", text, flags=re.DOTALL
+            )
+            if not failed or wrapped is None:
+                raise
+            content = json.loads(wrapped.group(1))
+    assert isinstance(content, dict)
+    if failed:
+        assert isinstance(content.get("error"), dict)
+        assert content["error"].get("code")
+    return failed, content
 
 
 async def check(url):

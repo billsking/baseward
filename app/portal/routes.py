@@ -36,10 +36,12 @@ from app.tokens.scope import TokenScope
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-# Fixed categories, bounded memory and per-process write amplification. Separate success
-# budget prevents anonymous denied-request floods from silently bypassing sign-in auditing.
+# Denied events use fixed categories rather than arbitrary usernames or object IDs.
+# Successful sign-ins use a separate verified-account/source admission limit.
 AUDIT_WINDOW_SECONDS = 60
 AUDIT_EVENT_LIMIT = 100
+LOGIN_SUCCESS_ACCOUNT_LIMIT = 20
+LOGIN_SUCCESS_SOURCE_LIMIT = 10
 _audit_clock = time.monotonic
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -78,34 +80,63 @@ def _access(request, version=None):
     )
 
 
-async def _security_event(request, action, status, *, actor_id=None, admin=False):
-    """Record security events with a fixed event budget, never attacker-controlled keys.
+def _admit_verified_login(request, user_id, ip):
+    """Bound verified login attempts per immutable user and per-user source IP.
 
-    Repeated denied attempts beyond the budget are represented by one durable marker.
-    Successful sign-in cannot proceed without its own durable event.
+    No await before taking a slot. Unknown names never enter this map. Rotate the
+    entire map each minute. The number of keys is bounded by administrator-created
+    accounts that actually verified credentials in that window, with at most
+    account-limit source keys per account. A global hard cap is deliberately
+    absent: even many successful accounts cannot deny a different account.
     """
     state = request.app.state
-    if not hasattr(state, "portal_audit_windows"):
-        state.portal_audit_windows = {}
     window = int(_audit_clock() // AUDIT_WINDOW_SECONDS)
-    key = (action, status)
-    previous, count = state.portal_audit_windows.get(key, (window, 0))
-    count = count if previous == window else 0
-    if count > AUDIT_EVENT_LIMIT:
+    previous, accounts = getattr(state, "portal_verified_logins", (None, {}))
+    if previous != window:
+        accounts = {}
+        state.portal_verified_logins = (window, accounts)
+    count, sources = accounts.get(user_id, (0, {}))
+    source_count = sources.get(ip, 0)
+    if (
+        count >= LOGIN_SUCCESS_ACCOUNT_LIMIT
+        or source_count >= LOGIN_SUCCESS_SOURCE_LIMIT
+    ):
         return False
-    state.portal_audit_windows[key] = (window, count + 1)
+    sources[ip] = source_count + 1
+    accounts[user_id] = (count + 1, sources)
+    return True
+
+
+async def _security_event(request, action, status, *, actor_id=None, admin=False):
+    """Record security events without logging user-provided values.
+
+    Denials have a global per-category cap with an overflow marker. Successful
+    sign-in is separately admitted by verified identity and IP, and must persist
+    its own audit row (never use a shared success quota).
+    """
     try:
-        if count == AUDIT_EVENT_LIMIT:
-            await _access(request).record_security_event(
-                "portal_audit_limited", "denied"
-            )
-            return False
+        if status == "denied":
+            state = request.app.state
+            if not hasattr(state, "portal_audit_windows"):
+                state.portal_audit_windows = {}
+            window = int(_audit_clock() // AUDIT_WINDOW_SECONDS)
+            key = (action, status)
+            previous, count = state.portal_audit_windows.get(key, (window, 0))
+            count = count if previous == window else 0
+            if count > AUDIT_EVENT_LIMIT:
+                return False
+            state.portal_audit_windows[key] = (window, count + 1)
+            if count == AUDIT_EVENT_LIMIT:
+                await _access(request).record_security_event(
+                    "portal_audit_limited", "denied"
+                )
+                return False
         await _access(request).record_security_event(
             action, status, actor_id=actor_id, admin=admin
         )
         return True
     except SQLAlchemyError:
-        # SQLAlchemy errors may contain statement parameters; never log them here.
+        # Statement parameters may contain secrets; never log the exception.
         logger.warning("Portal security audit write failed")
         return False
 
@@ -297,6 +328,9 @@ async def _authenticate(request, guard, username, password, ip):
         if locked:
             await _security_event(request, "portal_login_lock", "denied")
         return _login(request, _language(*AUTH_ERROR), 401)
+    if not _admit_verified_login(request, user.id, ip):
+        await _security_event(request, "portal_login_rate", "denied", actor_id=user.id)
+        return _login(request, _language(*AUTH_ERROR), 429)
     if not await _security_event(request, "portal_login", "success", actor_id=user.id):
         return _login(request, _language(*FORM_ERROR), 503)
     guard.reset(username, ip)

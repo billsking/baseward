@@ -305,6 +305,7 @@ class AccessService:
         if action not in {
             "portal_login",
             "portal_login_lock",
+            "portal_login_rate",
             "portal_password_denied",
             "portal_access_denied",
             "access_admin_denied",
