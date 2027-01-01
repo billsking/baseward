@@ -1102,7 +1102,7 @@ async def test_personal_principal_cannot_use_configured_join_route(join_env):
     assert error_payload(exc_info.value)["error"]["code"] == "JOIN_ROUTE_DENIED"
     assert not join_env["left_engine"].left_calls
     assert not join_env["right_engine"].right_calls
-    async with join_env["services"].session_factory() as session:
-        from sqlalchemy import select
-        audit = (await session.scalars(select(AuditLog))).all()
-        assert any(row.request_id == error_payload(exc_info.value)["request_id"] for row in audit)
+    error = error_payload(exc_info.value)["error"]
+    audit = await join_env["services"].audit.get(error["request_id"])
+    assert audit is not None and audit.status == "denied"
+    assert not await join_env["services"].audit.join_legs(error["request_id"])

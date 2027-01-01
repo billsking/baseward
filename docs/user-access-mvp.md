@@ -12,8 +12,8 @@ a newly issued user token never receives a write, exchange, SQL export credentia
 or unmasked export capability. The current user, grant, token and source identity
 are checked at authentication. Revocation prevents subsequent authenticated
 requests; it cannot magically cancel a database statement already dispatched.
-Do not claim that an unintegrated concurrent cross-source query feature has been
-verified. That feature needs grant revalidation before each batch when integrated.
+The integrated cross-source query feature is restricted to administrator-issued route-bound
+tokens and eligible short credentials. Personal tokens cannot use it.
 
 Legacy token labels are not account identifiers; do not automatically link same-name
 tokens. The additive 025 migration uses the model-based schema path for SQLite
