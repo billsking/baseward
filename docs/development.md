@@ -34,6 +34,13 @@ pytest -q -m integration
 
 The fixtures create a `dbgw_test_<random>` management database and upstream database for each test and drop them afterwards; they never connect to or modify other databases. Multi-database cases create a second upstream database and add it to the datasource's accessible-databases list.
 
+The fixture pins the management store to the temporary database even if `GATEWAY_DB_URL`
+is set. It tracks successful creates and attempts every drop in reverse order. Ordinary pytest
+logs drop failures for the main management and business database pair. To treat these as
+errors during a targeted run, add `-o strict_database_cleanup=true`. The compatibility
+command enables this automatically. Additional database and engine disposal failures remain
+fatal in both modes.
+
 ### Browser form tests (real Chromium)
 
 `tests/browser/` uses Playwright to render the admin templates and run `app/static/*.js` in real Chromium (no MySQL needed; tests skip silently without the `playwright` package or browser binary, so CI has a dedicated `browser-tests` job that installs Chromium and runs them):

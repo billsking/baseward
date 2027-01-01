@@ -6,8 +6,6 @@ import json
 from contextlib import asynccontextmanager
 
 import pytest
-from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.db.models import DataSource
 from app.tokens.scope import TokenScope
@@ -16,6 +14,7 @@ from tests.integration.conftest import (
     business_engine,
     call_tool,
     mcp_session,
+    temporary_upstream,
 )
 
 pytestmark = pytest.mark.integration
@@ -617,45 +616,27 @@ async def test_connection_error_is_generic(env):
 async def _report_database(env, rows: list[tuple[int, str]]):
     """Create a second upstream database with a same-named users table but different row count; drop it when the test ends."""
     name = f"{env.biz_db}_rep"
-    engine = create_async_engine(
-        URL.create(
-            "mysql+aiomysql",
-            username=env.db_user,
-            password=env.db_password,
-            host=env.db_host,
-            port=env.db_port,
-            query={"charset": "utf8mb4"},
-        ),
-        connect_args={"connect_timeout": 5},
-    )
-    async with engine.begin() as conn:
-        await conn.exec_driver_sql(
-            f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-        )
-        await conn.exec_driver_sql(
-            f"CREATE TABLE `{name}`.users ("
-            "id INT NOT NULL PRIMARY KEY, "
-            "phone VARCHAR(32) NULL COMMENT '手机号'"
-            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户信息'"
-        )
-        await conn.exec_driver_sql(
-            f"CREATE TABLE `{name}`.coupons ("
-            "id INT NOT NULL PRIMARY KEY, amount DECIMAL(10,2) NOT NULL"
-            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='优惠券'"
-        )
-        if rows:
-            placeholders = ",".join(["(%s,%s)"] * len(rows))
-            params = tuple(value for row in rows for value in row)
-            await conn.exec_driver_sql(
-                f"INSERT INTO `{name}`.users (id, phone) VALUES {placeholders}",
-                params,
-            )
-    try:
-        yield name
-    finally:
+    async with temporary_upstream(env, name) as engine:
         async with engine.begin() as conn:
-            await conn.exec_driver_sql(f"DROP DATABASE IF EXISTS `{name}`")
-        await engine.dispose()
+            await conn.exec_driver_sql(
+                f"CREATE TABLE `{name}`.users ("
+                "id INT NOT NULL PRIMARY KEY, "
+                "phone VARCHAR(32) NULL COMMENT '手机号'"
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户信息'"
+            )
+            await conn.exec_driver_sql(
+                f"CREATE TABLE `{name}`.coupons ("
+                "id INT NOT NULL PRIMARY KEY, amount DECIMAL(10,2) NOT NULL"
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='优惠券'"
+            )
+            if rows:
+                placeholders = ",".join(["(%s,%s)"] * len(rows))
+                params = tuple(value for row in rows for value in row)
+                await conn.exec_driver_sql(
+                    f"INSERT INTO `{name}`.users (id, phone) VALUES {placeholders}",
+                    params,
+                )
+        yield name
 
 
 def _multi_db_payload(env, report_db: str) -> dict:

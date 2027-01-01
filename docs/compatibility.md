@@ -219,6 +219,14 @@ The command preserves pytest's nonzero exit codes. If pytest returns 0 with an i
 run, the command exits 1. Ordinary pytest can still succeed with database tests skipped
 when `.env.test` is missing.
 
+**Temporary database cleanup.** The strict command treats a failed drop as a test error.
+If both databases for one fixture fail to drop, the local diagnostic lists both names and
+exception types, and the summary counts one teardown error. That test contributes no pass
+to the compatibility count, even if pytest reports a successful test body. Inspect the
+named databases on the disposable instance, resolve the cleanup issue, then rerun. A new
+run uses new names and will not remove databases from a previous run. Keep secrets out of
+`TEST_DB_PREFIX`, which is visible in the names.
+
 The nightly and manual [Engine Compatibility Matrix](../.github/workflows/compat.yml) prepares
 MariaDB 11.8, MySQL 8.4, TiDB v8.5.0 and OceanBase CE 4.4.2.1 on separate runners using
 `scripts/wait_mysql.py`. Each selected job records the image, commit, outcome and counts.

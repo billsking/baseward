@@ -34,6 +34,8 @@ pytest -q -m integration
 
 夹具会为每个测试创建 `dbgw_test_<随机>` 管理库和业务库，结束后删除；不会连接或修改其他库。多库用例另建第二个业务库，并把它加入数据源的可访问库清单。
 
+即使环境中设置了 `GATEWAY_DB_URL`，夹具也会使用本次创建的临时管理库。夹具只登记建库成功的库，清理时按逆序逐个尝试。普通 pytest 对主夹具的管理库和业务库删除失败保留日志记录。单独调试时可加 `-o strict_database_cleanup=true` 将这些失败计为错误，兼容性验收命令会自动启用此项。两种模式下，额外库清理失败或引擎释放失败都会使测试失败。
+
 ### 浏览器表单测试（真实 Chromium）
 
 `tests/browser/` 使用 Playwright 驱动真实 Chromium 渲染本地模板并执行 `app/static/*.js`（不需要 MySQL，但缺 `playwright` 包或浏览器二进制时会被跳过，因此 CI 单独设有 `browser-tests` 任务强制安装并执行）：

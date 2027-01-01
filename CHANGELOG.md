@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Require a complete integration run for the engine compatibility matrix. Run
   `python scripts/verify_compat.py` locally to apply the same checks. Selected jobs
   report test counts, and an unknown manual engine filter now fails the workflow.
+  Failed temporary database cleanup blocks verification. Fixtures track successful
+  creates and ignore an ambient `GATEWAY_DB_URL` when opening the test management store.
 
 ### Added
 

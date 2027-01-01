@@ -34,6 +34,11 @@ from app.config import Settings
 from app.main import create_app
 from app.netallow import EXPORT_ALLOW_KEY, IpAllowlist
 from app.tokens.scope import TokenScope
+from tests.integration.databases import (
+    create_database as _create_database,  # noqa: F401 - used by bench_export
+    drop_databases as _drop_databases,  # noqa: F401 - used by bench_export
+    temporary_engine,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -174,11 +179,20 @@ def _url(config: dict[str, Any], database: str | None = None) -> URL:
     )
 
 
-async def _create_database(engine, name: str) -> None:
-    async with engine.begin() as conn:
-        await conn.exec_driver_sql(
-            f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-        )
+def pytest_addoption(parser):
+    parser.addini(
+        "strict_database_cleanup",
+        "Fail the integration fixture on temporary database cleanup errors",
+        type="bool",
+        default=False,
+    )
+
+
+@pytest.fixture(scope="session")
+def strict_database_cleanup(pytestconfig) -> bool:
+    strict = pytestconfig.getini("strict_database_cleanup")
+    logger.info("Temporary database cleanup mode: %s", "strict" if strict else "best effort")
+    return strict
 
 
 async def _seed_business_database(engine, biz_db: str) -> None:
@@ -194,15 +208,6 @@ async def _seed_business_database(engine, biz_db: str) -> None:
             "INSERT INTO orders (id, user_id, order_no, amount) VALUES (%s, %s, %s, %s)",
             ORDERS,
         )
-
-
-async def _drop_databases(engine, names: list[str]) -> None:
-    for name in names:
-        try:
-            async with engine.begin() as conn:
-                await conn.exec_driver_sql(f"DROP DATABASE IF EXISTS `{name}`")
-        except Exception:  # noqa: BLE001 - log cleanup failures without masking the test result
-            logger.exception("清理临时数据库失败：%s", name)
 
 
 @pytest.fixture
@@ -223,7 +228,7 @@ async def sse_lifecycle():
 
 
 @pytest.fixture
-async def env(test_config, sse_lifecycle) -> GatewayEnv:
+async def env(test_config, sse_lifecycle, strict_database_cleanup) -> GatewayEnv:
     config = test_config
     suffix = secrets.token_hex(4)
     prefix = config["prefix"][:36]
@@ -233,25 +238,18 @@ async def env(test_config, sse_lifecycle) -> GatewayEnv:
     admin_engine = create_async_engine(
         _url(config), pool_pre_ping=True, connect_args={"connect_timeout": 5}
     )
-    created: list[str] = []
-    try:
-        async with admin_engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-        await _create_database(admin_engine, mgmt_db)
-        created.append(mgmt_db)
-        await _create_database(admin_engine, biz_db)
-        created.append(biz_db)
-
+    async with temporary_engine(
+        admin_engine, [mgmt_db, biz_db], strict=strict_database_cleanup
+    ):
         biz_engine = create_async_engine(
             _url(config, biz_db), connect_args={"connect_timeout": 5}
         )
-        try:
+        async with temporary_engine(biz_engine):
             await _seed_business_database(biz_engine, biz_db)
-        finally:
-            await biz_engine.dispose()
 
         settings = Settings(
             _env_file=None,
+            db_url=None,  # Never let an ambient GATEWAY_DB_URL override this test's database.
             master_key=base64.b64encode(b"t" * 32).decode("ascii"),
             admin_user=config["admin_user"],
             admin_password=config["admin_password"],
@@ -295,9 +293,6 @@ async def env(test_config, sse_lifecycle) -> GatewayEnv:
                     db_user=config["user"],
                     db_password=config["password"],
                 )
-    finally:
-        await _drop_databases(admin_engine, list(reversed(created)))
-        await admin_engine.dispose()
 
 
 def _engine_for(env: GatewayEnv, database: str | None = None):
@@ -313,6 +308,10 @@ def _engine_for(env: GatewayEnv, database: str | None = None):
         ),
         connect_args={"connect_timeout": 5},
     )
+
+
+def temporary_upstream(env: GatewayEnv, *names: str):
+    return temporary_engine(_engine_for(env), names)
 
 
 async def expire_credential(env: GatewayEnv, account: str) -> None:
@@ -342,14 +341,8 @@ async def extra_database(
     rows provide only (id, phone) and leave other columns empty; extra_sql creates schema differences between databases.
     """
     name = f"{env.biz_db}_{suffix}"
-    admin = _engine_for(env)
-    try:
-        async with admin.begin() as conn:
-            await conn.exec_driver_sql(
-                f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-            )
-        engine = _engine_for(env, name)
-        try:
+    async with temporary_upstream(env, name):
+        async with temporary_engine(_engine_for(env, name)) as engine:
             async with engine.begin() as conn:
                 await conn.exec_driver_sql(USERS_DDL)
                 if extra_sql:
@@ -360,15 +353,7 @@ async def extra_database(
                         "VALUES (%s, %s, NULL, NULL, NULL)",
                         row,
                     )
-        finally:
-            await engine.dispose()
         yield name
-    finally:
-        try:
-            async with admin.begin() as conn:
-                await conn.exec_driver_sql(f"DROP DATABASE IF EXISTS `{name}`")
-        finally:
-            await admin.dispose()
 
 
 async def create_datasource(

@@ -127,6 +127,35 @@ def test_failed_teardown_does_not_count_as_a_pass(run_compat):
     assert "passed=0 failed=0 errors=1" in counts
 
 
+def test_strict_entry_enables_database_cleanup_errors(run_compat, tmp_path):
+    # Use the real pytest setting and fixture. Unknown -o names are silently ignored.
+    (tmp_path / "tests/integration/conftest.py").write_text(
+        f"import sys\nsys.path.insert(0, {str(ROOT)!r})\n"
+        "from tests.integration.conftest import pytest_addoption, strict_database_cleanup\n",
+        encoding="utf-8",
+    )
+    result, counts = run_compat("""
+import asyncio
+from tests.integration.databases import temporary_engine
+from tests.unit.test_temporary_databases import FakeEngine
+
+@pytest.fixture
+def engine(strict_database_cleanup):
+    yield
+    async def cleanup():
+        async with temporary_engine(FakeEngine(blocked=["mine"]), ["mine"], strict=strict_database_cleanup):
+            pass
+    asyncio.run(cleanup())
+
+def test_first(engine): pass
+""")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "cleanup failed for mine" in result.stdout
+    assert "private driver detail" not in result.stdout + result.stderr
+    assert "passed=0 failed=0 errors=1" in counts
+    assert "mine" not in counts
+
+
 @pytest.mark.parametrize(("source", "code"), [("", 5), ("def test_first(): pass", 1)])
 def test_output_failure_preserves_pytest_errors(run_compat, tmp_path, source, code):
     (tmp_path / "github-output").mkdir()

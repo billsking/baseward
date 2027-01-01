@@ -77,7 +77,18 @@ def main() -> int:
         parser.error("unset PYTEST_ADDOPTS to verify the full integration suite")
 
     run = CompatibilityRun()
-    status = pytest.main(["-q", "-o", "addopts=", str(SUITE)], plugins=[run])
+    status = pytest.main(
+        [
+            "-q",
+            "--tb=short",
+            "-o",
+            "addopts=",
+            "-o",
+            "strict_database_cleanup=true",
+            str(SUITE),
+        ],
+        plugins=[run],
+    )
     counts = run.counts()
     print(f"Engine compatibility: {counts}")
     if output := os.environ.get("GITHUB_OUTPUT"):
