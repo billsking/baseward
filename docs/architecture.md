@@ -17,6 +17,9 @@ app/
                      # admin account management (admin_accounts.py), Bearer auth (mcp_auth.py), login guard
   policy/engine.py   # SQL AST default-deny policy engine
   policy/scope.py    # token table/column authorization checks and SELECT * rewriting
+  query/join_plan.py
+  query/join.py
+  mcp/join.py
   query/pipeline.py  # read orchestration shared by MCP and the export channel (policy/scope/masking/audit)
                      # plus write orchestration
   masking/           # automatic/manual rules, AST masking plan and column lineage
@@ -29,13 +32,16 @@ app/
   mysql/             # MySQL wire-protocol export proxy (handshake, sessions, streaming, prepared cursors, quotas)
   audit/             # audit write/query/retention cleanup (fail-closed)
   aireport/          # AI audit reports: local aggregation, OpenAI-compatible client, cron schedule, Markdown sanitization
-  mcp/               # FastMCP tools, execution pipeline, admission limits (limits.py) and metadata search (introspect.py)
+  mcp/               # FastMCP tools, execution pipeline, admission limits (limits.py),
+                     # cross-instance join adapter and audit lifecycle (join.py), metadata search (introspect.py)
   admin/             # admin routes (admins, datasources, tokens, credentials, reports, settings, auth),
                      # one-time plaintext cookies (onetime.py), templates and local static assets
 migrations/          # 001 init / 002 export / 003 source IP / 004 setting length / 005 multi-DB / 006 actor /
                      # 007 exchange / 008 token lifecycle / 009 credential kind / 010 AI report / 011 setting 4096 /
                      # 012 credential lifetime / 013 multiple source IPs / 014 unmasked export / 015-017 admin MFA & device trust /
-                     # 018 admin RBAC and datasource TLS columns
+                     # 018 admin RBAC and datasource TLS columns, 019 database remarks,
+                     # 020-021 token scope history/version, 022 join audit legs,
+                     # 023 token route subject, 024 join attempted batches
 docker-compose.yml       # standard deployment compose file
 docker-compose.demo.yml  # zero-config one-click demo (project name baseward-demo, bundled MySQL 8.0 + sample data)
 scripts/

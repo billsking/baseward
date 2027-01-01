@@ -197,6 +197,13 @@ Minimum requirements:
 6. **Audit**: Treat the audit store as sensitive data, restrict access and encrypt backups; set the retention period to your compliance requirements.
 7. **Upgrades**: Back up the management database before upgrading; after upgrading, check the migration version and `healthz`.
 
+## 5.1 Cross-instance join query (opt-in, disabled by default)
+
+- `GATEWAY_MCP_JOIN_ENABLED` is off by default. When enabled, only explicit `GATEWAY_MCP_JOIN_ROUTES` entries are allowed (token identity binding via token ID + non-reusable `route_subject_id`, direction, both datasource/database/table/key tuples and the right target host/port); wildcards and implicit reverse direction are rejected, and a route grants no read access by itself. Legacy `token_ids`-only routes fail startup, and a token recreated after deletion in SQLite never inherits an old route.
+- Left key values are sent as bound parameters into the right database query and may appear in right-side database logs; that is the inherent boundary of the cross-instance data flow. The left SQL is stored in the controlled audit field; the right side keeps only the parameterized template and per-batch key counts, never key values, returned data or connection strings.
+- Both sides must be explicitly authorized and pass table/column/masking checks; hidden keys are validated exactly like visible columns. The right key must have a complete single-column unique index, a matching signed `INT`/`BIGINT` type, and no masking rule. Credentials, route target, source enabled state, database exposure, grants and masking rules are re-checked before every right batch, after the right connection is acquired and its session initialized and before the batch's business SQL, and before returning; any change fails with `JOIN_ACCESS_CHANGED`. A residual concurrent-change window between a successful check and statement commit cannot be fully eliminated.
+- Joins are bounded by one absolute total deadline from admission to terminal audit, a left/final row cap, a work-byte accounting budget (not a strict process RSS limit) and a byte budget for the actual tool-result JSON text. Timeouts or cancellation stop later batches, issue a time-limited `KILL QUERY` on the current connection, discard unread connections, and then run a separate short cleanup/failure-audit path. Failures, throttling, denials and cancellation never return partial rows or export credentials; failure audit keeps each side's real status plus completed and attempted batch counts.
+
 ## 6. Security invariants
 
 Breaking any of the following behaviors is treated as a security vulnerability:

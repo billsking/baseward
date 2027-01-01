@@ -78,6 +78,7 @@ STATUS_LABELS = {
     "error": "audit.status.error",
     "failed": "audit.status.failed",
     "interrupted": "audit.status.interrupted",
+    "skipped": "audit.status.skipped",
 }
 
 EVENT_LABELS = {

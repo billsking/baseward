@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import DDL, UniqueConstraint, event, func, inspect, insert, select
+from sqlalchemy import DDL, UniqueConstraint, event, func, inspect, insert, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
@@ -25,7 +25,7 @@ from app.clock import utcnow
 from app.config import Settings
 from app.db.models import AdminUser, Base, SystemSetting
 from app.errors import ConfigError, DatabaseUnavailable
-from app.security.crypto import hash_password
+from app.security.crypto import generate_route_subject_id, hash_password
 
 logger = logging.getLogger(__name__)
 
@@ -144,14 +144,17 @@ async def _create_schema_from_models(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         added = await conn.run_sync(_add_missing_columns)
+        backfilled_subjects = await conn.run_sync(_backfill_route_subject_ids)
         added_indexes = await conn.run_sync(_add_missing_indexes)
         widened = await conn.run_sync(_widen_string_columns)
         added_uniques = await conn.run_sync(_add_missing_unique_constraints)
         seeded = await _seed_retention_default(conn)
     logger.info(
-        "管理库表结构检查完成（%s）：缺失列 %s，缺失索引 %s，扩宽列 %s，补齐唯一约束 %s，保留期默认值%s",
+        "管理库表结构检查完成（%s）：缺失列 %s，补齐路由标识 %s，缺失索引 %s，扩宽列 %s，"
+        "补齐唯一约束 %s，保留期默认值%s",
         engine.dialect.name,
         ", ".join(added) or "无",
+        backfilled_subjects,
         ", ".join(added_indexes) or "无",
         ", ".join(widened) or "无",
         ", ".join(added_uniques) or "无",
@@ -265,7 +268,15 @@ def _add_missing_columns(conn: Connection) -> list[str]:
         for column in table.columns:
             if column.name in present:
                 continue
-            definition = CreateColumn(column).compile(dialect=conn.dialect)
+            if table.name == "api_token" and column.name == "route_subject_id":
+                # Existing rows need a temporary nullable column; the unique values are backfilled
+                # immediately afterwards and new inserts always supply a value.
+                definition = (
+                    f"{preparer.quote(column.name)} "
+                    f"{column.type.compile(dialect=conn.dialect)} NULL"
+                )
+            else:
+                definition = CreateColumn(column).compile(dialect=conn.dialect)
             conn.execute(
                 DDL(
                     f"ALTER TABLE {preparer.quote(table.name)} ADD COLUMN {definition}"
@@ -273,6 +284,49 @@ def _add_missing_columns(conn: Connection) -> list[str]:
             )
             added.append(f"{table.name}.{column.name}")
     return added
+
+
+def _backfill_route_subject_ids(conn: Connection) -> str:
+    """Fill non-reusable route subjects for tokens created before the column existed."""
+    inspector = inspect(conn)
+    if "api_token" not in set(inspector.get_table_names()):
+        return "无"
+    present = {column["name"] for column in inspector.get_columns("api_token")}
+    if "route_subject_id" not in present:
+        return "无"
+    rows = conn.execute(
+        text(
+            "SELECT id, route_subject_id FROM api_token "
+            "WHERE route_subject_id IS NULL OR route_subject_id = ''"
+        )
+    ).all()
+    if not rows:
+        return "无"
+    existing = {
+        value
+        for value in conn.execute(
+            text(
+                "SELECT route_subject_id FROM api_token "
+                "WHERE route_subject_id IS NOT NULL AND route_subject_id <> ''"
+            )
+        ).scalars()
+    }
+    count = 0
+    for token_id, _current in rows:
+        candidate = generate_route_subject_id()
+        while candidate in existing:
+            candidate = generate_route_subject_id()
+        existing.add(candidate)
+        conn.execute(
+            text("UPDATE api_token SET route_subject_id = :subject WHERE id = :id"),
+            {"subject": candidate, "id": token_id},
+        )
+        count += 1
+    if conn.dialect.name == "postgresql":
+        conn.execute(
+            DDL("ALTER TABLE api_token ALTER COLUMN route_subject_id SET NOT NULL")
+        )
+    return str(count)
 
 
 def _add_missing_indexes(conn: Connection) -> list[str]:

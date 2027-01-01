@@ -157,7 +157,7 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 
 | Capability | What it does |
 |---|---|
-| Five MCP tools | `list_datasources`, `describe_datasource`, `search_objects`, `execute_sql`, `issue_export_credential` |
+| Five MCP tools (optional sixth) | `list_datasources`, `describe_datasource`, `search_objects`, `execute_sql`, `issue_export_credential`; the opt-in `join_query` adds restricted single-key joins across two datasources |
 | Token scopes | Datasource → database → table → column. Grants stay within exposed databases. A selected datasource can have no table access. Column restrictions rewrite `SELECT *` to allowed fields. |
 | [Review grants before saving](docs/admin-ui.md) | Preview columns, compare added and removed grants, and simulate MCP policy decisions and masking without executing the submitted SQL. |
 | SQL policy | AST default deny: DDL, `GRANT`, `CALL`, multi-statement, locking reads, `INTO OUTFILE`, executable comments (`/*! ... */`), and writes without `WHERE` (always-true predicates included); subqueries in `UPDATE`/`DELETE` join predicates are scope-checked |
@@ -183,6 +183,7 @@ docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard dem
 | `search_objects` | Keyword search over table/column names and comments |
 | `execute_sql` | Run a single statement under policy, scope and masking |
 | `issue_export_credential` | Exchange a `SELECT` for a short-lived MySQL credential |
+| `join_query` | Disabled by default; with explicit routes, joins two datasources on one restricted key and returns a masked small result |
 
 Tool schemas, authorization rules and error codes: [docs/mcp-tools.md](docs/mcp-tools.md). Export protocol: [docs/export-credential.md](docs/export-credential.md).
 

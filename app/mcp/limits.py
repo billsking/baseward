@@ -93,3 +93,50 @@ class McpLimiter:
     @property
     def active(self) -> int:
         return self._active
+
+
+class JoinLimiter:
+    """Dedicated process-wide concurrency cap for cross-instance join calls.
+
+    Every token may run at most one join at a time on top of the global cap; admission is
+    immediate and never queues. Counters are plain integers mutated without awaits.
+    """
+
+    def __init__(self, max_concurrent: int, max_per_token: int = 1) -> None:
+        self._max_concurrent = int(max_concurrent)
+        self._max_per_token = int(max_per_token)
+        self._active = 0
+        self._active_by_token: dict[int, int] = {}
+
+    def try_acquire(self, token_id: int) -> LimitRejection | None:
+        if (
+            self._max_per_token > 0
+            and self._active_by_token.get(token_id, 0) >= self._max_per_token
+        ):
+            return LimitRejection(
+                TOO_MANY_CONCURRENT,
+                "error.too_many_concurrent_join_token",
+                self._max_per_token,
+            )
+        if self._active >= self._max_concurrent:
+            return LimitRejection(
+                TOO_MANY_CONCURRENT,
+                "error.too_many_concurrent_join",
+                self._max_concurrent,
+            )
+        self._active += 1
+        self._active_by_token[token_id] = self._active_by_token.get(token_id, 0) + 1
+        return None
+
+    def release(self, token_id: int) -> None:
+        if self._active > 0:
+            self._active -= 1
+        current = self._active_by_token.get(token_id, 0)
+        if current <= 1:
+            self._active_by_token.pop(token_id, None)
+        else:
+            self._active_by_token[token_id] = current - 1
+
+    @property
+    def active(self) -> int:
+        return self._active

@@ -833,3 +833,4 @@ pre.report-content {
 .admin-password-reset summary::-webkit-details-marker { display: none; }
 .admin-password-reset[open] summary { margin-bottom: 8px; }
 .admin-password-reset form { min-width: 230px; margin-top: 6px; }
+.join-sources { display: inline-block; max-width: 28ch; white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }

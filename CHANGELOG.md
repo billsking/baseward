@@ -14,6 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add the opt-in cross-instance `join_query` MCP tool (phase 1, disabled by default via
+  `GATEWAY_MCP_JOIN_ENABLED=false`). It joins one restricted single-table `SELECT` on the left
+  with one physical table from another datasource on the right using a same-typed unmasked
+  `INT`/`BIGINT` equality key and a complete single-column visible unique right index. Explicit
+  directional routes bind `token_bindings` (`token_id` plus non-reusable `route_subject_id`),
+  both datasources/databases/tables/keys, and the right target host/port (legacy `token_ids`-only
+  routes are rejected). Execution streams left rows with `LIMIT L+1`, sends deduplicated non-null
+  keys in parameterized `IN` batches, accounts work/result byte budgets, enforces masking per
+  side and re-validates credentials/grants/rules before each batch, after pooled connection
+  checkout and immediately before business SQL and returning. The overall deadline covers
+  preflight, metadata, queries, merge and final audit. Audit records one main `mcp_tool` row
+  plus two `audit_join_leg` rows (composite key `(audit_id, side)`, cascade cleanup) and supports
+  filtering by either source and report de-duplication. The management store adds migrations
+  `022_join_query.sql`, `023_token_route_subject.sql` and `024_join_leg_attempted_batches.sql`.
 - Protect token grant editing with an optimistic version check. Conflicting saves preserve the
   local draft, show the latest grant differences and require confirmation before saving on top of
   the newer version. Scope updates, the version bump and audit history still commit in one
@@ -28,6 +42,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Harden `join_query` review edges and revalidation performance: re-check token/short-credential
+  expiry after rule reloads; bound connection close/invalidate and post-timeout `KILL QUERY` to a
+  short cleanup timeout; reject incomplete key metadata (non-unique flag, sequence, visibility or
+  type declaration) with zero business reads; fold revalidation management queries into one session
+  and batched Core selects without reducing check items, drop redundant `USE` (planned SQL is fully
+  qualified) and avoid re-parsing the built left AST. Fix the benchmark worker queue consumption,
+  bypass the local system proxy by default (`trust_env=False`), reuse per-worker MCP sessions and
+  measure sustained mixed `SELECT 1` and RSS. The management store now also has migrations
+  `023_token_route_subject.sql` and `024_join_leg_attempted_batches.sql` (referenced above).
 - Restrict table and column pickers and grant import checks to exposed databases.
   Preserve the write policy of a legacy default database when saving its first remark.
 

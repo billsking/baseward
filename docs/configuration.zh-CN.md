@@ -52,6 +52,14 @@
 | `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` | 否 | `30` | 所有短期凭证的统一有效期（分钟，1-1440）：Agent 自动签发的导出账号、管理端签发的短期导出账号、`sc_` 换发凭证的缺省值；不得超过 `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` |
 | `GATEWAY_MCP_EXPORT_MAX_ACTIVE` | 否 | `3` | 同 Token + 数据源的在途自动凭证上限，超出时先撤销最旧的自动凭证；手工签发的凭证不受影响 |
 | `GATEWAY_EXCHANGE_MAX_TTL_MINUTES` | 否 | `60` | 换发请求可指定的有效期上限（分钟，1-1440）；不得小于 `GATEWAY_SHORT_CREDENTIAL_TTL_MINUTES` |
+| `GATEWAY_MCP_JOIN_ENABLED` | 否 | `false` | 跨实例连表 `join_query` 开关；启动时决定是否注册该工具（关闭时工具清单仍为五个） |
+| `GATEWAY_MCP_JOIN_ROUTES` | 否 | `[]` | JSON 数组，声明允许的方向。每条路由以 `token_bindings`（`[{token_id, route_subject_id}]`，后者取 Token 的不可复用 `api_token.route_subject_id`）绑定身份，并配置左右数据源 ID/库/表/键与右侧目标主机端口；不支持通配符或自动反向；仅含旧 `token_ids` 的路由会被拒绝，需要管理员重新绑定。启用时为空或结构错误会拒绝启动 |
+| `GATEWAY_MCP_JOIN_MAX_LEFT_ROWS` | 否 | `2000` | 左侧读取与最终输出行数上限；溢出时整个查询失败且不向右侧发批 |
+| `GATEWAY_MCP_JOIN_BATCH_SIZE` | 否 | `200` | 右侧每批键数上限，不得大于左侧行数上限；每批生成恰好 B 个占位符 |
+| `GATEWAY_MCP_JOIN_MAX_WORK_BYTES` | 否 | `8000000` | 单次关联中间数据计费预算（左行、键集合、右表、批缓冲与结果）；右侧按预算相关的小批次流式获取并立即记账，超限返回 `JOIN_LIMIT_EXCEEDED`。它是计费预算，不是严格的进程内存（RSS）上限 |
+| `GATEWAY_MCP_JOIN_MAX_RESULT_BYTES` | 否 | `2000000` | 工具结果 JSON 文本按实际 MCP `TextContent` 序列化后的 UTF-8 字节上限（与 FastMCP 使用同一实现，不是整条 MCP 传输消息） |
+| `GATEWAY_MCP_JOIN_TIMEOUT_SECONDS` | 否 | `30` | 从准入到终态审计的总预算（秒），以同一绝对截止时间约束预检、审计意图、等池、元数据、两侧读取、合并、收尾与终态审计；超时后进入独立的短时清理与失败审计路径 |
+| `GATEWAY_MCP_JOIN_MAX_CONCURRENT` | 否 | `4` | 单进程关联查询并发上限；另限制每 Token 同时 1 个 |
 | `GATEWAY_MCP_ALLOW_CIDRS` | 否 | 空 | MCP 入口来源白名单的首次引导值；同样在设置页维护。**与导出通道口径相反**：DB 和环境变量都没配过时不限制来源（升级不会挡掉已接入的调用方），配过之后白名单外一律 403 |
 | `GATEWAY_TRUSTED_PROXIES` | 否 | 空 | 逗号分隔的代理网段；只有 TCP 对端落在其中才采信 `X-Forwarded-For`，并自右向左取第一个非可信跳。直接对外暴露时留空，否则来源 IP 可被伪造 |
 

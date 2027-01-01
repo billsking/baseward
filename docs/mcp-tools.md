@@ -123,9 +123,30 @@ When you already know the result set will exceed the return limit, or that `exec
 - Do not write the returned password into code or configuration files; the script reads it from the `GATEWAY_EXPORT_PASSWORD` environment variable (see `sample_code`).
 - When the channel is not enabled or `ADVERTISE_HOST` is not configured, the call returns `EXPORT_UNAVAILABLE`; invalid parameters return `INVALID_ARGUMENT`.
 
+### join_query (cross-instance join, opt-in)
+
+When `GATEWAY_MCP_JOIN_ENABLED=true` and at least one route is configured in `GATEWAY_MCP_JOIN_ROUTES`, the tool list gains a sixth tool, `join_query`; when disabled the original five tools and contracts are unchanged. One call reads one physical table from each of two different datasources, joins on a single equality key, and returns the complete masked small result. Writes, plaintext mode, export credentials, custom right SQL, and client batch sizes are rejected. Routes bind both token ID and the non-reusable `route_subject_id` via `token_bindings`, so deleting and recreating a token never inherits an old route; legacy `token_ids`-only routes fail startup and must be rebound.
+
+```json
+{
+  "left": {"datasource": "orders-ro", "database": "trade",
+           "sql": "SELECT id FROM orders WHERE status = 'failed' ORDER BY id"},
+  "right": {"datasource": "members-ro", "database": "crm",
+            "table": "members", "columns": ["tier", "phone"]},
+  "join": {"type": "left", "left_key": "user_id", "right_key": "id"}
+}
+```
+
+- Exactly `left`, `right`, and `join` with no unknown fields; `database` defaults to the datasource default database and still requires authorization. Left SQL is at most 16 KiB and one single-table `SELECT` with distinct physical columns, a restricted `WHERE` (column-literal comparisons, `IS [NOT] NULL`, literal `IN` up to 200 items, `AND/OR`, parentheses), and physical-column `ORDER BY`; stars, aliases, expressions, functions, subqueries, joins, CTEs, set operations, aggregates, windows, locks, comment hints, `LIMIT/OFFSET`, and multiple statements are rejected. Each side allows at most 32 output columns.
+- `type` is `left` or `inner`; keys are physical columns of the same `INT` or `BIGINT` type with matching signedness, not covered by masking rules; the right key needs a complete single-column unique index (composite leading columns, prefix indexes, expression indexes and MySQL 8.0 invisible indexes are excluded; engines without `IS_VISIBLE` metadata fall back to the legacy semantics). An unprojected key is added as an internal projection and removed from the output by position; output columns are always left side first with `left.` / `right.` prefixes.
+- The gateway appends `LIMIT L+1` to the left query and streams 32 rows per batch; it drops NULLs, deduplicates keys in first-appearance order, and sends right batches with exactly B driver placeholders bound as parameters — key values never enter SQL text. An empty key set skips the right business SELECT while keeping both sides' authorization and audit. Unbounded large columns, a single row projected over 64 KiB, and row/work/result byte overflow fail with `JOIN_LIMIT_EXCEEDED` and return no partial rows or export credential. Right batches are streamed in small budget-aware chunks and charged immediately, stopping when the next row no longer fits; the work-byte budget is an accounting cap, not a strict process RSS limit. `MAX_RESULT_BYTES` limits the actual tool-result JSON text (the same indented serialization FastMCP sends), not the whole MCP transport message.
+- Consistency is `best_effort` (no cross-instance snapshot; batches may change between reads). Credentials, route targets, source enabled state, database exposure, grants, and masking rules are re-validated before every right batch, after the right connection is acquired and its session is initialized (`USE`), immediately before each batch's business SQL, and before returning; changes fail with `JOIN_ACCESS_CHANGED` and stop later batches. A residual concurrent-change window between a successful check and statement commit cannot be fully eliminated. All stages share one absolute total deadline (preflight, audit intent, pool waits, metadata, reads, merge, finalization and terminal audit); timeout enters a separate short cleanup/failure-audit path. Left key values are sent as query parameters to the right database.
+- Success responses contain `request_id/datasources/join_type/consistency/columns/rows/row_count/masked_columns/duration_ms/truncated/export`; an empty result still carries columns and `masked_columns`. Errors use `{"error":{"code","message","request_id"}}`; new codes are `JOIN_ROUTE_DENIED`, `JOIN_ACCESS_CHANGED`, `JOIN_KEY_UNSUPPORTED`, `JOIN_RESULT_INVALID`, and `JOIN_LIMIT_EXCEEDED`; parser failures map to `SQL_PARSE_ERROR`, management-store failures map to whitelisted codes, and no raw driver or parser text is exposed.
+- Audit uses one main row plus two legs: the main row records `event_type=mcp_tool`, `tool=join_query`, with single-source fields cleared; `audit_join_leg` has composite key `(audit_id, side)` with cascade cleanup and stores both sources, databases, tables, keys, SQL templates, row counts, completed batch counts, attempted batch counts, per-batch key counts, duration, per-side status, and failed stage; a later failure on one side does not erase a completed side's success status. The right leg stores only the parameterized template and per-batch key counts, never key values or returned data.
+
 ### Concurrency and rate limits
 
-All five tools go through the same admission control, including the metadata tools:
+All five tools go through the same admission control, including the metadata tools; when `join_query` is enabled it takes an additional dedicated join slot:
 
 - `GATEWAY_MCP_MAX_CONCURRENT` caps in-flight tool calls across the gateway.
 - `GATEWAY_MCP_MAX_CONCURRENT_PER_TOKEN` caps in-flight calls per token; `0` disables the per-token cap and leaves only the global one.
@@ -145,7 +166,7 @@ A call over a cap is rejected immediately with `TOO_MANY_CONCURRENT` or `RATE_LI
 
 ### Error codes
 
-`missing_token` / `invalid_token` (HTTP 401), `auth_unavailable` (HTTP 503), `INVALID_ARGUMENT`, `DATABASE_NOT_EXPOSED`, `DATABASE_DENIED`, `DATASOURCE_NOT_FOUND`, `DATASOURCE_AMBIGUOUS`, `DATASOURCE_DISABLED`, `DATASOURCE_DENIED`, `TABLE_DENIED`, `FIELD_DENIED`, `FIELDS_REQUIRED`, `FIELD_SCOPE_CHECK_FAILED`, `EMPTY_SQL`, `SQL_PARSE_ERROR`, `MULTI_STATEMENT`, `DDL_BLOCKED`, `UNSUPPORTED_STATEMENT`, `LOCKING_READ`, `INTO_OUTFILE`, `WRITE_ON_READONLY`, `NO_WHERE`, `QUERY_TIMEOUT`, `WRITE_LIMIT_EXCEEDED`, `RATE_LIMITED`, `TOO_MANY_CONCURRENT`, `EXPORT_UNAVAILABLE`, `CREDENTIAL_ISSUE_DENIED`, `AUDIT_UNAVAILABLE`, `DB_UNAVAILABLE`, `DB_ERROR`, `INTERNAL_ERROR`.
+`missing_token` / `invalid_token` (HTTP 401), `auth_unavailable` (HTTP 503), `INVALID_ARGUMENT`, `DATABASE_NOT_EXPOSED`, `DATABASE_DENIED`, `DATASOURCE_NOT_FOUND`, `DATASOURCE_AMBIGUOUS`, `DATASOURCE_DISABLED`, `DATASOURCE_DENIED`, `TABLE_DENIED`, `FIELD_DENIED`, `FIELDS_REQUIRED`, `FIELD_SCOPE_CHECK_FAILED`, `EMPTY_SQL`, `SQL_PARSE_ERROR`, `MULTI_STATEMENT`, `DDL_BLOCKED`, `UNSUPPORTED_STATEMENT`, `LOCKING_READ`, `INTO_OUTFILE`, `WRITE_ON_READONLY`, `NO_WHERE`, `QUERY_TIMEOUT`, `WRITE_LIMIT_EXCEEDED`, `RATE_LIMITED`, `TOO_MANY_CONCURRENT`, `EXPORT_UNAVAILABLE`, `JOIN_ROUTE_DENIED`, `JOIN_ACCESS_CHANGED`, `JOIN_KEY_UNSUPPORTED`, `JOIN_RESULT_INVALID`, `JOIN_LIMIT_EXCEEDED`, `CREDENTIAL_ISSUE_DENIED`, `AUDIT_UNAVAILABLE`, `DB_UNAVAILABLE`, `DB_ERROR`, `INTERNAL_ERROR`.
 
 `NO_WHERE` also covers UPDATE/DELETE whose `WHERE` is always true (for example `WHERE 1=1` or `WHERE TRUE`). `QUERY_TIMEOUT` means the statement exceeded `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` and was killed upstream. `WRITE_LIMIT_EXCEEDED` means the UPDATE/DELETE touched more than `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS` rows and was rolled back. `RATE_LIMITED` means the token spent its per-minute budget, and `TOO_MANY_CONCURRENT` means the gateway or the token already has the maximum number of calls in flight; both are transient and safe to retry after a short delay.
 

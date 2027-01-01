@@ -75,6 +75,11 @@ def generate_short_credential() -> str:
     return "sc_" + secrets.token_urlsafe(32)
 
 
+def generate_route_subject_id() -> str:
+    """Generate an unguessable, never-reused identity for join route bindings."""
+    return "rs_" + secrets.token_urlsafe(24)
+
+
 def hash_token(token: str) -> str:
     """Tokens are stored as SHA-256 hex."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()

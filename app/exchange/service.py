@@ -208,6 +208,8 @@ class ShortCredentialService:
                 token_kind="short",
                 bound_actor=actor,
                 short_prefix=row.credential_prefix,
+                short_credential_id=row.id,
+                route_subject_id=parent.route_subject_id,
             )
 
     async def revoke(self, credential_id: int, admin_username: str, client_ip: str) -> None:

@@ -23,6 +23,10 @@
 6. Run an `INSERT` against a read-only source and confirm it is denied and the audit status is `denied`.
 7. Query a table that has a `phone` column and confirm the results are masked; the request can be found in the audit records.
 
+## Cross-instance join query (opt-in)
+
+`join_query` is disabled by default. Before enabling `GATEWAY_MCP_JOIN_ENABLED=true`, configure at least one explicit route in `GATEWAY_MCP_JOIN_ROUTES` (each `token_bindings` entry binds the token ID together with the non-reusable `route_subject_id`, plus both datasource IDs, databases, tables, keys and the right target host/port; legacy `token_ids`-only routes fail startup and must be rebound); empty routes, non-positive budgets, a batch size above the left row limit or malformed structure fail startup. Pilot one direction, one database/table pair and one test token for at least 48 hours before widening. To roll back, disable the switch and remove pilot routes; the tool list returns to five and the `audit_join_leg` table plus historical audit rows are retained without destructive downgrade. Cross-instance key values appear in right-side database logs, so confirm the data-flow direction satisfies compliance requirements.
+
 ## Known limitations
 
 - MCP statements time out after `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` (default 30 seconds), and UPDATE/DELETE statements affecting more than `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS` (default 1000) are rolled back. Result row/byte caps truncate oversized responses, but **SELECT has no hard upstream row cap**: the gateway does not inject a `LIMIT`, so setting `max_execution_time` / `max_statement_time` on the upstream database is still recommended, along with monitoring the audit fields `duration_ms` and `row_count`.

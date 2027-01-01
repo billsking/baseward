@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import logging
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from pydantic import (
     Field,
@@ -65,6 +67,106 @@ def validate_health_interval(seconds: int) -> int:
             f"数据源健康检查间隔必须为 0（关闭）或 {HEALTH_INTERVAL_MIN_ACTIVE}-{HEALTH_INTERVAL_MAX} 秒"
         )
     return seconds
+
+
+def _join_name(value: object, label: str, limit: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} 必须是字符串")
+    text = value.strip()
+    if not text or len(text) > limit or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError(f"{label} 不合法")
+    if any(token in text for token in ("*", "%", chr(0), "`", ";")) or chr(92) in text:
+        raise ValueError(f"{label} 不允许通配符或 SQL 片段")
+    return text
+
+
+def _join_positive_int(value: object, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{label} 必须是正整数")
+    return value
+
+
+def _join_subject(value: object, label: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} 必须是字符串")
+    subject = value.strip()
+    if (
+        not subject
+        or len(subject) > 64
+        or any(ord(ch) < 33 or ord(ch) == 127 for ch in subject)
+    ):
+        raise ValueError(f"{label} 不合法")
+    return subject
+
+
+def _normalize_join_route(item: object, index: int) -> dict[str, Any]:
+    label = f"GATEWAY_MCP_JOIN_ROUTES[{index}]"
+    if not isinstance(item, dict):
+        raise ValueError(f"{label} 必须是对象")
+    if "token_ids" in item:
+        raise ValueError(
+            f"{label}.token_ids 已停用：请改用 token_bindings 重新绑定 Token ID 与 route_subject_id"
+        )
+    if set(item) != {"token_bindings", "left", "right"}:
+        raise ValueError(f"{label} 必须包含且仅包含 token_bindings、left、right")
+    raw_bindings = item.get("token_bindings")
+    if not isinstance(raw_bindings, list) or not raw_bindings:
+        raise ValueError(f"{label}.token_bindings 必须是非空对象数组")
+    token_bindings: list[dict[str, Any]] = []
+    seen_tokens: set[int] = set()
+    for binding in raw_bindings:
+        if not isinstance(binding, dict) or set(binding) != {"token_id", "route_subject_id"}:
+            raise ValueError(f"{label}.token_bindings 每项必须包含 token_id 与 route_subject_id")
+        token_id = _join_positive_int(
+            binding.get("token_id"), f"{label}.token_bindings.token_id"
+        )
+        if token_id in seen_tokens:
+            raise ValueError(f"{label}.token_bindings 的 token_id 不能重复")
+        seen_tokens.add(token_id)
+        token_bindings.append(
+            {
+                "token_id": token_id,
+                "route_subject_id": _join_subject(
+                    binding.get("route_subject_id"),
+                    f"{label}.token_bindings.route_subject_id",
+                ),
+            }
+        )
+
+    def endpoint(raw: object, side: str, right: bool) -> dict[str, Any]:
+        keys = {"datasource_id", "database", "table", "key"}
+        if right:
+            keys |= {"host", "port"}
+        if not isinstance(raw, dict) or set(raw) != keys:
+            raise ValueError(f"{label}.{side} 字段结构不正确")
+        result: dict[str, Any] = {
+            "datasource_id": _join_positive_int(raw.get("datasource_id"), f"{label}.{side}.datasource_id"),
+            "database": _join_name(raw.get("database"), f"{label}.{side}.database", 128),
+            "table": _join_name(raw.get("table"), f"{label}.{side}.table", 128),
+            "key": _join_name(raw.get("key"), f"{label}.{side}.key", 128),
+        }
+        if right:
+            host = raw.get("host")
+            if (
+                not isinstance(host, str)
+                or not host.strip()
+                or len(host.strip()) > 255
+                or any(ord(ch) < 33 or ord(ch) == 127 for ch in host.strip())
+                or any(token in host for token in ("*", "%", "?"))
+            ):
+                raise ValueError(f"{label}.right.host 不合法")
+            result["host"] = host.strip()
+            port = raw.get("port")
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                raise ValueError(f"{label}.right.port 必须是 1-65535")
+            result["port"] = port
+        return result
+
+    return {
+        "token_bindings": token_bindings,
+        "left": endpoint(item.get("left"), "left", False),
+        "right": endpoint(item.get("right"), "right", True),
+    }
 
 
 class Settings(BaseSettings):
@@ -156,6 +258,16 @@ class Settings(BaseSettings):
     mcp_max_concurrent_per_token: int = Field(default=4, ge=0, le=1000)
     mcp_rate_limit_per_minute: int = Field(default=120, ge=0, le=100_000)
     mcp_export_auto_issue: bool = True
+    # Cross-instance join query (phase 1): disabled by default. Routes are an explicit allowlist
+    # with no wildcards or implicit reverse direction; configuration errors fail startup.
+    mcp_join_enabled: bool = False
+    mcp_join_routes: Any = Field(default_factory=list)
+    mcp_join_max_left_rows: int = 2000
+    mcp_join_batch_size: int = 200
+    mcp_join_max_work_bytes: int = 8_000_000
+    mcp_join_max_result_bytes: int = 2_000_000
+    mcp_join_timeout_seconds: float = 30.0
+    mcp_join_max_concurrent: int = 4
     # One lifetime for every short-lived credential: auto-issued MCP export accounts and the sc_ exchange credentials.
     short_credential_ttl_minutes: int = Field(default=30, ge=1, le=1440)
     mcp_export_max_active: int = Field(default=3, ge=1, le=64)
@@ -185,6 +297,24 @@ class Settings(BaseSettings):
                 f"{describe_invalid_entries(invalid)}"
             )
         return value
+
+    @field_validator("mcp_join_routes", mode="before")
+    @classmethod
+    def _validate_join_routes(cls, value: object) -> list[dict[str, Any]]:
+        raw = value
+        if raw is None or raw == "":
+            raw = []
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("GATEWAY_MCP_JOIN_ROUTES 必须是 JSON 数组") from exc
+        if not isinstance(raw, list):
+            raise ValueError("GATEWAY_MCP_JOIN_ROUTES 必须是 JSON 数组")
+        normalized: list[dict[str, Any]] = []
+        for index, item in enumerate(raw):
+            normalized.append(_normalize_join_route(item, index))
+        return normalized
 
     @field_validator("mcp_language")
     @classmethod
@@ -286,6 +416,33 @@ class Settings(BaseSettings):
                 "已开启 MySQL 导出通道但 GATEWAY_MYSQL_EXPORT_ALLOW_CIDRS 为空；"
                 "管理端设置页也未保存过白名单时，所有导出连接都会被拒绝"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_join_settings(self) -> "Settings":
+        if not self.mcp_join_enabled:
+            return self
+        if not self.mcp_join_routes:
+            raise ConfigError(
+                "GATEWAY_MCP_JOIN_ENABLED=true 时必须配置至少一条 GATEWAY_MCP_JOIN_ROUTES"
+            )
+        for name, value in (
+            ("GATEWAY_MCP_JOIN_MAX_LEFT_ROWS", self.mcp_join_max_left_rows),
+            ("GATEWAY_MCP_JOIN_BATCH_SIZE", self.mcp_join_batch_size),
+            ("GATEWAY_MCP_JOIN_MAX_WORK_BYTES", self.mcp_join_max_work_bytes),
+            ("GATEWAY_MCP_JOIN_MAX_RESULT_BYTES", self.mcp_join_max_result_bytes),
+            ("GATEWAY_MCP_JOIN_TIMEOUT_SECONDS", self.mcp_join_timeout_seconds),
+            ("GATEWAY_MCP_JOIN_MAX_CONCURRENT", self.mcp_join_max_concurrent),
+        ):
+            if value <= 0:
+                raise ConfigError(f"{name} 必须为正数")
+        if self.mcp_join_batch_size > self.mcp_join_max_left_rows:
+            raise ConfigError(
+                "GATEWAY_MCP_JOIN_BATCH_SIZE 不能大于 GATEWAY_MCP_JOIN_MAX_LEFT_ROWS"
+            )
+        for route in self.mcp_join_routes:
+            if route["left"]["datasource_id"] == route["right"]["datasource_id"]:
+                raise ConfigError("GATEWAY_MCP_JOIN_ROUTES 的左右数据源必须不同")
         return self
 
     @model_validator(mode="after")

@@ -123,9 +123,30 @@
 - 不要把返回的密码写进代码或配置文件；脚本从 `GATEWAY_EXPORT_PASSWORD` 环境变量读取（见 `sample_code`）。
 - 通道未启用或未配置 `ADVERTISE_HOST` 时返回 `EXPORT_UNAVAILABLE`；参数非法返回 `INVALID_ARGUMENT`。
 
+### join_query（跨实例连表，可选开启）
+
+`GATEWAY_MCP_JOIN_ENABLED=true` 且配置至少一条 `GATEWAY_MCP_JOIN_ROUTES` 时，工具清单增加第六个工具 `join_query`；关闭时工具清单与原有五个工具不变。一次调用从两个不同数据源各读一张物理表，按单键等值关联并返回已脱敏的小结果；不支持写、明文、导出凭证、自定义右 SQL 或客户端批大小。路由以 `token_bindings` 同时绑定 Token ID 与不可复用的 `route_subject_id`，删除后重建的 Token 不会继承旧路由；仅含旧 `token_ids` 的配置会被拒绝启动，需重新绑定。
+
+```json
+{
+  "left": {"datasource": "orders-ro", "database": "trade",
+           "sql": "SELECT id FROM orders WHERE status = 'failed' ORDER BY id"},
+  "right": {"datasource": "members-ro", "database": "crm",
+            "table": "members", "columns": ["tier", "phone"]},
+  "join": {"type": "left", "left_key": "user_id", "right_key": "id"}
+}
+```
+
+- 三个对象必填且不接受未知字段；`database` 可省略取默认库，仍需授权。左侧 SQL 最多 16 KiB、一条单表 `SELECT`，仅允许不重复的物理列、受限 `WHERE`（比较、`IS [NOT] NULL`、字面量 `IN` ≤200 项、`AND/OR`、括号）与物理列 `ORDER BY`；拒绝星号、别名、表达式、函数、子查询、JOIN、CTE、集合运算、聚合、窗口、锁、注释/提示、`LIMIT/OFFSET` 和多语句。两侧输出列各最多 32。
+- 关联类型仅 `left` / `inner`；键必须是两侧同种且符号属性一致的 `INT` 或 `BIGINT` 物理列，未被脱敏规则覆盖，右侧键必须拥有完整的单列唯一索引（排除复合索引首列、前缀索引、表达式索引与 MySQL 8.0 不可见索引；引擎不支持 `IS_VISIBLE` 时退回旧元数据语义）。未投影的键由网关补入内部投影并在输出按位置移除；输出列固定先左后右并加 `left.`/`right.` 前缀。
+- 网关写入左侧 `LIMIT L+1` 并流式每批 32 行；按首次出现顺序去除 NULL 与重复键，右侧按批生成恰好 B 个驱动占位符绑定，键值不进入 SQL 文本。空键集跳过右侧业务查询但仍保留双侧授权与审计。单行投影超过 64 KiB、无界大字段、行数/处理预算/最终响应字节超限时明确返回 `JOIN_LIMIT_EXCEEDED`，不返回部分数据，也不签发导出凭证。右侧按剩余预算与元数据估算行宽分小块流式读取并立即记账，预算不足时停止继续获取；工作字节预算是计费上限，不等同于严格的进程内存上限。`MAX_RESULT_BYTES` 约束实际返回的工具结果 JSON 文本（与 FastMCP 相同的缩进序列化），不是完整 MCP 传输消息。
+- 一致性为 `best_effort`（无跨实例统一快照；核验通过到 SQL 提交之间仍存在无法完全消除的并发变化窗口）。凭证、路由目标、源启用、库暴露、授权与脱敏规则在每批发送前、取得右侧连接并完成会话初始化（`USE`）后、实际发送该批业务 SQL 之前，以及返回结果前都会重新核验；变化时返回 `JOIN_ACCESS_CHANGED` 并停止后续批次。所有阶段共用同一个总截止时间。左侧键会作为查询参数发送到右侧数据库。
+- 成功响应含 `request_id/datasources/join_type/consistency/columns/rows/row_count/masked_columns/duration_ms/truncated/export`，空结果仍带列名与 `masked_columns`；错误沿用 `{"error":{"code","message","request_id"}}`，新增错误码 `JOIN_ROUTE_DENIED`、`JOIN_ACCESS_CHANGED`、`JOIN_KEY_UNSUPPORTED`、`JOIN_RESULT_INVALID`、`JOIN_LIMIT_EXCEEDED`；解析器词法/语法异常返回 `SQL_PARSE_ERROR`，管理库异常映射为白名单错误码且不暴露底层文本。
+- 审计为一主两明细：主单 `event_type=mcp_tool`、`tool=join_query`、单源字段置空；`audit_join_leg` 以 `(audit_id, side)` 为主键并级联清理，保存两侧源、库、表、键、SQL 模板、行数、已完成批次数、已尝试批次数、每批键数量、耗时、各自状态与失败阶段；一侧完成后另一侧失败不会抹去已完成侧的成功状态。右侧审计只保存参数化模板和每批键数量，不保存键值或返回值。
+
 ### 并发与限流
 
-五个工具（包括元数据类工具）都经过同一套准入控制：
+五个工具（包括元数据类工具；开启 `join_query` 时为六个）都经过同一套准入控制，关联查询再额外占用专用并发名额：
 
 - `GATEWAY_MCP_MAX_CONCURRENT` 限制网关整体的在途工具调用数。
 - `GATEWAY_MCP_MAX_CONCURRENT_PER_TOKEN` 限制单个 Token 的在途调用数；`0` 表示不限制单 Token，只保留全局上限。
@@ -145,7 +166,7 @@
 
 ### 错误码
 
-`missing_token` / `invalid_token`（HTTP 401）、`auth_unavailable`（HTTP 503）、`INVALID_ARGUMENT`、`DATABASE_NOT_EXPOSED`、`DATABASE_DENIED`、`DATASOURCE_NOT_FOUND`、`DATASOURCE_AMBIGUOUS`、`DATASOURCE_DISABLED`、`DATASOURCE_DENIED`、`TABLE_DENIED`、`FIELD_DENIED`、`FIELDS_REQUIRED`、`FIELD_SCOPE_CHECK_FAILED`、`EMPTY_SQL`、`SQL_PARSE_ERROR`、`MULTI_STATEMENT`、`DDL_BLOCKED`、`UNSUPPORTED_STATEMENT`、`LOCKING_READ`、`INTO_OUTFILE`、`WRITE_ON_READONLY`、`NO_WHERE`、`QUERY_TIMEOUT`、`WRITE_LIMIT_EXCEEDED`、`RATE_LIMITED`、`TOO_MANY_CONCURRENT`、`EXPORT_UNAVAILABLE`、`CREDENTIAL_ISSUE_DENIED`、`AUDIT_UNAVAILABLE`、`DB_UNAVAILABLE`、`DB_ERROR`、`INTERNAL_ERROR`。
+`missing_token` / `invalid_token`（HTTP 401）、`auth_unavailable`（HTTP 503）、`INVALID_ARGUMENT`、`DATABASE_NOT_EXPOSED`、`DATABASE_DENIED`、`DATASOURCE_NOT_FOUND`、`DATASOURCE_AMBIGUOUS`、`DATASOURCE_DISABLED`、`DATASOURCE_DENIED`、`TABLE_DENIED`、`FIELD_DENIED`、`FIELDS_REQUIRED`、`FIELD_SCOPE_CHECK_FAILED`、`EMPTY_SQL`、`SQL_PARSE_ERROR`、`MULTI_STATEMENT`、`DDL_BLOCKED`、`UNSUPPORTED_STATEMENT`、`LOCKING_READ`、`INTO_OUTFILE`、`WRITE_ON_READONLY`、`NO_WHERE`、`QUERY_TIMEOUT`、`WRITE_LIMIT_EXCEEDED`、`RATE_LIMITED`、`TOO_MANY_CONCURRENT`、`EXPORT_UNAVAILABLE`、`JOIN_ROUTE_DENIED`、`JOIN_ACCESS_CHANGED`、`JOIN_KEY_UNSUPPORTED`、`JOIN_RESULT_INVALID`、`JOIN_LIMIT_EXCEEDED`、`CREDENTIAL_ISSUE_DENIED`、`AUDIT_UNAVAILABLE`、`DB_UNAVAILABLE`、`DB_ERROR`、`INTERNAL_ERROR`。
 
 `NO_WHERE` 同时覆盖 WHERE 恒真的 UPDATE/DELETE（如 `WHERE 1=1`、`WHERE TRUE`）。`QUERY_TIMEOUT` 表示语句超过 `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS` 并被上游 KILL；`WRITE_LIMIT_EXCEEDED` 表示 UPDATE/DELETE 影响行数超过 `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`，事务已回滚。`RATE_LIMITED` 表示当前 Token 用完了每分钟配额，`TOO_MANY_CONCURRENT` 表示网关或该 Token 的在途调用已达上限；两者都是瞬时错误，短暂等待后重试即可。
 

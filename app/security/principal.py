@@ -22,6 +22,13 @@ class Principal:
     # Set only for short-lived credentials: the actor is bound at exchange time, not per request.
     bound_actor: Actor | None = None
     short_prefix: str | None = None
+    # Optimistic-lock version of the normal token at authentication time; join_query compares it
+    # before every right batch so a mid-request grant change stops the query.
+    scope_version: int = 0
+    # Short-lived credential primary key (no prefix lookup needed for join revalidation).
+    short_credential_id: int | None = None
+    # Non-reusable token identity carried by normal tokens and their short-lived credentials.
+    route_subject_id: str = ""
 
 
 current_principal: ContextVar[Principal | None] = ContextVar("current_principal", default=None)

@@ -23,6 +23,10 @@
 6. 对只读源执行 `INSERT`，确认被拒绝且审计状态为 `denied`。
 7. 对含 `phone` 列的表执行查询，确认结果已脱敏；审计中可查到该请求。
 
+## 跨实例关联查询（可选）
+
+默认不启用 `join_query`。启用 `GATEWAY_MCP_JOIN_ENABLED=true` 前，必须在 `GATEWAY_MCP_JOIN_ROUTES` 中显式配置至少一条路由（`token_bindings` 同时绑定 Token ID 与不可复用的 `route_subject_id`，以及左右数据源 ID/库/表/键与右侧目标主机端口；旧的纯 `token_ids` 路由会被拒绝启动，需重新绑定）；空路由、非正预算、批大小超过左侧上限或结构错误都会拒绝启动。建议先在试点实例只开放一个方向、一对库表和指定测试 Token，观察至少 48 小时后再扩量；回滚时关闭开关并按需移除路由。关闭后工具清单回到五个，已有 `audit_join_leg` 表和历史审计保留，不做破坏性降级。跨实例键值会进入右侧数据库日志，需确认两侧数据流向符合合规要求。
+
 ## 已知限制
 
 - MCP 语句超过 `GATEWAY_MCP_QUERY_TIMEOUT_SECONDS`（默认 30 秒）会超时，UPDATE/DELETE 影响行数超过 `GATEWAY_MCP_WRITE_MAX_AFFECTED_ROWS`（默认 1000）会回滚。结果行数/字节上限会截断超限响应，但 **SELECT 没有上游硬行数上限**：网关不会注入 `LIMIT`，因此仍建议在业务库侧设置 `max_execution_time` / `max_statement_time`，并用审计的 `duration_ms`、`row_count` 监控。
