@@ -7,6 +7,8 @@ import importlib.util
 import os
 from pathlib import Path
 
+import pytest
+
 from app.config import Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +51,39 @@ def test_demo_partial_secrets_file_keeps_existing_master_key(tmp_path) -> None:
     values = mod.load_or_create_secrets(path)
     assert values["GATEWAY_MASTER_KEY"] == "custom-existing-master-key"
     assert values["GATEWAY_ADMIN_PASSWORD"]
+
+
+@pytest.mark.parametrize("blocked_attempts", [2, 5])
+def test_demo_atomic_replace_handles_windows_locks(tmp_path, monkeypatch, blocked_attempts):
+    mod = _load_module()
+    path = tmp_path / "demo-secrets.env"
+    previous = "GATEWAY_MASTER_KEY=existing-key\n"
+    path.write_text(previous, encoding="utf-8")
+    replace = os.replace
+    attempts = []
+
+    def locked(src, dst):
+        assert path.read_text(encoding="utf-8") == previous
+        attempts.append(src)
+        if len(attempts) <= blocked_attempts:
+            exc = PermissionError("file in use")
+            exc.winerror = 5 if len(attempts) % 2 else 32
+            raise exc
+        replace(src, dst)
+
+    monkeypatch.setattr(mod.os, "replace", locked)
+    if blocked_attempts == 5:
+        with pytest.raises(PermissionError):
+            mod.load_or_create_secrets(path)
+        assert len(attempts) == 5
+        assert path.read_text(encoding="utf-8") == previous
+    else:
+        saved = mod.load_or_create_secrets(path)
+        assert saved["GATEWAY_MASTER_KEY"] == "existing-key"
+        assert saved["GATEWAY_ADMIN_PASSWORD"]
+        assert mod.load_or_create_secrets(path) == saved
+        assert 3 <= len(attempts) <= 5
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_demo_banner_contains_access_info() -> None:
