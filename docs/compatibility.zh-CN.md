@@ -11,6 +11,8 @@ BaseWard 说的是 **MySQL 线协议和 MySQL SQL 方言**。任何能按该协�
 
 MySQL 8.0、MySQL 8.4、MariaDB 11.8、TiDB v8.5 和 OceanBase CE 4.4 在 `0.1.0` 快照上各有 288/288 全量通过的记录（见下表）。后续提交的结果请查阅 [MySQL 8.0 CI](https://github.com/billsking/baseward/actions/workflows/ci.yml) 和[四引擎兼容性矩阵](https://github.com/billsking/baseward/actions/workflows/compat.yml)。OceanBase 需要先调高 `ob_query_timeout`（见实测发现）。其余引擎（MySQL 5.7、PolarDB 等）预期可用，但未验证。
 
+使用 `join_query` 时请单独核对[双实例组合和方向](mixed-join.zh-CN.md)。两端分别通过单实例策略测试，不能证明两端之间的关联已经通过。
+
 ## 状态
 
 | 引擎 | 协议 | 策略已验证 | 状态 |
@@ -105,7 +107,7 @@ cp .env.test.example .env.test   # 仅首次使用时执行
 python scripts/verify_compat.py
 ```
 
-默认运行 `tests/integration/` 整套测试，包含跨实例 MySQL 关联查询；需通过 `TEST_JOIN_DB_*` 配置独立 MySQL 8 右端。单实例矩阵作业显式使用 `python scripts/verify_compat.py --single-instance`，仅在收集前排除 `test_join_query.py`，其余测试仍必须完整通过，并在结果中标记单实例范围。运行前请清除 `PYTEST_ADDOPTS` 和 `PYTEST_PLUGINS`。命令拒绝任意 pytest 参数，本次运行会清空项目配置中的 `addopts`，禁用第三方插件自动发现，并显式加载 `pytest-asyncio`。它会逐项核对收集时、筛选后和成功清理后的用例 ID 与出现次数。可以调整顺序，删除或替换用例会阻止验收。
+默认运行 `tests/integration/` 整套测试，包含跨实例关联查询。需通过 `TEST_JOIN_DB_*` 配置[实测组合](mixed-join.zh-CN.md)中的独立右端。单实例矩阵作业显式使用 `python scripts/verify_compat.py --single-instance`，仅在收集前排除 `test_join_query.py`，其余测试仍必须完整通过，并在结果中标记单实例范围。运行前请清除 `PYTEST_ADDOPTS` 和 `PYTEST_PLUGINS`。命令拒绝任意 pytest 参数，本次运行会清空项目配置中的 `addopts`，禁用第三方插件自动发现，并显式加载 `pytest-asyncio`。它会逐项核对收集时、筛选后和成功清理后的用例 ID 与出现次数。可以调整顺序，删除或替换用例会阻止验收。
 
 只有套件非空、每项测试连同清理阶段全部通过，才会返回 0。跳过（含整个模块跳过和 xfail）、预期失败的用例意外通过、取消选择或未执行完都会阻止验收。pytest 原有的非零退出码会保留。若 pytest 返回 0 但执行不完整，命令返回 1。普通 pytest 在缺少 `.env.test` 时仍可能跳过数据库用例并成功退出。
 

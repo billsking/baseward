@@ -189,7 +189,7 @@ Super administrators open **User access** at `/admin/access` to invite users and
 | `issue_export_credential` | Exchange a `SELECT` for a short-lived MySQL credential |
 | [`join_query`](docs/mcp-tools.md#join_query) | Off by default. Join one table per datasource on one integer key in a read-only call and return a small masked result. |
 
-For joins across databases on one datasource, use `execute_sql`. Across instances, check `tools/list` for `join_query` and confirm that the right database may receive the keys. See the [first call](docs/mcp-tools.md#join_query) and [admin route configuration](docs/configuration.md#gateway_mcp_join_routes).
+For joins across databases on one datasource, use `execute_sql`. Across instances, check `tools/list` for `join_query` and confirm that the right database may receive the keys. Check the [tested engine pairs and directions](docs/mixed-join.md) separately from single-engine compatibility. See the [first call](docs/mcp-tools.md#join_query) and [admin route configuration](docs/configuration.md#gateway_mcp_join_routes).
 
 Tool schemas, authorization rules and error codes: [docs/mcp-tools.md](docs/mcp-tools.md). Export protocol: [docs/export-credential.md](docs/export-credential.md).
 
