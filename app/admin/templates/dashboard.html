@@ -1,64 +1,108 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block content %}
 <div class="page-head">
   <h1>{{ t("page.dashboard") }}</h1>
   <div class="page-actions">
-    <a class="btn btn-secondary" href="/admin/datasources/new">{{ t("dashboard.new_datasource") }}</a>
-    <a class="btn btn-secondary" href="/admin/tokens">{{ t("dashboard.manage_tokens") }}</a>
+    {% if session.role|default('super_admin') != 'auditor' %}
+    <a class="btn btn-primary" href="/admin/datasources/new">{{ icon("plus") }}<span>{{ t("dashboard.new_datasource") }}</span></a>
+    {% endif %}
+    <a class="btn btn-secondary" href="/admin/tokens">{{ icon("key") }}<span>{{ t("dashboard.manage_tokens") }}</span></a>
   </div>
 </div>
 
-<section class="cards">
-  <div class="card stat">
-    <div class="stat-label">{{ t("dashboard.stat_datasources") }}</div>
+<section class="cards kpi-grid" aria-label="{{ t('dashboard.overview_title') }}">
+  <a class="card stat kpi-card" href="/admin/datasources">
+    <div class="stat-top"><span class="stat-label">{{ t("dashboard.stat_datasources") }}</span><span class="stat-icon">{{ icon("database") }}</span></div>
     <div class="stat-value">{{ ds_total }}</div>
     <div class="stat-note">{{ t("dashboard.stat_datasources_note", n=ds_enabled) }}</div>
-  </div>
-  <div class="card stat">
-    <div class="stat-label">{{ t("dashboard.stat_tokens") }}</div>
+  </a>
+  <a class="card stat kpi-card" href="/admin/tokens">
+    <div class="stat-top"><span class="stat-label">{{ t("dashboard.stat_tokens") }}</span><span class="stat-icon">{{ icon("key") }}</span></div>
     <div class="stat-value">{{ token_enabled }}</div>
     <div class="stat-note">{{ t("dashboard.stat_tokens_note") }}</div>
-  </div>
-  <div class="card stat">
-    <div class="stat-label">{{ t("dashboard.stat_today_calls") }}</div>
+  </a>
+  <a class="card stat kpi-card" href="/admin/audit">
+    <div class="stat-top"><span class="stat-label">{{ t("dashboard.stat_today_calls") }}</span><span class="stat-icon">{{ icon("audit") }}</span></div>
     <div class="stat-value">{{ today_total }}</div>
     <div class="stat-note">{{ t("dashboard.stat_today_note") }}</div>
-  </div>
-  <div class="card stat">
-    <div class="stat-label">{{ t("dashboard.stat_denied") }}</div>
+  </a>
+  <a class="card stat kpi-card stat-denied{% if today_denied %} has-denials{% endif %}" href="/admin/audit?status=denied">
+    <div class="stat-top"><span class="stat-label">{{ t("dashboard.stat_denied") }}</span><span class="stat-icon">{{ icon("shield") }}</span></div>
     <div class="stat-value">{{ today_denied }}</div>
     <div class="stat-note">{{ t("dashboard.stat_denied_note") }}</div>
-  </div>
+  </a>
 </section>
 
-<section class="card">
-  <div class="card-head">
-    <h2>{{ t("dashboard.recent_audit") }}</h2>
-    <a class="link" href="/admin/audit">{{ t("dashboard.view_all") }}</a>
-  </div>
-  {% if recent %}
-  <div class="table-wrap">
-    <table class="table">
-      <thead>
-        <tr><th>{{ t("common.time") }}</th><th>{{ t("common.user") }}</th><th>{{ t("common.datasource") }}</th><th>{{ t("common.tool") }}</th><th>{{ t("common.status") }}</th><th>{{ t("common.duration") }}</th><th></th></tr>
-      </thead>
-      <tbody>
-        {% for row in recent %}
-        <tr>
-          <td class="mono">{{ row.created_at|dt }}</td>
-          <td>{{ row.user_name }}</td>
-          <td>{{ row.datasource_name or '—' }}</td>
-          <td>{{ row.tool or '—' }}</td>
-          <td><span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span></td>
-          <td class="mono">{% if row.duration_ms is not none %}{{ row.duration_ms }} ms{% else %}—{% endif %}</td>
-          <td><a class="link" href="/admin/audit/{{ row.request_id }}">{{ t("common.details") }}</a></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% else %}
-  <p class="empty">{{ t("dashboard.empty") }}</p>
-  {% endif %}
-</section>
+<div class="dashboard-layout">
+  <section class="card audit-preview-card">
+    <div class="card-head">
+      <h2>{{ t("dashboard.recent_audit") }}</h2>
+      <a class="link-arrow" href="/admin/audit"><span>{{ t("dashboard.view_all") }}</span>{{ icon("arrow-right") }}</a>
+    </div>
+    {% if recent %}
+    <div class="table-wrap">
+      <table class="table audit-preview-table">
+        <thead>
+          <tr><th>{{ t("common.time") }}</th><th>{{ t("dashboard.caller_source") }}</th><th>{{ t("common.status") }}</th><th class="right col-duration">{{ t("common.duration") }}</th><th class="right"><span class="sr-only">{{ t("common.actions") }}</span></th></tr>
+        </thead>
+        <tbody>
+          {% for row in recent %}
+          {% set stamp = row.created_at|dt %}
+          <tr>
+            <td class="mono cell-dt"><span class="dt-date">{{ stamp[:10] }}</span><span class="dt-time">{{ stamp[11:] }}</span></td>
+            <td class="cell-caller">
+              <span class="cell-main">{{ row.user_name }}</span>
+              <span class="cell-sub">{{ row.datasource_name or '—' }}{% if row.tool %} · {{ row.tool }}{% endif %}</span>
+            </td>
+            <td><span class="badge badge-{{ row.status }} status-badge">{{ status_labels.get(row.status, row.status) }}</span></td>
+            <td class="mono right nowrap col-duration">{% if row.duration_ms is not none %}{{ row.duration_ms }} ms{% else %}—{% endif %}</td>
+            <td class="right"><a class="link nowrap" href="/admin/audit/{{ row.request_id }}">{{ t("common.details") }}</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="empty">{{ t("dashboard.empty") }}</p>
+    {% endif %}
+  </section>
+
+  <aside class="dashboard-side">
+    <section class="card shortcut-card">
+      <div class="card-head"><h2>{{ t("dashboard.shortcuts") }}</h2></div>
+      <div class="shortcut-list">
+        <a class="shortcut-item" href="/admin/datasources">
+          <span class="shortcut-icon">{{ icon("database") }}</span>
+          <span class="shortcut-text"><strong>{{ t("dashboard.policy_shortcut") }}</strong><small>{{ t("dashboard.policy_hint") }}</small></span>
+          {{ icon("arrow-right", "shortcut-arrow") }}
+        </a>
+        <a class="shortcut-item" href="/admin/tokens">
+          <span class="shortcut-icon">{{ icon("key") }}</span>
+          <span class="shortcut-text"><strong>{{ t("nav.tokens") }}</strong><small>{{ t("dashboard.token_hint") }}</small></span>
+          {{ icon("arrow-right", "shortcut-arrow") }}
+        </a>
+        <a class="shortcut-item" href="/admin/credentials">
+          <span class="shortcut-icon">{{ icon("credential") }}</span>
+          <span class="shortcut-text"><strong>{{ t("nav.credentials") }}</strong><small>{{ t("dashboard.credential_hint") }}</small></span>
+          {{ icon("arrow-right", "shortcut-arrow") }}
+        </a>
+        <a class="shortcut-item" href="/admin/audit">
+          <span class="shortcut-icon">{{ icon("audit") }}</span>
+          <span class="shortcut-text"><strong>{{ t("nav.audit") }}</strong><small>{{ t("dashboard.audit_hint") }}</small></span>
+          {{ icon("arrow-right", "shortcut-arrow") }}
+        </a>
+      </div>
+    </section>
+
+    <section class="guardrail-panel">
+      <div class="guardrail-head">{{ icon("shield-check") }}<h2>{{ t("dashboard.guardrails") }}</h2></div>
+      <ul class="guardrail-list">
+        <li><strong>{{ t("guardrail.scope_title") }}</strong><span>{{ t("guardrail.scope_desc") }}</span></li>
+        <li><strong>{{ t("guardrail.deny_title") }}</strong><span>{{ t("guardrail.deny_desc") }}</span></li>
+        <li><strong>{{ t("guardrail.audit_title") }}</strong><span>{{ t("guardrail.audit_desc") }}</span></li>
+      </ul>
+    </section>
+  </aside>
+</div>
 {% endblock %}

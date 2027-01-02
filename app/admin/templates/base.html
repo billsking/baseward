@@ -1,3 +1,8 @@
+{% from "_icons.html" import icon %}
+{% macro nav_item(href, key, icon_name, exact=False) -%}
+{% set active = (request.url.path in ('/admin', '/admin/')) if exact else request.url.path.startswith(href) %}
+<a href="{{ href }}"{% if active %} class="active" aria-current="page"{% endif %}>{{ icon(icon_name) }}<span>{{ t(key) }}</span></a>
+{%- endmacro %}
 <!doctype html>
 <html lang="{{ locale }}">
 <head>
@@ -5,44 +10,81 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% if page_title %}{{ page_title }} · {% endif %}{{ t("app.title") }}</title>
   <link rel="icon" type="image/x-icon" href="/admin/static/favicon.ico">
-  <link rel="stylesheet" href="/admin/static/app.css?v=20261230">
+  <link rel="stylesheet" href="/admin/static/app.css?v=20270102">
 </head>
-<body>
+<body class="{% if session %}has-session {% endif %}{% block body_class %}{% endblock %}">
+<a class="skip-link" href="#main-content">{{ t("nav.skip") }}</a>
 {% if session %}
+{% set current_role = session.role|default('super_admin') %}
+<input type="checkbox" id="nav-toggle" class="nav-toggle-input">
+<aside class="sidebar" id="admin-sidebar" aria-label="{{ t('shell.console') }}">
+  <div class="sidebar-brand">
+    <a class="brand" href="/admin" aria-label="{{ t('app.title') }}">
+      <img class="brand-logo" src="/admin/static/baseward-logo-reverse.png" alt="{{ t('app.title') }}" width="156" height="49">
+    </a>
+    <span class="brand-subtitle">{{ t("shell.console") }}</span>
+  </div>
+  <nav class="nav" aria-label="{{ t('nav.main_label') }}">
+    <div class="nav-group">
+      <div class="nav-group-label">{{ t("nav.group_overview") }}</div>
+      {{ nav_item("/admin", "nav.dashboard", "dashboard", True) }}
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-label">{{ t("nav.group_access") }}</div>
+      {{ nav_item("/admin/datasources", "nav.datasources", "database") }}
+      {{ nav_item("/admin/tokens", "nav.tokens", "key") }}
+      {{ nav_item("/admin/credentials", "nav.credentials", "credential") }}
+      {{ nav_item("/admin/short-credentials", "nav.short_credentials", "clock") }}
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-label">{{ t("nav.group_security") }}</div>
+      {{ nav_item("/admin/audit", "nav.audit", "audit") }}
+      {{ nav_item("/admin/reports", "nav.reports", "report") }}
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-label">{{ t("nav.group_system") }}</div>
+      {% if current_role == 'super_admin' %}
+      {{ nav_item("/admin/access", "nav.access", "shield-check") }}
+      {{ nav_item("/admin/admins", "nav.admins", "users") }}
+      {% endif %}
+      {{ nav_item("/admin/settings", "nav.settings", "settings") }}
+    </div>
+  </nav>
+  <div class="sidebar-foot">
+    <div class="sidebar-guard">
+      {{ icon("shield-check") }}
+      <div><strong>{{ t("shell.posture") }}</strong><span>BaseWard Gateway</span></div>
+    </div>
+  </div>
+</aside>
+<label for="nav-toggle" class="nav-backdrop" aria-hidden="true"></label>
 <header class="topbar">
   <div class="topbar-inner">
-    <a class="brand" href="/admin" aria-label="{{ t('app.title') }}">
-      <img class="brand-logo" src="/admin/static/baseward-logo-reverse.png" alt="{{ t('app.title') }}" width="114" height="36">
-    </a>
-    <nav class="nav">
-      <a href="/admin" class="{% if request.url.path == '/admin' or request.url.path == '/admin/' %}active{% endif %}"{% if request.url.path == '/admin' or request.url.path == '/admin/' %} aria-current="page"{% endif %}>{{ t("nav.dashboard") }}</a>
-      <a href="/admin/datasources" class="{% if request.url.path.startswith('/admin/datasources') %}active{% endif %}"{% if request.url.path.startswith('/admin/datasources') %} aria-current="page"{% endif %}>{{ t("nav.datasources") }}</a>
-      <a href="/admin/tokens" class="{% if request.url.path.startswith('/admin/tokens') %}active{% endif %}"{% if request.url.path.startswith('/admin/tokens') %} aria-current="page"{% endif %}>{{ t("nav.tokens") }}</a>
-      <a href="/admin/credentials" class="{% if request.url.path.startswith('/admin/credentials') %}active{% endif %}"{% if request.url.path.startswith('/admin/credentials') %} aria-current="page"{% endif %}>{{ t("nav.credentials") }}</a>
-      <a href="/admin/short-credentials" class="{% if request.url.path.startswith('/admin/short-credentials') %}active{% endif %}"{% if request.url.path.startswith('/admin/short-credentials') %} aria-current="page"{% endif %}>{{ t("nav.short_credentials") }}</a>
-      <a href="/admin/audit" class="{% if request.url.path.startswith('/admin/audit') %}active{% endif %}"{% if request.url.path.startswith('/admin/audit') %} aria-current="page"{% endif %}>{{ t("nav.audit") }}</a>
-      <a href="/admin/reports" class="{% if request.url.path.startswith('/admin/reports') %}active{% endif %}"{% if request.url.path.startswith('/admin/reports') %} aria-current="page"{% endif %}>{{ t("nav.reports") }}</a>
-      {% if session.role|default('super_admin') == 'super_admin' %}
-      <a href="/admin/access" class="{% if request.url.path.startswith('/admin/access') %}active{% endif %}">{{ 'User access' if locale == 'en' else '用户访问' }}</a>
-      <a href="/admin/admins" class="{% if request.url.path.startswith('/admin/admins') %}active{% endif %}"{% if request.url.path.startswith('/admin/admins') %} aria-current="page"{% endif %}>{{ t("nav.admins") }}</a>
-      {% endif %}
-      <a href="/admin/settings" class="{% if request.url.path.startswith('/admin/settings') %}active{% endif %}"{% if request.url.path.startswith('/admin/settings') %} aria-current="page"{% endif %}>{{ t("nav.settings") }}</a>
-    </nav>
+    <div class="topbar-start">
+      <label for="nav-toggle" class="nav-toggle">{{ icon("menu") }}<span>{{ t("nav.menu") }}</span></label>
+      <span class="topbar-posture">{{ icon("shield-check") }}<span>{{ t("shell.posture") }}</span></span>
+    </div>
     <div class="account">
       <span class="lang-switch" aria-label="{{ t('nav.language') }}">
         <a href="{{ language_url(request, 'zh-CN') }}" class="{% if locale == 'zh-CN' %}active{% endif %}" hreflang="zh-CN" lang="zh-CN">中文</a>
         <a href="{{ language_url(request, 'en') }}" class="{% if locale == 'en' %}active{% endif %}" hreflang="en" lang="en">EN</a>
       </span>
-      <span class="account-name">{{ session.username }}</span>
+      <span class="account-identity">
+        <span class="account-avatar" aria-hidden="true">{{ session.username[:1]|upper }}</span>
+        <span class="account-meta">
+          <span class="account-name">{{ session.username }}</span>
+          <span class="account-role">{{ t("admin.role." ~ current_role) }}</span>
+        </span>
+      </span>
       <form method="post" action="/admin/logout" class="inline-form">
         <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-        <button type="submit" class="btn btn-ghost btn-small">{{ t("nav.logout") }}</button>
+        <button type="submit" class="btn btn-secondary btn-small logout-btn">{{ icon("logout") }}<span>{{ t("nav.logout") }}</span></button>
       </form>
     </div>
   </div>
 </header>
 {% endif %}
-<main class="container">
+<main class="container" id="main-content">
   {% block alerts %}
   {% if msg %}
   <div class="alert alert-success" role="status">{{ msg }}{% if msg_extra %}{{ t("common.parenthesized", text=msg_extra) }}{% endif %}</div>
@@ -55,7 +97,7 @@
 </main>
 <footer class="footer">{{ t("footer.text") }}</footer>
 <script nonce="{{ request.state.csp_nonce|default('') }}">window.ADMIN_I18N = {{ js_messages | tojson }};</script>
-<script src="/admin/static/app.js?v=20261207"></script>
+<script src="/admin/static/app.js?v=20270102"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

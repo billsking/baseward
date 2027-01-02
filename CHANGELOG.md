@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Group admin navigation by task, add a mobile drawer and show recent audit activity
+  on the dashboard. Align filters, improve narrow forms and wide tables, clarify
+  token and role controls, and keep password reset and MFA actions within reach.
 - Require a complete integration run for the engine compatibility matrix. Run
   `python scripts/verify_compat.py` locally to apply the same checks. Selected jobs
   report scope and test counts; non-MySQL matrix legs select the explicit

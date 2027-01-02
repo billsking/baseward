@@ -4,6 +4,24 @@
   <h1>{{ t("page.settings") }}</h1>
 </div>
 
+<div class="settings-layout">
+  <aside class="settings-toc-wrap">
+    <nav class="settings-toc" aria-label="{{ t('settings.toc') }}">
+      <div class="settings-toc-title">{{ t("settings.toc") }}</div>
+      <div class="settings-toc-group">{{ t("settings.group_account") }}</div>
+      <a href="#settings-password">{{ t("settings.change_password") }}</a>
+      <a href="#settings-mfa">{{ t("settings.mfa_title") }}</a>
+      {% if devices %}<a href="#devices">{{ t("settings.devices") }}</a>{% endif %}
+      {% if session.role|default('super_admin') == 'super_admin' %}
+      <div class="settings-toc-group">{{ t("settings.group_gateway") }}</div>
+      <a href="#settings-retention">{{ t("settings.audit_retention") }}</a>
+      <a href="#settings-health">{{ t("settings.health_check") }}</a>
+      <a href="#settings-allowlist">{{ t("settings.toc_allowlist") }}</a>
+      <a href="#settings-ai-report">{{ t("settings.ai_report") }}</a>
+      {% endif %}
+    </nav>
+  </aside>
+  <div class="settings-sections">
 <section class="card narrow" id="settings-password">
   <div class="card-head"><h2>{{ t("settings.change_password") }}</h2></div>
   {% if error and error_section == 'password' %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
@@ -174,6 +192,8 @@
   </form>
 </section>
 {% endif %}
+  </div>
+</div>
 {% endblock %}
 {% block scripts %}
 {% if error_section %}

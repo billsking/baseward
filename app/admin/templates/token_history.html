@@ -24,8 +24,8 @@
       <tbody>
       {% for row in rows %}
         <tr>
-          <td class="mono cell-dt">{{ row.created_at|dt }}</td><td>{{ row.user_name }}</td>
-          <td>{{ event_labels[row.event_type] }}</td>
+          <td class="mono cell-dt">{{ row.created_at|dt }}</td><td class="nowrap">{{ row.user_name }}</td>
+          <td class="nowrap">{{ event_labels[row.event_type] }}</td>
           <td class="scope-preview-line">{{ row.reason or '—' }}</td>
           <td>
             {% if row.event_type != "token_issued" and not row.has_before %}

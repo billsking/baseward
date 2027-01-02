@@ -78,6 +78,67 @@
     });
   });
 
+
+  // Keep the admin password reset form floating beside its trigger instead of
+  // expanding the table row or being clipped by the horizontal scroll wrapper.
+  document.querySelectorAll("details.admin-password-reset").forEach(function (details) {
+    var summary = details.querySelector("summary");
+    var form = details.querySelector("form");
+    if (!summary || !form) {
+      return;
+    }
+    function place() {
+      if (!details.open) {
+        return;
+      }
+      var rect = summary.getBoundingClientRect();
+      var width = Math.min(280, window.innerWidth - 16);
+      var left = Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8);
+      var height = Math.min(form.scrollHeight || 240, window.innerHeight - 16);
+      var top = rect.bottom + 6;
+      if (top + height > window.innerHeight - 8) {
+        top = Math.max(8, rect.top - height - 6);
+      }
+      form.style.width = width + "px";
+      form.style.left = left + "px";
+      form.style.top = top + "px";
+    }
+    details.addEventListener("toggle", place);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    document.addEventListener("click", function (event) {
+      if (details.open && !details.contains(event.target)) {
+        details.open = false;
+      }
+    });
+  });
+
+  // Mobile navigation uses a native checkbox so it also works without JavaScript.
+  // Enhance it with Escape-to-close and cleanup after navigation or resize.
+  var navToggle = document.getElementById("nav-toggle");
+  if (navToggle) {
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && navToggle.checked) {
+        navToggle.checked = false;
+        navToggle.focus();
+      }
+    });
+    document.querySelectorAll(".nav a").forEach(function (link) {
+      link.addEventListener("click", function () {
+        navToggle.checked = false;
+      });
+    });
+    var desktopQuery = window.matchMedia("(min-width: 1025px)");
+    var resetOnDesktop = function (event) {
+      if (event.matches) {
+        navToggle.checked = false;
+      }
+    };
+    if (desktopQuery.addEventListener) {
+      desktopQuery.addEventListener("change", resetOnDesktop);
+    }
+  }
+
   // Forms that require ticking a confirmation box before the submit button unlocks
   // (for example, turning a database writable).
   document.querySelectorAll("form[data-confirm-check]").forEach(function (form) {

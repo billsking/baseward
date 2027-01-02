@@ -1,41 +1,10 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block content %}
 <div class="page-head">
   <h1>{{ t("page.admins") }}</h1>
+  <div class="page-actions"><a class="btn btn-primary" href="#admin-create">{{ icon("plus") }}<span>{{ t("admin.create_title") }}</span></a></div>
 </div>
-
-<section class="card narrow">
-  <div class="card-head"><h2>{{ t("admin.create_title") }}</h2></div>
-  <p class="muted">{{ t("admin.create_hint") }}</p>
-  <form method="post" action="/admin/admins/new" class="stack">
-    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-    <div class="form-grid">
-      <label class="field">
-        <span>{{ t("admin.username") }}</span>
-        <input type="text" name="username" maxlength="64" autocomplete="off" required>
-      </label>
-      <label class="field">
-        <span>{{ t("admin.role") }}</span>
-        <select name="role">
-          {% for role in roles %}
-          <option value="{{ role }}" {% if role == 'operator' %}selected{% endif %}>{{ role_labels[role] }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label class="field">
-        <span>{{ t("admin.initial_password") }}</span>
-        <input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" required>
-      </label>
-      <label class="field">
-        <span>{{ t("admin.confirm_password") }}</span>
-        <input type="password" name="confirm_password" minlength="8" maxlength="128" autocomplete="new-password" required>
-      </label>
-    </div>
-    <div class="form-actions">
-      <button type="submit" class="btn btn-primary">{{ t("common.create") }}</button>
-    </div>
-  </form>
-</section>
 
 <section class="card">
   <div class="card-head"><h2>{{ t("admin.list_title") }}</h2><span class="muted">{{ t("common.total", n=admins|length) }}</span></div>
@@ -54,14 +23,14 @@
       <tbody>
         {% for row in admins %}
         <tr>
-          <td class="strong">
+          <td class="strong nowrap">
             {{ row.username }}
             {% if row.id == session.admin_id %}<span class="badge badge-readonly">{{ t("admin.self_badge") }}</span>{% endif %}
           </td>
           <td>
             <form method="post" action="/admin/admins/{{ row.id }}/role" class="inline-form">
               <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-              <select name="role" {% if row.id == session.admin_id %}disabled{% endif %}>
+              <select name="role" aria-label="{{ t('admin.role') }} · {{ row.username }}" {% if row.id == session.admin_id %}disabled{% endif %}>
                 {% for role in roles %}
                 <option value="{{ role }}" {% if row.role == role %}selected{% endif %}>{{ role_labels[role] }}</option>
                 {% endfor %}
@@ -117,4 +86,38 @@
   </div>
   <p class="muted small">{{ t("admin.self_change_hint") }}</p>
 </section>
+
+<section class="card admin-create-card" id="admin-create">
+  <div class="card-head"><h2>{{ t("admin.create_title") }}</h2></div>
+  <p class="muted">{{ t("admin.create_hint") }}</p>
+  <form method="post" action="/admin/admins/new" class="stack">
+    <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+    <div class="form-grid">
+      <label class="field">
+        <span>{{ t("admin.username") }}</span>
+        <input type="text" name="username" maxlength="64" autocomplete="off" required>
+      </label>
+      <label class="field">
+        <span>{{ t("admin.role") }}</span>
+        <select name="role">
+          {% for role in roles %}
+          <option value="{{ role }}" {% if role == 'operator' %}selected{% endif %}>{{ role_labels[role] }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">
+        <span>{{ t("admin.initial_password") }}</span>
+        <input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+      </label>
+      <label class="field">
+        <span>{{ t("admin.confirm_password") }}</span>
+        <input type="password" name="confirm_password" minlength="8" maxlength="128" autocomplete="new-password" required>
+      </label>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">{{ t("common.create") }}</button>
+    </div>
+  </form>
+</section>
+
 {% endblock %}

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% macro dt_cell(value) %}
 {% set text = value|dt %}
 <td class="mono cell-dt">{% if text %}<span class="dt-date">{{ text[:10] }}</span><span class="dt-time">{{ text[11:] }}</span>{% else %}—{% endif %}</td>
@@ -6,6 +7,9 @@
 {% block content %}
 <div class="page-head">
   <h1>{{ t("page.tokens") }}</h1>
+  {% if session.role|default('super_admin') != 'auditor' %}
+  <div class="page-actions"><a class="btn btn-primary" href="#token-create">{{ icon("plus") }}<span>{{ t("token.create_title") }}</span></a></div>
+  {% endif %}
 </div>
 
 {% if new_token %}
@@ -19,14 +23,112 @@
 </section>
 {% endif %}
 
+<section class="card token-list-card">
+  <div class="card-head">
+    <h2>{{ t("token.list_title") }}</h2>
+  </div>
+  <form method="get" action="/admin/tokens" class="form-row filter-row">
+    <label class="field"><span>{{ t("token.search") }}</span><input name="q" type="search" maxlength="64" value="{{ search }}"></label>
+    <label class="field"><span>{{ t("common.status") }}</span>
+      <select name="status">
+        {% for value, key in [('', 'common.all'), ('enabled','common.enabled'), ('disabled','common.disabled'), ('expired','token.status_expired')] %}
+        <option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ t(key) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="form-actions align-end filter-actions">
+      <button class="btn btn-secondary" type="submit">{{ t("audit.filter") }}</button>
+      <a href="/admin/tokens">{{ t("audit.reset") }}</a>
+    </div>
+    <span class="muted filter-total">{{ t("common.total", n=total|default(rows|length)) }}</span>
+  </form>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="table token-list-table">
+      <thead>
+        <tr><th>{{ t("common.user") }}</th><th>{{ t("form.token_kind") }}</th><th>{{ t("token.table.scope") }}</th><th>{{ t("column.actor_policy") }}</th><th>{{ t("common.status") }}</th><th>{{ t("token.table.created") }}</th><th>{{ t("token.table.expires") }}</th><th>{{ t("token.table.last_used") }}</th><th class="right">{{ t("common.actions") }}</th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        {% set info = (scope_info or {}).get(row.id) %}
+        <tr>
+          <td class="cell-user">
+            <span class="cell-main">{{ row.user_name }}</span>
+            <span class="cell-sub mono" title="{{ t('token.table.prefix') }}">{{ row.token_prefix }}…</span>
+          </td>
+          <td>
+            {% if row.token_kind == 'exchange' %}<span class="badge badge-readonly" title="{{ t('form.token_kind.exchange') }}">{{ t("form.token_kind.exchange_short") }}</span>{% else %}<span class="badge badge-disabled" title="{{ t('form.token_kind.access') }}">{{ t("form.token_kind.access_short") }}</span>{% endif %}
+            {% if row.allow_unmasked_export %}<span class="badge badge-error" title="{{ t('token.unmasked_hint') }}">{{ t("token.unmasked_badge") }}</span>{% endif %}
+          </td>
+          <td>
+            {% if info and info.broken %}
+            <span class="badge badge-error">{{ info.summary }}</span>
+            {% elif info and info.restricted %}
+            <span class="badge badge-readonly" title="{{ t('token.scope_tooltip') }}">{{ info.summary }}</span>
+            {% else %}
+            <span class="badge badge-disabled">{{ t("common.all") }}</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if row.actor_policy == 'require' %}<span class="badge badge-readonly" title="{{ t('form.actor_policy.require') }}">{{ t("form.actor_policy.require_short") }}</span>{% else %}<span class="badge badge-disabled" title="{{ t('form.actor_policy.ignore') }}">{{ t("form.actor_policy.ignore_short") }}</span>{% endif %}
+          </td>
+          <td>
+            {% if row.enabled and (not row.expires_at or row.expires_at > now) %}<span class="badge badge-success">{{ t("common.enabled") }}</span>{% elif row.enabled %}<span class="badge badge-disabled">{{ t("token.status_expired") }}</span>{% else %}<span class="badge badge-disabled">{{ t("common.disabled") }}</span>{% endif %}
+            {% if row.disabled_at %}<span class="cell-sub mono" title="{{ t('token.table.disabled') }} · {{ row.disabled_at|dt }}">{{ (row.disabled_at|dt)[:10] }}</span>{% endif %}
+          </td>
+          {{ dt_cell(row.created_at) }}
+          {{ dt_cell(row.expires_at) }}
+          {{ dt_cell(row.last_used_at) }}
+          <td class="right actions">
+            <a class="btn btn-small btn-secondary" href="/admin/tokens/{{ row.id }}/history">{{ t("history.title") }}</a>
+            {% if session.role|default('super_admin') != 'auditor' %}
+            {% if row.portal_owned|default(false) %}
+            <span class="muted">{{ "用户授权" if locale == "zh-CN" else "User grant" }}</span>
+            {% else %}
+            <a class="btn btn-small btn-soft" href="/admin/tokens/{{ row.id }}/edit">{{ t("token.grant") }}</a>
+            {% if row.enabled %}
+            <form method="post" action="/admin/tokens/{{ row.id }}/disable" class="inline-form" data-confirm="{{ t('token.confirm_disable') }}">
+              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <button type="submit" class="btn btn-small btn-secondary">{{ t("token.disable_action") }}</button>
+            </form>
+            {% elif not row.expires_at or row.expires_at > now %}
+            <form method="post" action="/admin/tokens/{{ row.id }}/enable" class="inline-form" data-confirm="{{ t('token.confirm_enable') }}">
+              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <button type="submit" class="btn btn-small btn-secondary">{{ t("token.enable_action") }}</button>
+            </form>
+            {% endif %}
+            <form method="post" action="/admin/tokens/{{ row.id }}/delete" class="inline-form" data-confirm="{{ t('token.confirm_delete') }}">
+              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
+              <button type="submit" class="btn btn-small btn-danger">{{ t("common.delete") }}</button>
+            </form>
+            {% endif %}
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if pages and pages > 1 %}
+  <div class="pagination">
+    {% if page > 1 %}<a href="{{ prev_url }}">{{ t("common.prev") }}</a>{% endif %}
+    <span>{{ t("common.page_of", page=page, pages=pages) }}</span>
+    {% if page < pages %}<a href="{{ next_url }}">{{ t("common.next") }}</a>{% endif %}
+  </div>
+  {% endif %}
+  {% else %}
+  <p class="empty">{{ t("token.empty") }}</p>
+  {% endif %}
+</section>
+
 {% if session.role|default('super_admin') != 'auditor' %}
-<section class="card">
+<section class="card token-create-card" id="token-create">
   <div class="card-head">
     <h2>{{ t("token.create_title") }}</h2>
   </div>
   <form method="post" action="/admin/tokens/new" class="stack" data-scope-form>
     <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-    <div class="form-row">
+    <div class="form-row token-create-fields">
       <label class="field field-username">
         <span>{{ t("token.username") }}</span>
         <input type="text" name="user_name" value="{{ values.user_name if values else '' }}" maxlength="64" required>
@@ -65,108 +167,15 @@
     {% set scope_default_mode = scope_default_mode or 'specified' %}
     {% include "_scope_picker.html" %}
     {% include "_scope_reason.html" %}
-    <p class="muted">{{ t("token.one_enabled_hint") }}</p>
-    <p class="muted">{{ t("token.expires_hint") }}</p>
-    <p class="muted">{{ t("token.exchange_hint") }}</p>
+    <div class="form-notes">
+      <p>{{ t("token.one_enabled_hint") }}</p>
+      <p>{{ t("token.expires_hint") }}</p>
+      <p>{{ t("token.exchange_hint") }}</p>
+    </div>
   </form>
 </section>
 {% endif %}
 
-<section class="card">
-  <div class="card-head">
-    <h2>{{ t("token.list_title") }}</h2>
-  </div>
-  <form method="get" action="/admin/tokens" class="form-row">
-    <label class="field">{{ t("token.search") }}<input name="q" type="search" maxlength="64" value="{{ search }}"></label>
-    <label class="field">{{ t("common.status") }}
-      <select name="status">
-        {% for value, key in [('', 'common.all'), ('enabled','common.enabled'), ('disabled','common.disabled'), ('expired','token.status_expired')] %}
-        <option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ t(key) }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <button class="btn btn-secondary" type="submit">{{ t("audit.filter") }}</button>
-    <a href="/admin/tokens">{{ t("audit.reset") }}</a>
-    <span class="muted">{{ t("common.total", n=total|default(rows|length)) }}</span>
-  </form>
-  {% if rows %}
-  <div class="table-wrap">
-    <table class="table">
-      <thead>
-        <tr><th>{{ t("common.user") }}</th><th>{{ t("token.table.prefix") }}</th><th>{{ t("form.token_kind") }}</th><th>{{ t("token.table.scope") }}</th><th>{{ t("column.actor_policy") }}</th><th>{{ t("common.status") }}</th><th>{{ t("token.table.created") }}</th><th>{{ t("token.table.expires") }}</th><th>{{ t("token.table.last_used") }}</th><th>{{ t("token.table.disabled") }}</th><th class="right">{{ t("common.actions") }}</th></tr>
-      </thead>
-      <tbody>
-        {% for row in rows %}
-        {% set info = (scope_info or {}).get(row.id) %}
-        <tr>
-          <td class="strong cell-user">{{ row.user_name }}</td>
-          <td class="mono">{{ row.token_prefix }}…</td>
-          <td>
-            {% if row.token_kind == 'exchange' %}<span class="badge badge-readonly" title="{{ t('form.token_kind.exchange') }}">{{ t("form.token_kind.exchange_short") }}</span>{% else %}<span class="badge badge-disabled" title="{{ t('form.token_kind.access') }}">{{ t("form.token_kind.access_short") }}</span>{% endif %}
-            {% if row.allow_unmasked_export %}<span class="badge badge-error" title="{{ t('token.unmasked_hint') }}">{{ t("token.unmasked_badge") }}</span>{% endif %}
-          </td>
-          <td>
-            {% if info and info.broken %}
-            <span class="badge badge-error">{{ info.summary }}</span>
-            {% elif info and info.restricted %}
-            <span class="badge badge-readonly" title="{{ t('token.scope_tooltip') }}">{{ info.summary }}</span>
-            {% else %}
-            <span class="badge badge-disabled">{{ t("common.all") }}</span>
-            {% endif %}
-          </td>
-          <td>
-            {% if row.actor_policy == 'require' %}<span class="badge badge-readonly" title="{{ t('form.actor_policy.require') }}">{{ t("form.actor_policy.require_short") }}</span>{% else %}<span class="badge badge-disabled" title="{{ t('form.actor_policy.ignore') }}">{{ t("form.actor_policy.ignore_short") }}</span>{% endif %}
-          </td>
-          <td>
-            {% if row.enabled and (not row.expires_at or row.expires_at > now) %}<span class="badge badge-success">{{ t("common.enabled") }}</span>{% elif row.enabled %}<span class="badge badge-disabled">{{ t("token.status_expired") }}</span>{% else %}<span class="badge badge-disabled">{{ t("common.disabled") }}</span>{% endif %}
-          </td>
-          {{ dt_cell(row.created_at) }}
-          {{ dt_cell(row.expires_at) }}
-          {{ dt_cell(row.last_used_at) }}
-          {{ dt_cell(row.disabled_at) }}
-          <td class="right actions">
-            <a class="btn btn-small btn-secondary" href="/admin/tokens/{{ row.id }}/history">{{ t("history.title") }}</a>
-            {% if session.role|default('super_admin') != 'auditor' %}
-            {% if row.portal_owned|default(false) %}
-            <span class="muted">{{ "用户授权" if locale == "zh-CN" else "User grant" }}</span>
-            {% else %}
-            <a class="btn btn-small btn-secondary" href="/admin/tokens/{{ row.id }}/edit">{{ t("token.grant") }}</a>
-            {% endif %}
-            {% if row.enabled and not row.portal_owned|default(false) %}
-            <form method="post" action="/admin/tokens/{{ row.id }}/disable" class="inline-form" data-confirm="{{ t('token.confirm_disable') }}">
-              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-              <button type="submit" class="btn btn-small btn-secondary">{{ t("token.disable_action") }}</button>
-            </form>
-            {% elif not row.portal_owned|default(false) and (not row.expires_at or row.expires_at > now) %}
-            <form method="post" action="/admin/tokens/{{ row.id }}/enable" class="inline-form" data-confirm="{{ t('token.confirm_enable') }}">
-              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-              <button type="submit" class="btn btn-small btn-secondary">{{ t("token.enable_action") }}</button>
-            </form>
-            {% endif %}
-            {% if not row.portal_owned|default(false) %}
-            <form method="post" action="/admin/tokens/{{ row.id }}/delete" class="inline-form" data-confirm="{{ t('token.confirm_delete') }}">
-              <input type="hidden" name="_csrf" value="{{ session.csrf }}">
-              <button type="submit" class="btn btn-small btn-danger">{{ t("common.delete") }}</button>
-            </form>
-            {% endif %}
-            {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% if pages and pages > 1 %}
-  <div class="pagination">
-    {% if page > 1 %}<a href="{{ prev_url }}">{{ t("common.prev") }}</a>{% endif %}
-    <span>{{ t("common.page_of", page=page, pages=pages) }}</span>
-    {% if page < pages %}<a href="{{ next_url }}">{{ t("common.next") }}</a>{% endif %}
-  </div>
-  {% endif %}
-  {% else %}
-  <p class="empty">{{ t("token.empty") }}</p>
-  {% endif %}
-</section>
 {% endblock %}
 {% block scripts %}
 <script type="module" src="/admin/static/token_scope.js?v=20261231"></script>

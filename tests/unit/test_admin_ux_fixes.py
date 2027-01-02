@@ -474,6 +474,7 @@ def test_mfa_and_policy_templates_have_new_controls() -> None:
     ).body.decode()
     assert 'data-copy-target="mfa-secret"' in setup
     assert 'data-copy-target="mfa-uri"' in setup
+    assert 'class="btn btn-secondary" href="/admin/settings"' in setup
 
     policy = render(
         request,
@@ -493,7 +494,8 @@ def test_mfa_and_policy_templates_have_new_controls() -> None:
     ).body.decode()
     assert "data-confirm-check" in policy
     assert 'name="confirm" value="1" required' in policy
-    assert 'class="btn btn-small" disabled' in policy
+    assert 'class="btn btn-small btn-secondary" disabled' in policy
+    assert '<label class="check"><input type="checkbox" name="confirm"' in policy
 
 
 async def test_settings_values_roundtrip_after_ai_report_error(env) -> None:
