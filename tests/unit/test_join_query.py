@@ -806,6 +806,34 @@ async def test_join_item_limits_and_malicious_sql_never_execute(join_env):
     assert join_env["left_engine"].left_calls == []
 
 
+@pytest.mark.parametrize(("budget", "side"), [(100, "left"), (300, "right")])
+async def test_join_budget_closes_stream_before_discard(join_env, monkeypatch, budget, side):
+    join_env["left_engine"].left_rows = [(501, 7)]
+    engine = join_env[f"{side}_engine"]
+    closed = []
+    monkeypatch.setattr(FakeResult, "close", lambda result: closed.append(engine.invalidated))
+    join_env["settings"].mcp_join_max_work_bytes = budget
+    with pytest.raises(ToolError) as exc_info:
+        await _call(join_env)
+    assert error_payload(exc_info.value)["error"]["code"] == "JOIN_LIMIT_EXCEEDED"
+    assert closed == ([0] if side == "left" else [0, 0])
+    assert engine.invalidated == 1
+
+
+async def test_cancel_during_stream_fetch_discards_without_draining(join_env, monkeypatch):
+    def cancel(result, size):
+        raise asyncio.CancelledError()
+
+    def unexpected_drain(result):
+        pytest.fail("a cancelled stream must not start more I/O")
+
+    monkeypatch.setattr(TrackingResult, "fetchmany", cancel)
+    monkeypatch.setattr(TrackingResult, "close", unexpected_drain)
+    with pytest.raises(asyncio.CancelledError):
+        await _call(join_env)
+    assert join_env["right_engine"].invalidated == 1
+
+
 async def test_join_work_budget_and_result_bytes_limits(join_env):
     join_env["settings"].mcp_join_max_work_bytes = 100
     with pytest.raises(ToolError) as exc_info:

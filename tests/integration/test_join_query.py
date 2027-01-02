@@ -409,8 +409,25 @@ def _capture_right_batches(engine):
         event.remove(engine.sync_engine, "before_cursor_execute", record_batch)
 
 
-async def test_join_batch_boundaries_and_left_overflow(env, join_config):
+async def test_join_batch_boundaries_and_left_overflow(env, join_config, caplog):
     async with _join_setup(env, join_config) as setup:
+        settings = env.services.settings
+        original_budget = settings.mcp_join_max_work_bytes
+        try:
+            for budget, stage in ((100, "left_read"), (450, "right_read")):
+                settings.mcp_join_max_work_bytes = budget
+                with pytest.raises(ToolError) as exc:
+                    await _join(env, setup)
+                error = json.loads(str(exc.value))["error"]
+                assert error["code"] == "JOIN_LIMIT_EXCEEDED"
+                legs = await env.services.audit.join_legs(error["request_id"])
+                assert len(legs) == 2 and legs[1].failed_stage == stage
+                assert all(checked_out == 0 for _, checked_out, _, _ in env.services.pool.snapshot())
+                settings.mcp_join_max_work_bytes = original_budget
+                assert (await _join(env, setup))["row_count"] == 2
+        finally:
+            settings.mcp_join_max_work_bytes = original_budget
+
         env.services.settings.mcp_result_max_rows = 2000
         async with setup["primary"].begin() as conn:
             await conn.exec_driver_sql("DELETE FROM join_members")
@@ -435,6 +452,9 @@ async def test_join_batch_boundaries_and_left_overflow(env, join_config):
                 await _join(env, setup, kind="inner")
             assert json.loads(str(exc.value))["error"]["code"] == "JOIN_LIMIT_EXCEEDED"
             assert batches == []
+        # SQLAlchemy logs cursor close failures without failing the awaiting task.
+        assert "Error closing cursor" not in caplog.text
+        assert "关联查询关闭结果集失败" not in caplog.text
 
 
 async def test_join_mixed_case_key_and_invisible_index(env, join_config):
