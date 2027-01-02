@@ -63,6 +63,14 @@ Each direction completed 800/800 timed joins and 400/400 ordinary calls. All gro
 
 Capacity runs use separate measurement windows and one million right-side rows. Two authorized tokens each perform one warm-up and 100 timed joins per group. A third token runs 50 standalone `SELECT 1` calls and 50 more during joins, after completions 1, 5, …, 197. The gate requires a nearest-rank ordinary-query P95 increase of at most 100 ms per group and zero final pool checkouts. Duplicate groups use ten distinct keys. Gateway and client share one process and event loop. Timings include HTTP and client decoding. Keep these measurements separate from earlier continuous probes and wide-row runs.
 
+## Follow-up on cursor cleanup
+
+On candidate `56ccc95`, exceeding the join work budget could produce the expected `JOIN_LIMIT_EXCEEDED` response and still log `Error closing cursor`. Commit `19e5824` closes a live stream before discarding the connection. Cancellation goes straight to the existing query interruption and connection cleanup path.
+
+We reran MySQL 8.4 ↔ MariaDB 11.8 in both directions on `e1c5d5b`. Work budgets of 100 and 450 bytes exercised left and right reads respectively. The default 8,000,000-byte budget also failed on each side with 1,000 synthetic rows and an 8,500-character column. All eight requests failed at the expected stage without partial data or cursor errors. No connections remained checked out, and all follow-up queries succeeded.
+
+The [batch boundary test](../tests/integration/test_join_query.py) checks both small budgets, audit stages, pool use, recovery, and cursor logs. Keep the logs when rerunning the test because the driver may report cleanup failures separately from the query result.
+
 ## Reproduction
 
 Use fresh, isolated test servers only. Follow `.env.test.example` for both endpoints, unique test prefixes and explicit ports. Both accounts need temporary database creation and removal. TiDB requires access to cluster information. The HTTP failure test also requires table locks and permission to observe and interrupt the test account’s query on the non-TiDB side. Run one direction at a time, then swap both sets of settings. The commands below run the strict suite, the join and HTTP scenarios, and the capacity gate respectively. The `mixed_join_*.py` modules require explicit invocation.
