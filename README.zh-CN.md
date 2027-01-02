@@ -1,37 +1,89 @@
 # BaseWard（库卫）
 
-**AI 与数据之间的守门人。**
-
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) · **简体中文** · [支付排障演示](#payment-demo) · [接入自己的数据库](#connect) · [部署指南](docs/deployment.zh-CN.md) · [安全边界](SECURITY.zh-CN.md)
 
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![MCP](https://img.shields.io/badge/MCP-streamable%20HTTP-8A2BE2)
 
-BaseWard 是面向 AI 客户端的 MCP 数据库网关。它挡在你的 Agent 和任意 MySQL 协议族数据库之间——MySQL、MariaDB、Percona、Amazon Aurora，以及 TiDB、OceanBase、PolarDB 这些 MySQL 兼容引擎（含国产分布式数据库）——决定 Agent 能看什么、能做什么：按 Token 收敛到列级的授权、基于 SQL AST 的默认拒绝策略、列级脱敏、审计不可用即拒绝，以及给大结果集准备的短期 MySQL 凭证。
+BaseWard 是面向 AI 助手的开源 MCP 数据库网关，支持 MySQL 及兼容引擎。数据库连接串保留在服务端，你可以给每个助手单独授权到列，在结果返回前脱敏，并通过请求 ID 追踪每次查询。
 
-面向聊天机器人还能再细一层：配套的 OpenClaw 桥插件给**每个钉钉用户单独发一张短期凭证**，一个机器人就能服务整个组织，而审计里留下的是真正提问的那个人。
+**同一条 SQL，值班助手无权读取手机号，客服助手只能看到 `138****1002`。** 下面用一次支付告警跑通这两种结果。
 
-- MCP 端点：`POST /mcp`（Streamable HTTP，无状态）
-- 管理端：`/admin`
-- 健康检查：`/healthz`；就绪检查：`/readyz`；Prometheus 指标：`/metrics`（需显式开启）
-- 每个 HTTP 响应都带 `X-Request-ID`，同一个 id 会出现在审计记录和日志行里
-- 运行时：Python 3.12+ / Docker
+<a id="payment-demo"></a>
 
-## 为什么需要
+## 一键演示（零配置）
 
-把数据库连接串直接交给 Agent，等于让它能读全部表、绕过你的脱敏规定，而且除了数据库自己的日志什么都不留。共享一个只读账号安全一些，但它全有或全无，所有人共用同一把钥匙。
+监控报了 **6 次支付失败**，客服该跟进几笔订单？一笔订单可以重试，也可能换个渠道成功。用 9 条模拟流水看看答案为什么会变。
 
-BaseWard 把连接串留在服务端，只给每个 Agent 发一个可随时吊销的 Token。
+准备好 Git 和支持 `--wait` 的 Docker Compose v2。演示自带 MySQL 8.0 和 MCP 客户端，无需配置 `.env`、模型密钥或外部数据库。已在仓库根目录时，从第三行开始。
 
-| 风险 | 直连数据库 | 共享只读账号 | BaseWard |
-|---|---|---|---|
-| 凭证范围 | 整个实例 | 整个实例 | 数据源 → 库 → 表 → 字段 |
-| 可执行语句 | 账号能跑的全部 | 全部只读语句 | AST 默认拒绝；只有显式可写的库才能写 |
-| 敏感数据 | 无 | 无 | 自动 + 手动列级脱敏 |
-| 审计 | 最多只有数据库日志 | 最多只有数据库日志 | 每次调用记录意图与结果；审计不可用时拒绝执行 |
-| 大结果集 | 堆在 Agent 内存里 | 堆在 Agent 内存里 | 返回截断预览 + 短期流式凭证 |
-| 吊销 | 改密码 | 所有人一起换 | 停用单个 Token，立即生效 |
+```bash
+git clone https://github.com/billsking/baseward.git
+cd baseward
+docker compose -f docker-compose.demo.yml up -d --build --wait
+docker compose -f docker-compose.demo.yml exec -T gateway python scripts/demo_payment.py --lang zh
+```
+
+[演示脚本](scripts/demo_payment.py) 用两个只读身份向本地网关发起 7 次 MCP 调用。它会核对结果，任一检查失败都返回非零退出码。重复演示只需执行最后一行。
+
+| 检查 | 应看到的结果 |
+| --- | --- |
+| 北京时间 10:00 至 10:10 的失败流水 | 6 次失败，涉及 4 笔订单 |
+| 去掉 10:15 前在任意渠道成功的订单 | 待核对 `P002`、`P004` |
+| 只把成功记录的截止时间改到 10:16 | 只剩 `P004`。P002 恰好在 10:15:00 成功，第一次查询不含这个时刻 |
+| 值班身份 `pay-oncall` 查询手机号 | `FIELD_DENIED`，这是预期的拒绝 |
+| 客服身份 `pay-support` 执行同一条查询 | `138****1002`，原始手机号没有返回给客户端 |
+
+`P004` 仍需核对，不能仅凭这些流水断定支付最终失败。[查看原始排障案例和 SQL](docs/articles/baseward-payment-triage/README.md) · [查看模拟数据](scripts/demo_payment.sql)
+
+### 查看拒绝原因
+
+在自己的终端执行下面的命令，仅查看本地演示管理员密码。用 `admin` 登录 [管理后台](http://127.0.0.1:8080/admin)，再打开演示最后输出的审计链接，核对值班身份、SQL 和拒绝原因。请勿分享密码或凭据文件。
+
+```bash
+docker compose -f docker-compose.demo.yml exec -T gateway grep "^GATEWAY_ADMIN_PASSWORD=" /data/demo-secrets.env
+```
+
+<details>
+<summary>可选 · 用自己的 MCP 客户端换一个问题</summary>
+
+使用 Streamable HTTP 地址 `http://127.0.0.1:8080/mcp`。在本地执行下列命令，将等号后的值填到客户端的 Bearer Token 设置里。凭据只填在客户端配置中，避免粘贴到对话或 Issue。
+
+```bash
+docker compose -f docker-compose.demo.yml exec -T gateway grep "^GATEWAY_DEMO_ONCALL_TOKEN=" /data/demo-secrets.env
+```
+
+> 在 demo-shop 的 demo_shop.pay_attempt 表里，按北京时间查 2026-12-15 10:00 到 10:10 失败过的订单。如果同一订单在 10:00 到 10:16 之间有过成功记录，换渠道也算，排除它。时间区间均含起点、不含终点。给出待核对订单号和判断依据。
+
+试试将结束时间改成 10:15。用 `GATEWAY_DEMO_SUPPORT_TOKEN` 代替上面命令中的变量名，可切换到客服身份。分别用两个身份提交下面的查询，比较策略结果。
+
+```sql
+SELECT DISTINCT order_no, phone FROM pay_attempt WHERE order_no = 'P002';
+```
+
+值班身份只能读订单号、渠道、状态和时间，客服身份只能读订单号和脱敏手机号。这里演示的是列权限，`WHERE` 条件无法替代行级权限。原有 `GATEWAY_DEMO_TOKEN` 对整个模拟库有只读权限，适合尝试 `SELECT * FROM demo_shop.customers LIMIT 5`，请勿用它做角色对照。
+
+</details>
+
+<details>
+<summary>端口冲突、旧版升级与停止演示</summary>
+
+- 业务库不向宿主机发布 3306。网关和 MySQL 导出通道默认绑定 `127.0.0.1` 的 8080 和 13307。端口被占用时，启动前设置 `DEMO_HTTP_PORT`、`DEMO_EXPORT_PORT`，并相应调整访问地址。演示仅用于本机模拟数据。
+- 已运行旧版的用户更新源码后，重新执行上面的启动命令即可。已有卷会补齐支付样本和两个角色，无需删库。若曾改动样本或授权，请先核对角色和 [样本](scripts/demo_payment.sql)。启动失败可运行 `docker compose -f docker-compose.demo.yml ps` 查看服务状态。
+- 停止演示并保留数据用 `docker compose -f docker-compose.demo.yml down`。仅在确定要删除演示数据和本地凭据时，才在该命令后加 `-v`。
+
+</details>
+
+[反馈试用体验](https://github.com/billsking/baseward/issues/new?template=demo_feedback.yml)时请附版本、失败步骤和脱敏后的错误信息。安全问题按[私下报告流程](SECURITY.zh-CN.md)处理。
+
+## 为什么使用 BaseWard
+
+当多个助手共用一个数据库账号时，数据库看到的是同一个身份。BaseWard 让应用在保留上游最小权限的同时，按用途单独配置和撤销访问。
+
+- **控制查询范围**　按数据源、库、表和列授权。SQL 执行前检查语法树，结果离开网关前按规则脱敏。
+- **追溯请求**　按请求 ID 对照调用身份和结果。审计写入失败时拒绝执行。聊天机器人还可通过 [OpenClaw 桥插件](integrations/openclaw-baseward/README.zh-CN.md) 传递提问者身份。
+- **处理大结果集**　先返回有限预览，需要全量数据时可用[短期凭证](docs/export-credential.zh-CN.md)流式读取。
 
 ## 工作方式
 
@@ -62,15 +114,15 @@ BaseWard 说 MySQL 线路协议与 MySQL SQL 方言，因此覆盖的是整个 M
 
 管理库（BaseWard 自身的元数据库）默认使用本地 SQLite 文件，也可以改用外部 MySQL 或 PostgreSQL（两者均已实测：MySQL 8.0、PostgreSQL 16），配置见 [docs/configuration.zh-CN.md](docs/configuration.zh-CN.md)。
 
+<a id="connect"></a>
+
 ## 快速开始
 
-前提：Docker 与 Compose v2。不需要任何外部数据库：管理库默认是 `gateway-data` 数据卷里的 SQLite 文件。
+### 接入自己的数据库
 
-1. 配置并启动：
+如果要复用 8080 端口，请先停止演示。建议从测试库和只读账号开始。管理库默认使用 `gateway-data` 卷中的 SQLite。以下命令需要 Docker Compose v2 和本地 Python 3，请在新克隆的仓库根目录执行。
 
 ```bash
-git clone https://github.com/billsking/baseward.git
-cd baseward
 cp .env.example .env
 python scripts/gen_master_key.py   # 输出填入 GATEWAY_MASTER_KEY
 # 编辑 .env：填 GATEWAY_ADMIN_PASSWORD（首次启动创建管理员）
@@ -80,19 +132,21 @@ curl http://127.0.0.1:8080/healthz  # {"status":"ok"}
 
 首次启动会自动建表，并在管理库还没有管理员时用 `GATEWAY_ADMIN_USER` / `GATEWAY_ADMIN_PASSWORD` 创建管理员。
 
-2. 打开 `http://<服务器IP>:8080/admin`，新建数据源、创建 Token，然后在 MCP 客户端里指向 `http://<服务器IP>:8080/mcp`：
+打开[管理后台](http://127.0.0.1:8080/admin)，新建数据源并创建限定权限的 Token。在 MCP 客户端中配置本地地址和授权头。
 
 ```json
 {
   "mcpServers": {
     "baseward": {
       "type": "streamableHttp",
-      "url": "http://<服务器IP>:8080/mcp",
+      "url": "http://127.0.0.1:8080/mcp",
       "headers": {"Authorization": "Bearer gw_xxxxxxxx"}
     }
   }
 }
 ```
+
+请使用为该库单独创建的 Token，并按客户端的配置格式调整 JSON。非本机部署请先[配置 HTTPS](docs/deployment.zh-CN.md)。服务提供 `/healthz`、`/readyz` 和可选的 `/metrics` 端点。
 
 ### 使用外部数据库作为管理库
 
@@ -114,24 +168,6 @@ GRANT CREATE, ALTER, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON db_gat
 启动时会按文件名顺序重放 `migrations/*.sql`，所以账号需要上述 DDL 权限；非 MySQL 后端由 ORM 元数据建表并在升级时同步缺失列、缺失唯一约束（PostgreSQL 另同步 `VARCHAR` 列宽扩长），不重放 MySQL SQL 迁移。
 
 管理库在容器外时，`GATEWAY_DB_HOST` 填 MySQL 地址。MySQL 装在部署机本机时填 `host.docker.internal`（compose 已配 `extra_hosts`，需 Docker 20.10+）——容器里的 `127.0.0.1` 指向容器自己。
-
-### 一键演示（零配置）
-
-不想先配 `.env` 或本机已有 MySQL 占用 3306 时，用独立的演示编排文件：
-
-```bash
-docker compose -f docker-compose.demo.yml up -d --build
-
-# 查看自动生成的管理员密码、主密钥与演示 Token（保存在数据卷，重启不变）
-docker compose -f docker-compose.demo.yml exec gateway cat /data/demo-secrets.env
-
-# 或直接查看启动横幅（含访问地址、密码、Token 与示例 SQL）
-docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard demo"
-```
-
-- 打开 `http://127.0.0.1:8080/admin`（默认只绑定宿主机回环地址），用上面的 `admin` 密码登录；演示数据源 `demo-shop`（`demo_shop.customers` / `demo_shop.orders`）和限定在该库的只读 Token 已自动配好，可直接执行 `SELECT * FROM demo_shop.customers LIMIT 5` 观察手机号、姓名、身份证、邮箱的自动脱敏。
-- 内置 MySQL 8.0 容器同时承载演示管理库和业务演示库，**不向宿主机映射 3306 端口**；3307 导出通道映射到 `127.0.0.1:13307` 供体验导出凭证。MySQL 演示账号只存在于内部 compose 网络，**请勿把演示配置用于生产**。
-- 停止并清空演示数据：`docker compose -f docker-compose.demo.yml down -v`（只删除 `baseward-demo` 项目的卷，不影响正式部署的 `gateway-data`）。
 
 ## 能力
 

@@ -5,11 +5,10 @@ Runs inside the gateway container before uvicorn:
 1. Generates GATEWAY_MASTER_KEY and a strong admin password on first run and persists them
    in /data/demo-secrets.env on the writable data volume (restarts reuse the same key).
 2. Waits for the management MySQL, runs migrations, and seeds the initial super admin.
-3. Waits for the demo business database (demo_shop), registers a read-only datasource and
-   a least-privilege demo Token restricted to demo_shop.
-4. Prints a banner with the admin URL, password, MCP URL and demo Token, then execs uvicorn.
+3. Registers the sample shop, the original demo agent and two scoped payment roles.
+4. Prints local entry points and starts uvicorn. Credentials stay on the demo volume.
 
-Never use this script in production: it prints credentials to container logs for local demo convenience.
+For docker-compose.demo.yml only. Never use these sample accounts in production.
 """
 
 from __future__ import annotations
@@ -40,15 +39,22 @@ from app.db.schema import (  # noqa: E402
     wait_for_db,
 )
 from app.security.crypto import encrypt_secret  # noqa: E402
-from app.tokens.scope import TokenScope  # noqa: E402
+from app.tokens.scope import ColumnRef, TableRef, TokenScope  # noqa: E402
 from app.tokens.service import TokenService  # noqa: E402
 
 DEMO_DS_NAME = "demo-shop"
-DEMO_DS_REMARK = "内置演示库（客户与订单，姓名/手机号/身份证/邮箱自动脱敏）"
+DEMO_DS_REMARK = "Demo shop / 客户、订单与支付流水（模拟数据）"
 DEMO_DB_NAME = "demo_shop"
 DEMO_BIZ_USER = "demo_reader"
 DEMO_BIZ_PASSWORD = "demo-reader-local-pw"
 DEMO_TOKEN_USER = "demo-agent"
+PAYMENT_ROLES = {
+    "pay-oncall": (
+        "GATEWAY_DEMO_ONCALL_TOKEN",
+        ("order_no", "channel", "status", "attempted_at"),
+    ),
+    "pay-support": ("GATEWAY_DEMO_SUPPORT_TOKEN", ("order_no", "phone")),
+}
 SECRETS_FILE_NAME = "demo-secrets.env"
 
 
@@ -99,41 +105,57 @@ def load_or_create_secrets(path: Path) -> dict[str, str]:
     return values
 
 
-def save_demo_token(path: Path, token: str) -> None:
+def save_demo_token(path: Path, token: str, key: str = "GATEWAY_DEMO_TOKEN") -> None:
     values = _read_kv(path)
-    values["GATEWAY_DEMO_TOKEN"] = token
+    values[key] = token
     _write_kv_atomic(path, values)
 
 
-def build_banner(
-    *,
-    public_url: str,
-    admin_user: str,
-    password: str,
-    token: str | None,
-) -> str:
+def build_banner(*, public_url: str, admin_user: str) -> str:
     base = public_url.rstrip("/")
-    lines = [
-        "=" * 64,
-        "BaseWard 一键演示已就绪 / BaseWard demo is ready",
-        f"管理后台 Admin UI : {base}/admin",
-        f"管理员 Username   : {admin_user}",
-        f"密码 Password     : {password}",
-        f"MCP 地址 MCP URL  : {base}/mcp",
-    ]
-    if token:
-        lines.append(f"演示 Token        : {token}")
-    lines.extend(
+    return "\n".join(
         [
-            f"示例 SQL          : SELECT * FROM {DEMO_DB_NAME}.customers LIMIT 5",
-            "查看凭证命令      : docker compose -f docker-compose.demo.yml exec gateway cat /data/demo-secrets.env",
-            "=" * 64,
+            "BaseWard 一键演示 / BaseWard demo",
+            f"管理后台 Admin UI  {base}/admin ({admin_user})",
+            f"MCP                {base}/mcp",
+            "支付排障 Payment triage",
+            "  docker compose -f docker-compose.demo.yml exec gateway python scripts/demo_payment.py",
+            f"客户示例 Customers   SELECT * FROM {DEMO_DB_NAME}.customers LIMIT 5",
         ]
     )
-    return "\n".join(lines)
 
 
-async def _wait_for_business_db(host: str, port: int, timeout_seconds: int = 120) -> None:
+def demo_scopes(ds_id: int) -> dict[str, tuple[str, TokenScope]]:
+    scopes = {
+        DEMO_TOKEN_USER: (
+            "GATEWAY_DEMO_TOKEN",
+            TokenScope(
+                datasources=frozenset({ds_id}),
+                unrestricted_tables=frozenset(),
+                unrestricted_databases=frozenset({(ds_id, DEMO_DB_NAME)}),
+            ),
+        )
+    }
+    for label, (key, columns) in PAYMENT_ROLES.items():
+        scopes[label] = (
+            key,
+            TokenScope(
+                datasources=frozenset({ds_id}),
+                tables=frozenset({TableRef(ds_id, DEMO_DB_NAME, "pay_attempt")}),
+                columns=frozenset(
+                    ColumnRef(ds_id, DEMO_DB_NAME, "pay_attempt", col)
+                    for col in columns
+                ),
+                unrestricted_tables=frozenset(),
+                unrestricted_databases=frozenset(),
+            ),
+        )
+    return scopes
+
+
+async def _wait_for_business_db(
+    host: str, port: int, timeout_seconds: int = 120
+) -> None:
     deadline = asyncio.get_running_loop().time() + timeout_seconds
     attempt = 0
     while True:
@@ -158,7 +180,9 @@ async def _wait_for_business_db(host: str, port: int, timeout_seconds: int = 120
             if conn is not None:
                 conn.close()
             if asyncio.get_running_loop().time() >= deadline:
-                raise RuntimeError("演示业务库等待超时，请查看 demo-db 容器日志") from exc
+                raise RuntimeError(
+                    "演示业务库等待超时，请查看 demo-db 容器日志"
+                ) from exc
             print(f"[demo] 等待演示业务库就绪（第 {attempt} 次）：{exc}", flush=True)
             await asyncio.sleep(2)
 
@@ -168,7 +192,7 @@ async def prepare_demo_data(
     mgmt_engine,
     secrets_path: Path,
     persisted: dict[str, str],
-) -> str | None:
+) -> None:
     factory = create_session_factory(mgmt_engine)
     await ensure_schema(mgmt_engine)
     async with factory() as session:
@@ -215,31 +239,32 @@ async def prepare_demo_data(
             )
             await session.commit()
             ds_id = row.id
-        await databases_module.sync_on_save(factory, ds_id, [DEMO_DB_NAME], DEMO_DB_NAME)
+        await databases_module.sync_on_save(
+            factory, ds_id, [DEMO_DB_NAME], DEMO_DB_NAME
+        )
 
     token_service = TokenService(factory)
-    token_plain = persisted.get("GATEWAY_DEMO_TOKEN")
-    if token_plain and await token_service.authenticate(token_plain) is not None:
-        return token_plain
-
-    scope = TokenScope(
-        datasources=frozenset({ds_id}),
-        unrestricted_tables=frozenset(),
-        unrestricted_databases=frozenset({(ds_id, DEMO_DB_NAME)}),
-    )
-    now = utcnow()
-    async with factory() as session:
-        clash = await session.scalar(
-            select(ApiToken.id).where(
-                ApiToken.user_name == DEMO_TOKEN_USER,
-                ApiToken.enabled == 1,
-                or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > now),
+    # A valid shop token may predate this demo. Seed the two payment roles independently.
+    for label, (key, scope) in demo_scopes(ds_id).items():
+        existing = persisted.get(key)
+        # Payment grants are editable. Never replace a deliberately revoked role on restart.
+        if existing and (
+            label in PAYMENT_ROLES
+            or await token_service.authenticate(existing) is not None
+        ):
+            continue
+        now = utcnow()
+        async with factory() as session:
+            clash = await session.scalar(
+                select(ApiToken.id).where(
+                    ApiToken.user_name == label,
+                    ApiToken.enabled == 1,
+                    or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > now),
+                )
             )
-        )
-    label = DEMO_TOKEN_USER if clash is None else f"{DEMO_TOKEN_USER}-{secrets.token_hex(3)}"
-    token_plain, _ = await token_service.create(label, scope)
-    save_demo_token(secrets_path, token_plain)
-    return token_plain
+        name = label if clash is None else f"{label}-{secrets.token_hex(3)}"
+        token_plain, _ = await token_service.create(name, scope)
+        save_demo_token(secrets_path, token_plain, key)
 
 
 async def amain() -> None:
@@ -261,9 +286,7 @@ async def amain() -> None:
     mgmt_engine = create_management_engine(settings)
     try:
         await wait_for_db(mgmt_engine, attempts=60, interval=2)
-        token_plain = await prepare_demo_data(
-            settings, mgmt_engine, secrets_path, persisted
-        )
+        await prepare_demo_data(settings, mgmt_engine, secrets_path, persisted)
     finally:
         await mgmt_engine.dispose()
 
@@ -272,18 +295,12 @@ async def amain() -> None:
         "DEMO_PUBLIC_URL",
         f"http://{os.environ.get('DEMO_BIND', '127.0.0.1')}:{os.environ.get('DEMO_HTTP_PORT', '8080')}",
     )
-    print(
-        build_banner(
-            public_url=public_url,
-            admin_user=admin_user,
-            password=persisted["GATEWAY_ADMIN_PASSWORD"],
-            token=token_plain,
-        ),
-        flush=True,
-    )
+    print(build_banner(public_url=public_url, admin_user=admin_user), flush=True)
 
     port = os.environ.get("GATEWAY_PORT", "8080")
-    os.execvp("uvicorn", ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", port])
+    os.execvp(
+        "uvicorn", ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", port]
+    )
 
 
 if __name__ == "__main__":

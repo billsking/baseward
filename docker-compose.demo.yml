@@ -1,9 +1,9 @@
 # Zero-config one-click demo (isolated compose project "baseward-demo").
 # Usage:
-#   docker compose -f docker-compose.demo.yml up -d --build
-#   docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard"
+#   docker compose -f docker-compose.demo.yml up -d --build --wait
+#   docker compose -f docker-compose.demo.yml exec gateway python scripts/demo_payment.py --lang en
 #
-# Not for production: credentials are printed to container logs and stored in the demo volume.
+# Local demo only. Generated credentials stay in the gateway's demo volume.
 name: baseward-demo
 
 services:
@@ -12,6 +12,7 @@ services:
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
+      - --init-file=/etc/baseward/payment.sql
     environment:
       MYSQL_ROOT_PASSWORD: demo-root-local-only
       MYSQL_DATABASE: db_gateway
@@ -19,6 +20,7 @@ services:
     volumes:
       - demo-db-data:/var/lib/mysql
       - ./scripts/demo_init.sql:/docker-entrypoint-initdb.d/01_baseward_demo.sql:ro
+      - ./scripts/demo_payment.sql:/etc/baseward/payment.sql:ro
     expose:
       - "3306"
     healthcheck:
@@ -66,6 +68,12 @@ services:
     volumes:
       - demo-gateway-data:/data
     command: ["python", "scripts/demo_bootstrap.py"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/readyz', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      start_period: 30s
+      retries: 12
     restart: unless-stopped
     init: true
     read_only: true

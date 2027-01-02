@@ -1,0 +1,40 @@
+name: Payment demo feedback / 支付演示反馈
+description: Tell us how far you got, even if you stopped before the first query. 记录首次试用结果或卡点。
+title: "[Demo] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Please omit credentials, logs, company data and screenshots of your environment.
+        本反馈公开可见，请勿粘贴密钥、密码、Token、日志、公司数据或环境截图。
+        [Report security issues privately / 安全问题请私下报告](https://github.com/billsking/baseward/blob/main/SECURITY.md)
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Last step completed / 最后完成了哪一步
+      options:
+        - Read the guide / 读完说明
+        - Started the containers / 启动了容器
+        - Saw the pending orders / 看到了待核对订单
+        - Compared both roles / 看到了拒绝和脱敏结果
+        - Opened the audit detail / 打开了审计详情
+        - Tried my own question / 用自己的问题试了查询
+    validations:
+      required: true
+  - type: textarea
+    id: experience
+    attributes:
+      label: What worked or got in the way? / 哪里有帮助，哪里卡住了？
+      description: A sentence is enough. If it failed, include the step, expected result and actual behavior. 一句话即可。遇到问题时，请说明操作、预期和实际表现。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version and platform / 版本与平台
+      description: Optional. BaseWard revision, OS and Compose version. 选填项目版本、系统和 Compose 版本。
+  - type: input
+    id: time
+    attributes:
+      label: Approximate time to first result / 首次看到结果用了多久
+      description: Optional. Note if you needed help. 选填，可备注是否需要协助。

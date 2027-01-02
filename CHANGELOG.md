@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Demo
+
+- Run `scripts/demo_payment.py` in the demo gateway to replay a payment alert via MCP.
+  The demo seeds nine synthetic attempts and two column-scoped roles on new and existing
+  demo volumes. Startup logs no longer print the admin password or demo token.
+
 ### Added
 
 - Introduce an opt-in user access portal, scoped read-only requests, super-admin approval,

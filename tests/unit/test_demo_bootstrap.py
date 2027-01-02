@@ -56,11 +56,10 @@ def test_demo_banner_contains_access_info() -> None:
     banner = mod.build_banner(
         public_url="http://127.0.0.1:8080/",
         admin_user="admin",
-        password="pw-secret",
-        token="gw_demo",
     )
     assert "http://127.0.0.1:8080/admin" in banner
-    assert "pw-secret" in banner and "gw_demo" in banner
+    assert "demo_payment.py" in banner
+    assert "demo-secrets.env" not in banner
     assert "demo_shop.customers" in banner
 
 
@@ -88,6 +87,8 @@ def test_demo_settings_and_compose_are_consistent(monkeypatch) -> None:
     compose = (PROJECT_ROOT / "docker-compose.demo.yml").read_text(encoding="utf-8")
     assert "name: baseward-demo" in compose
     assert "scripts/demo_init.sql" in compose
+    assert "--init-file=/etc/baseward/payment.sql" in compose
+    assert "demo_payment.sql:/etc/baseward/payment.sql:ro" in compose
     assert "scripts/demo_bootstrap.py" in compose
     # Demo MySQL must not be published to the host network.
     assert "3306:3306" not in compose

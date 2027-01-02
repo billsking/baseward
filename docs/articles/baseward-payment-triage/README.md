@@ -8,6 +8,8 @@
 
 下面用 9 条模拟支付流水复现这个场景。业务库是本机 MariaDB 11.8.3。为方便对照，实验用 Python 客户端通过 MCP 向 BaseWard（库卫）提交固定的 SQL，验证网关如何处理请求。后台截图和查询结果均来自实际运行，未使用生产数据。
 
+**在自己的电脑上复现**　按[中文快速演示](../../../README.zh-CN.md#payment-demo)启动内置 MySQL 和 BaseWard。脚本会通过 MCP 跑完两种身份的 7 次调用。演示使用 `demo-shop` 和 `demo_shop.pay_attempt`，下文原始实验使用 `pay_ro` 和 `trade.pay_attempt`，业务口径相同。演示中的通用 `demo-agent` 有整库权限，比较列权限请使用 `pay-oncall` 和 `pay-support`。
+
 ## 一次查数，为什么总要来回问几轮
 
 假设团队的监控按渠道统计失败次数，值班研发没有业务库权限。接到告警后，常见的处理过程是这样的。
