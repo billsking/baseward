@@ -17,6 +17,8 @@ and the [four-engine matrix](https://github.com/billsking/baseward/actions/workf
 OceanBase needs one setting raised first
 (`ob_query_timeout`, see the findings); the others without a run (MySQL 5.7, PolarDB, etc.) are expected to work but unverified.
 
+For `join_query`, check the [pair and direction matrix](mixed-join.md). Passing the policy suite on each server separately does not verify a join between them.
+
 ## Status
 
 | Engine | Protocol | Policy verified | Status |
@@ -211,8 +213,8 @@ cp .env.test.example .env.test   # first use only
 python scripts/verify_compat.py
 ```
 
-By default the command runs all of `tests/integration/`, including cross-instance MySQL
-join tests. Supply an independent MySQL 8 right endpoint via `TEST_JOIN_DB_*`. For an
+By default the command runs all of `tests/integration/`, including cross-instance
+join tests. Supply an independent [tested right endpoint](mixed-join.md) via `TEST_JOIN_DB_*`. For an
 engine covered by a single-instance matrix leg, explicitly run
 `python scripts/verify_compat.py --single-instance`: only `test_join_query.py` is excluded
 before collection, and the result is labeled single-instance. All other tests remain mandatory. Unset `PYTEST_ADDOPTS` and `PYTEST_PLUGINS`

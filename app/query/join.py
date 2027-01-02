@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dt_time, timedelta
 from decimal import Decimal
@@ -192,6 +193,26 @@ async def _connection_id(conn) -> int | None:
         return None
 
 
+@contextmanager
+def _stream_result(result):
+    """Close a healthy stream inside the query deadline, before async invalidation.
+
+    aiomysql may need the live socket to drain an unbuffered cursor. After a
+    driver failure or cancellation, leave the broken stream to the caller's
+    kill/invalidate path instead of starting more I/O.
+    """
+    try:
+        yield
+    except JoinError:
+        try:
+            result.close()
+        except Exception:  # noqa: BLE001 - keep the original query error
+            logger.warning("关联查询关闭结果集失败")
+        raise
+    else:
+        result.close()
+
+
 def _read_left_sync(
     sync_conn,
     side: JoinSidePlan,
@@ -208,16 +229,14 @@ def _read_left_sync(
     )
     rows: list[tuple[list, int | None]] = []
     raw_count = 0
-    try:
+    with _stream_result(result):
         while True:
             available = max(1, (budget.limit - budget.used) // max(1, side.estimated_row_bytes))
             batch = result.fetchmany(min(LEFT_BATCH_SIZE, available, limits.max_left_rows + 1 - raw_count))
             if not batch:
-                break
+                return rows
             if raw_count + len(batch) > limits.max_left_rows:
-                raise limit_error(
-                    "error.join.limit_rows", STAGE_LEFT_READ, limit=limits.max_left_rows
-                )
+                raise limit_error("error.join.limit_rows", STAGE_LEFT_READ, limit=limits.max_left_rows)
             if any(len(row) != len(side.internal_columns) for row in batch):
                 raise result_invalid(STAGE_LEFT_READ)
             keys: list[int | None] = []
@@ -239,18 +258,6 @@ def _read_left_sync(
                 rows.append((masked_row, raw_key))
                 if state is not None:
                     state["left_rows"] = raw_count
-        return rows
-    except BaseException:
-        try:
-            sync_conn.invalidate()
-        except Exception:  # noqa: BLE001
-            pass
-        raise
-    finally:
-        try:
-            result.close()
-        except Exception:  # noqa: BLE001
-            logger.warning("关联查询关闭左结果集失败")
 
 
 async def read_left(
@@ -352,7 +359,7 @@ def _read_right_sync(
             "max_row_buffer": RIGHT_FETCH_MAX_ROWS,
         },
     )
-    try:
+    with _stream_result(result):
         batch_set = set(batch)
         local_seen: set[int] = set()
         pairs: list[tuple[int, tuple]] = []
@@ -403,17 +410,6 @@ def _read_right_sync(
                 pairs.append((raw_key, tuple(masked_row)))
             total_fetched += len(chunk)
         return pairs
-    except BaseException:
-        try:
-            sync_conn.invalidate()
-        except Exception:  # noqa: BLE001
-            pass
-        raise
-    finally:
-        try:
-            result.close()
-        except Exception:  # noqa: BLE001
-            logger.warning("关联查询关闭右结果集失败")
 
 
 async def read_right_batches(

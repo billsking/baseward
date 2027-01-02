@@ -34,7 +34,7 @@ pytest -q -m integration
 
 The fixtures create a `dbgw_test_<random>` management database and upstream database for each test and drop them afterwards; they never connect to or modify other databases. Multi-database cases create a second upstream database and add it to the datasource's accessible-databases list.
 
-For `tests/integration/test_join_query.py`, also configure `TEST_JOIN_DB_*` for an independent MySQL 8 instance with a different `@@server_uuid` and permission to create and drop temporary databases. Local runs skip this suite if the second endpoint is missing. The dual-instance CI job requires both endpoints. See the [join acceptance report](join-acceptance.zh-CN.md) for test scope and capacity measurements.
+For `tests/integration/test_join_query.py`, also configure `TEST_JOIN_DB_*` for an independent test instance with permission to create and drop temporary databases. The [mixed-engine test guide](mixed-join.md) lists the identity checks, tested pairs and separate real HTTP commands. Local runs skip this suite if the second endpoint is missing. The dual-instance CI job requires both endpoints. See the [join acceptance report](join-acceptance.zh-CN.md) for test scope and capacity measurements.
 
 Pytest and the export benchmark mask `GATEWAY_DB_URL` from the process and `.env` before
 importing the application. This also covers mixed-case names. The MySQL fixture and benchmark
@@ -88,7 +88,7 @@ PR and push CI run MySQL 8.0. The nightly and manual [Engine Compatibility Matri
 runs MariaDB 11.8, MySQL 8.4, TiDB v8.5.0 (unistore single node) and OceanBase CE 4.4.2.1
 (`MODE=mini`) on separate runners. It sets up the test credentials and OceanBase
 `ob_query_timeout` before running `python scripts/verify_compat.py`. The MySQL 8.4 job adds a second MySQL
-8.0 server; the other jobs pass `--single-instance`, excluding only the dedicated dual-MySQL
+8.0 server; the other jobs pass `--single-instance`, excluding only the dedicated dual-instance
 join module before collection. Use this
 [strict check](compatibility.md#how-to-verify-an-engine) when recording compatibility results.
 For day-to-day development the pytest commands above still allow skips.

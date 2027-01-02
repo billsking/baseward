@@ -76,16 +76,18 @@ unmask 默认 false，保持脱敏；只有用户明确要求导出非脱敏原�
 Token 授予该能力时才传 true。非脱敏导出需要网关全局开关开启，未授权或未启用会直接
 拒绝，不会静默降级。
 """,
-        "instructions.join": """3. 同一数据源（包括跨库）使用 execute_sql。两个不同数据源的小结果等值关联使用 join_query，先核对两侧表、列、授权方向和唯一右键。不要用 information_schema 或 SHOW 探索元数据。路由拒绝时请管理员核对授权，不要自行把键传到另一数据源。""",
+        "instructions.join": """3. 同一数据源（包括跨库）使用 execute_sql。两个不同数据源的小结果等值关联使用 join_query，先用 describe_datasource 查找候选列并确认传键方向已获授权。网关会核验键类型和右侧唯一索引。个人审批 Token 不可用。不要用 information_schema 或 SHOW 探索元数据。路由拒绝时请管理员核对授权，不要自行把键传到另一数据源。""",
+        "join.left_key": "不带前缀、已授权的非敏感 INT 或 BIGINT 列。即使不输出此列，键值也会发送到右侧数据源。",
+        "join.right_key": "不带前缀、与左键同类型且符号属性相同的整数列，须有可验证为可见的完整单列唯一索引。",
         "tool.join_query": """跨实例连表查询：按一次请求从两个不同数据源各取一张物理表并做单键等值关联，返回已脱敏的完整小结果。
 
 示例 {"left":{"datasource":"orders-ro","sql":"SELECT id FROM orders WHERE status = 'failed'"},"right":{"datasource":"members-ro","table":"members","columns":["tier"]},"join":{"type":"left","left_key":"user_id","right_key":"id"}}
-需管理员授权此方向。左键会发送到右库。禁止使用自动识别的敏感键、按脱敏字段筛选或排序。
+个人审批 Token 不可用。需管理员授权此方向。左键会发送到右库。禁止使用自动识别的敏感键、按脱敏字段筛选或排序。
 
 请求由 left、right、join 三个对象组成，不接受其他字段：
 - left: {datasource, database?, sql}。datasource 为数据源名称或唯一备注片段；database 可省略取默认库；sql 必须是一条单表 SELECT，只允许不重复的物理列投影、WHERE（列与字面量比较、IS [NOT] NULL、字面量 IN 最多 200 项、AND/OR 与括号）和按物理列 ORDER BY；最多 32 列、16 KiB。禁止星号、别名、表达式、函数、子查询、JOIN、CTE、集合运算、聚合、窗口、锁、注释提示、LIMIT/OFFSET 和多语句。
 - right: {datasource, database?, table, columns}。table 为单表名；columns 为非空且不重复的物理列名数组（最多 32 个）；不接受自定义 SQL。
-- join: {type, left_key, right_key}。type 只能是 left 或 inner；键名为不带前缀的物理列名；两侧键必须是同种且符号性一致的 INT 或 BIGINT，未脱敏且已授权；右侧键必须有完整的单列唯一索引。
+- join: {type, left_key, right_key}。type 只能是 left 或 inner；键名为不带前缀的物理列名；两侧键必须是同种且符号性一致的 INT 或 BIGINT，未脱敏且已授权；网关必须能确认右侧键具有可见、完整的单列唯一索引。遇到 JOIN_KEY_UNSUPPORTED 请管理员核对键和索引，勿手动传键。
 
 未投影的关联键由网关内部补入并在输出中移除。输出列按来源加前缀（left./right.），固定先左后右。一致性为 best_effort：无跨实例统一快照，批次间数据可能变化。
 不支持写操作、脱敏关闭、导出凭证、自定义批量或跨源聚合排序分页；结果超限时明确报错，请缩小时间范围或减少字段。错误以 JSON {error:{code,message,request_id}} 返回且不附部分数据。
@@ -138,20 +140,22 @@ The credential is bound to source_ip in the response (the source IP the gateway 
 
 unmask defaults to false and keeps masking. Set it to true only when the user explicitly asks for unmasked raw data and an administrator has granted that capability to this token. Plaintext export also requires the gateway-wide switch; a missing grant or disabled switch is rejected, never silently downgraded.
 """,
-        "instructions.join": """3. Use execute_sql within one datasource, including across databases. For a small equality join across two datasources, check both schemas, the approved direction and the unique right key, then use join_query. Do not explore metadata with information_schema or SHOW. On route denial, ask an administrator to check access. Never transfer keys manually.""",
+        "instructions.join": """3. Use execute_sql within one datasource, including across databases. For a small equality join across two datasources, use describe_datasource to find candidate keys. Confirm the transfer direction before calling join_query. The gateway verifies key types and the unique right index. Personal access tokens cannot use this tool. Do not explore metadata with information_schema or SHOW. On route denial, ask an administrator to check access. Never transfer keys manually.""",
         "tool.join_query": """Cross-instance join query: in one call, read one physical table from each of two different datasources, join on a single equality key, and return the complete masked small result.
 
 Example {"left":{"datasource":"orders-ro","sql":"SELECT id FROM orders WHERE status = 'failed'"},"right":{"datasource":"members-ro","table":"members","columns":["tier"]},"join":{"type":"left","left_key":"user_id","right_key":"id"}}
-Requires an approved route in this direction. Left keys go to the right database. Avoid automatically detected sensitive keys and masked filter or sort columns.
+Portal-issued personal tokens cannot use this tool. Requires an approved route in this direction. Left keys go to the right database. Avoid automatically detected sensitive keys and masked filter or sort columns.
 
 The request has exactly three objects left, right, and join, with no other fields:
 - left: {datasource, database?, sql}. datasource is a datasource name or unique remark fragment; database defaults to the datasource default database; sql must be one single-table SELECT with distinct physical columns, an optional WHERE (column-literal comparisons, IS [NOT] NULL, literal IN up to 200 items, AND/OR and parentheses), and optional physical-column ORDER BY; at most 32 columns and 16 KiB. Stars, aliases, expressions, functions, subqueries, joins, CTEs, set operations, aggregates, windows, locks, comment hints, LIMIT/OFFSET, and multiple statements are rejected.
 - right: {datasource, database?, table, columns}. table is a single table name; columns is a non-empty array of distinct physical column names (at most 32); custom SQL is rejected.
-- join: {type, left_key, right_key}. type is left or inner; keys are unprefixed physical column names; both keys must be the same INT or BIGINT type with matching signedness, unmasked and authorized; the right key must have a complete single-column unique index.
+- join: {type, left_key, right_key}. type is left or inner; keys are unprefixed physical column names; both keys must be the same INT or BIGINT type with matching signedness, unmasked and authorized; the gateway must verify a visible, full single-column unique index on the right key. On JOIN_KEY_UNSUPPORTED ask an administrator to check the keys and index. Never transfer keys manually.
 
 An unprojected join key is added internally and removed from the output. Output columns carry source prefixes (left./right.), left side first. Consistency is best_effort: there is no cross-instance snapshot, so batches may change between reads.
 Writes, plaintext mode, export credentials, custom batch sizes, and cross-source aggregation/sorting/pagination are not supported; limit errors fail explicitly, so narrow the time range or select fewer columns. Errors use JSON {error:{code,message,request_id}} without partial data.
 """,
+        "join.left_key": "Unprefixed, authorized, non-sensitive INT or BIGINT column. Its values go to the right datasource even when omitted from the output.",
+        "join.right_key": "Unprefixed column with the same integer type and signedness, backed by a verifiably visible, full single-column unique index.",
         "error.unauthenticated": "Unauthenticated MCP call",
         "error.rate_limited": "Too many requests: this token is limited to {limit} per minute; retry later.",
         "error.too_many_concurrent": "The gateway is handling too many concurrent requests (limit {limit}); retry later.",

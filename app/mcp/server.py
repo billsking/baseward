@@ -228,7 +228,7 @@ def build_mcp(services, metrics: Any = None) -> FastMCP:
         # exhausted quotas never write extra denial rows under overload.
         tool = mcp._tool_manager.get_tool("join_query")
         if tool is not None:
-            tool.parameters = join_tool.input_schema()
+            tool.parameters = join_tool.input_schema(texts)
             original_run = tool.run
 
             async def strict_run(arguments, context=None, convert_result=False):

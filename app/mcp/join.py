@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 FAILURE_AUDIT_TIMEOUT_SECONDS = 2.0
 
 
-def input_schema() -> dict:
+def input_schema(texts: dict[str, str]) -> dict:
     """Describe the wire contract without moving validation ahead of admission and audit."""
     def obj(**fields):
         return {
@@ -78,7 +78,11 @@ def input_schema() -> dict:
         right=obj(datasource=source, database=database, table=name, columns={
             "type": "array", "items": name, "minItems": 1, "maxItems": MAX_COLUMNS, "uniqueItems": True,
         }),
-        join=obj(type={"type": "string", "enum": ["left", "inner"]}, left_key=name, right_key=name),
+        join=obj(
+            type={"type": "string", "enum": ["left", "inner"]},
+            left_key={**name, "description": texts["join.left_key"], "examples": ["user_id"]},
+            right_key={**name, "description": texts["join.right_key"], "examples": ["id"]},
+        ),
     )
 
 

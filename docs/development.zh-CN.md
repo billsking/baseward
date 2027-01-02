@@ -34,7 +34,7 @@ pytest -q -m integration
 
 夹具会为每个测试创建 `dbgw_test_<随机>` 管理库和业务库，结束后删除；不会连接或修改其他库。多库用例另建第二个业务库，并把它加入数据源的可访问库清单。
 
-执行 `tests/integration/test_join_query.py` 时，还要配置 `TEST_JOIN_DB_*`，指向另一个 `@@server_uuid` 不同的 MySQL 8 实例，账号也需具备临时库建删权限。本地未配置第二端时跳过关联专项，双实例 CI 缺少任一端时失败。测试范围与容量数据见[关联查询验收记录](join-acceptance.zh-CN.md)。
+执行 `tests/integration/test_join_query.py` 时，还要配置 `TEST_JOIN_DB_*`，指向独立测试实例，账号也需具备临时库建删权限。实例标识校验、已测组合及独立 HTTP 命令见[跨引擎关联验证](mixed-join.zh-CN.md)。本地未配置第二端时跳过关联专项，双实例 CI 缺少任一端时失败。测试范围与容量数据见[关联查询验收记录](join-acceptance.zh-CN.md)。
 
 pytest 和导出压测在导入应用前会屏蔽进程环境及 `.env` 中的 `GATEWAY_DB_URL`，包括大小写变体。MySQL 夹具和压测使用测试实例上本次创建的临时管理库。PostgreSQL 管理库测试仍需单独指定 `TEST_PG_URL`。
 
@@ -77,7 +77,7 @@ CI 的 `openclaw-bridge` 任务在每次 push/PR 上执行同样三步。
 
 ### 引擎兼容性矩阵（CI 定时与手动）
 
-PR 和 push CI 只跑 MySQL 8.0。[Engine Compatibility Matrix](../.github/workflows/compat.yml) 每晚运行，也支持手动触发。它在独立 runner 上分别启动 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0（unistore 单机）与 OceanBase CE 4.4.2.1（`MODE=mini`）容器，自动配置测试账号与 OceanBase 的 `ob_query_timeout`，再运行 `python scripts/verify_compat.py`。MySQL 8.4 作业另启 MySQL 8.0 右端，其余三个作业显式传入 `--single-instance`，仅在收集前排除双 MySQL 关联专项。留存兼容性实测记录时请用这个[严格验收命令](compatibility.zh-CN.md#如何验证一个引擎)。日常开发仍可用上面的 pytest 命令，允许跳过用例。
+PR 和 push CI 只跑 MySQL 8.0。[Engine Compatibility Matrix](../.github/workflows/compat.yml) 每晚运行，也支持手动触发。它在独立 runner 上分别启动 MariaDB 11.8、MySQL 8.4、TiDB v8.5.0（unistore 单机）与 OceanBase CE 4.4.2.1（`MODE=mini`）容器，自动配置测试账号与 OceanBase 的 `ob_query_timeout`，再运行 `python scripts/verify_compat.py`。MySQL 8.4 作业另启 MySQL 8.0 右端，其余三个作业显式传入 `--single-instance`，仅在收集前排除双实例关联专项。留存兼容性实测记录时请用这个[严格验收命令](compatibility.zh-CN.md#如何验证一个引擎)。日常开发仍可用上面的 pytest 命令，允许跳过用例。
 
 手动触发时将 `engine_filter` 留空可运行全部四个引擎。单独运行时须准确填写 `mariadb-11.8`、`mysql-8.4`、`tidb-v8.5.0` 或 `oceanbase-ce-4.4.2.1`。名称无效时，任务会在启动容器前失败。
 

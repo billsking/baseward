@@ -614,7 +614,10 @@ async def test_join_batch_counts_and_parameter_order(join_env):
         assert statement.count("%s") == len(params)
 
 
-async def test_join_left_row_overflow_stops_before_any_right_query(join_env):
+async def test_join_left_row_overflow_stops_before_any_right_query(join_env, monkeypatch):
+    closed = []
+    left_engine = join_env["left_engine"]
+    monkeypatch.setattr(FakeResult, "close", lambda result: closed.append(left_engine.invalidated))
     join_env["settings"].mcp_join_max_left_rows = 3
     join_env["settings"].mcp_join_batch_size = 3
     with pytest.raises(ToolError) as exc_info:
@@ -622,6 +625,7 @@ async def test_join_left_row_overflow_stops_before_any_right_query(join_env):
     error = error_payload(exc_info.value)["error"]
     assert error["code"] == "JOIN_LIMIT_EXCEEDED"
     assert "row" in error["message"].lower() or "行" in error["message"]
+    assert closed == [0] and join_env["left_engine"].invalidated
     assert join_env["right_engine"].right_calls == []
     rows, total = await join_env["services"].audit.query({"status": "error"})
     assert total == 1 and rows[0].tool == "join_query"
@@ -800,6 +804,34 @@ async def test_join_item_limits_and_malicious_sql_never_execute(join_env):
         )
     assert error_payload(exc_info.value)["error"]["code"] in {"INVALID_ARGUMENT", "MULTI_STATEMENT"}
     assert join_env["left_engine"].left_calls == []
+
+
+@pytest.mark.parametrize(("budget", "side"), [(100, "left"), (300, "right")])
+async def test_join_budget_closes_stream_before_discard(join_env, monkeypatch, budget, side):
+    join_env["left_engine"].left_rows = [(501, 7)]
+    engine = join_env[f"{side}_engine"]
+    closed = []
+    monkeypatch.setattr(FakeResult, "close", lambda result: closed.append(engine.invalidated))
+    join_env["settings"].mcp_join_max_work_bytes = budget
+    with pytest.raises(ToolError) as exc_info:
+        await _call(join_env)
+    assert error_payload(exc_info.value)["error"]["code"] == "JOIN_LIMIT_EXCEEDED"
+    assert closed == ([0] if side == "left" else [0, 0])
+    assert engine.invalidated == 1
+
+
+async def test_cancel_during_stream_fetch_discards_without_draining(join_env, monkeypatch):
+    def cancel(result, size):
+        raise asyncio.CancelledError()
+
+    def unexpected_drain(result):
+        pytest.fail("a cancelled stream must not start more I/O")
+
+    monkeypatch.setattr(TrackingResult, "fetchmany", cancel)
+    monkeypatch.setattr(TrackingResult, "close", unexpected_drain)
+    with pytest.raises(asyncio.CancelledError):
+        await _call(join_env)
+    assert join_env["right_engine"].invalidated == 1
 
 
 async def test_join_work_budget_and_result_bytes_limits(join_env):
@@ -1229,7 +1261,9 @@ async def test_join_tool_registration_bilingual_and_strict_arguments(join_env):
     en_tools = {tool.name: tool.description for tool in en_mcp._tool_manager.list_tools()}
     assert len(en_tools) == 6
     assert "Cross-instance" in en_tools["join_query"]
-    for server in (zh_mcp, en_mcp):
+    for server, personal, visible in ((zh_mcp, "个人", "可见"), (en_mcp, "personal", "visible")):
+        assert personal in server.instructions.lower()
+        assert personal in server._tool_manager.get_tool("join_query").description.lower()
         assert "join_query" in server.instructions
         schema = next(t.inputSchema for t in await server.list_tools() if t.name == "join_query")
         assert schema["required"] == ["left", "right", "join"]
@@ -1238,7 +1272,10 @@ async def test_join_tool_registration_bilingual_and_strict_arguments(join_env):
         assert all(not obj["additionalProperties"] for obj in fields.values())
         assert fields["left"]["required"] == ["datasource", "sql"]
         assert fields["right"]["properties"]["columns"]["maxItems"] == 32
-        assert fields["join"]["properties"]["type"]["enum"] == ["left", "inner"]
+        keys = fields["join"]["properties"]
+        assert keys["type"]["enum"] == ["left", "inner"]
+        assert "BIGINT" in keys["left_key"]["description"]
+        assert visible in keys["right_key"]["description"]
     assert not any("一" <= ch <= "鿿" for ch in en_tools["join_query"])
 
     token = current_principal.set(join_env["principal"])

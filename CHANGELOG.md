@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Clarify directional key transfer, personal-token restrictions and visible index requirements
+  during MCP discovery. Add [mixed-engine join verification](docs/mixed-join.md) for
+  independent MySQL, MariaDB and standalone TiDB instances.
 - Introduce an opt-in user access portal, scoped read-only requests, super-admin approval,
   time-limited grants and revocable personal MCP tokens. Existing admin-issued tokens retain
   their existing permissions. User-bound tokens cannot issue exchange or SQL export credentials.
@@ -37,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject ambiguous unique-index metadata and unverified or oversized projections before
+  reading business rows. Account for utf8mb4 expansion on narrow source encodings.
+  Close the exhausted left cursor before invalidating its connection on row overflow.
 - Guard both join audit legs against conflicting terminal updates. A failed intent
   can no longer finalize another call that used the same trace ID. Long trace IDs
   and conflicting failure records use a separate audit UUID.

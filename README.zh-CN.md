@@ -205,7 +205,7 @@ GRANT CREATE, ALTER, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON db_gat
 | `issue_export_credential` | 用一条 SELECT 换短期 MySQL 只读凭证 |
 | [`join_query`](docs/mcp-tools.zh-CN.md#join_query) | 默认关闭。用一条受限的只读查询从两个数据源各取一张表，按单个整数键关联并返回脱敏小结果。 |
 
-同一数据源内跨库关联用 `execute_sql`。跨实例时先在 `tools/list` 中检查 `join_query`，并确认允许向右库发送关联键。参见[首次调用示例](docs/mcp-tools.zh-CN.md#join_query)和[管理员路由配置](docs/configuration.zh-CN.md#gateway_mcp_join_routes)。
+同一数据源内跨库关联用 `execute_sql`。跨实例时先在 `tools/list` 中检查 `join_query`，并确认允许向右库发送关联键。单引擎兼容记录不覆盖跨引擎关联，请另查[实测组合和方向](docs/mixed-join.zh-CN.md)。参见[首次调用示例](docs/mcp-tools.zh-CN.md#join_query)和[管理员路由配置](docs/configuration.zh-CN.md#gateway_mcp_join_routes)。
 
 工具参数、授权口径与错误码见 [docs/mcp-tools.zh-CN.md](docs/mcp-tools.zh-CN.md)；导出协议见 [docs/export-credential.zh-CN.md](docs/export-credential.zh-CN.md)。
 
