@@ -2890,8 +2890,8 @@ MESSAGES.update({
         "en": "The final response exceeds the UTF-8 byte budget; select fewer columns or rows",
     },
     "error.join.limit_width": {
-        "zh-CN": "单行投影过宽或包含无界大字段；请减少字段或改用有界类型",
-        "en": "A projected row is too wide or contains an unbounded large field; select fewer or bounded columns",
+        "zh-CN": "单侧投影行宽估算超过 64 KiB，或无法核实列类型及宽度。请减少字段或改用有界类型",
+        "en": "A projected row exceeds the 64 KiB estimate per side or its column types or widths cannot be verified. Select fewer columns with known bounds.",
     },
     "error.join.timeout": {
         "zh-CN": "关联查询超过总时限（{seconds} 秒），已停止后续读取",

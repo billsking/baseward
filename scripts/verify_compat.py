@@ -86,10 +86,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--single-instance", action="store_true",
-        help="Exclude only the dedicated dual-MySQL join module before collection",
+        help="Exclude only the dedicated dual-instance join module before collection",
     )
     args = parser.parse_args()
-    scope = "single-instance" if args.single_instance else "full-dual-mysql"
+    scope = "single-instance" if args.single_instance else "full-dual-instance"
     profile_args = [f"--ignore={SUITE / 'test_join_query.py'}"] if args.single_instance else []
     print(f"Engine compatibility scope: {scope}")
     if os.environ.get("PYTEST_ADDOPTS", "").strip():

@@ -213,11 +213,11 @@ def _read_left_sync(
             available = max(1, (budget.limit - budget.used) // max(1, side.estimated_row_bytes))
             batch = result.fetchmany(min(LEFT_BATCH_SIZE, available, limits.max_left_rows + 1 - raw_count))
             if not batch:
-                break
+                return rows
             if raw_count + len(batch) > limits.max_left_rows:
-                raise limit_error(
-                    "error.join.limit_rows", STAGE_LEFT_READ, limit=limits.max_left_rows
-                )
+                # LIMIT L+1 is exhausted. Close the unbuffered cursor while its
+                # connection is live, before read_left invalidates it on overflow.
+                break
             if any(len(row) != len(side.internal_columns) for row in batch):
                 raise result_invalid(STAGE_LEFT_READ)
             keys: list[int | None] = []
@@ -239,7 +239,6 @@ def _read_left_sync(
                 rows.append((masked_row, raw_key))
                 if state is not None:
                     state["left_rows"] = raw_count
-        return rows
     except BaseException:
         try:
             sync_conn.invalidate()
@@ -251,6 +250,7 @@ def _read_left_sync(
             result.close()
         except Exception:  # noqa: BLE001
             logger.warning("关联查询关闭左结果集失败")
+    raise limit_error("error.join.limit_rows", STAGE_LEFT_READ, limit=limits.max_left_rows)
 
 
 async def read_left(

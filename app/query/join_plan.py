@@ -83,46 +83,16 @@ _ALLOWED_AST_NODES = (
 
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
-# Projected columns of these types have no practical bound; the first release rejects them.
-UNBOUNDED_COLUMN_TYPES = frozenset(
-    {
-        "tinytext",
-        "text",
-        "mediumtext",
-        "longtext",
-        "tinyblob",
-        "blob",
-        "mediumblob",
-        "longblob",
-        "json",
-        "geometry",
-        "point",
-        "linestring",
-        "polygon",
-        "multipoint",
-        "multilinestring",
-        "multipolygon",
-        "geometrycollection",
-        "vector",
-    }
-)
-
+# Mirror the executor's Python value charges, not the engine's storage layout.
 _FIXED_TYPE_BYTES = {
-    "tinyint": 1,
-    "smallint": 2,
-    "mediumint": 3,
-    "int": 4,
-    "integer": 4,
-    "bigint": 8,
-    "float": 4,
-    "double": 8,
-    "real": 8,
-    "date": 3,
-    "time": 8,
-    "datetime": 8,
-    "timestamp": 4,
-    "year": 1,
-    "bit": 8,
+    **dict.fromkeys((
+        "tinyint", "smallint", "mediumint", "int", "integer", "bigint",
+        "float", "double", "real", "year", "bit",
+    ), 8),
+    "date": 10,
+    "time": 26,
+    "datetime": 26,
+    "timestamp": 26,
 }
 
 _WORD_RE = re.compile(r"^[\w$]+$", re.UNICODE)
@@ -919,13 +889,15 @@ def _db_join_error(code: str, stage: str, request_id: str | None = None) -> Join
     return JoinError(code, message, stage=stage, status="error")
 
 
-def _is_missing_visibility_column(exc: BaseException) -> bool:
+def _is_missing_visibility_column(exc: BaseException, column: str) -> bool:
     original = getattr(exc, "orig", exc)
     args = getattr(original, "args", ())
-    if args and args[0] == 1054:
-        return True
     text = str(original).lower()
-    return "is_visible" in text and ("unknown column" in text or "doesn't exist" in text)
+    if not re.search(rf"\b{column}\b", text):
+        return False
+    if args and isinstance(args[0], int):
+        return args[0] == 1054
+    return "unknown column" in text or "doesn't exist" in text
 
 
 async def _fetch_index_rows(conn, database: str, table: str):
@@ -940,19 +912,22 @@ async def _fetch_index_rows(conn, database: str, table: str):
         rows = (await conn.exec_driver_sql(query_visible, (database, table))).fetchall()
         return tuple(tuple(row) for row in rows)
     except Exception as exc:  # noqa: BLE001
-        if not _is_missing_visibility_column(exc):
+        if not _is_missing_visibility_column(exc, "is_visible"):
             raise
         # MariaDB 10.6+ exposes the inverse flag instead.
         try:
             rows = (await conn.exec_driver_sql(
-                query_visible.replace("is_visible", "CASE WHEN ignored = 'NO' THEN 'YES' ELSE 'NO' END"),
+                query_visible.replace("is_visible", "ignored"),
                 (database, table),
             )).fetchall()
         except Exception as legacy_exc:  # noqa: BLE001
-            if _is_missing_visibility_column(legacy_exc):
+            if _is_missing_visibility_column(legacy_exc, "ignored"):
                 return ()
             raise
-        return tuple(tuple(row) for row in rows)
+        # Compare the raw flag without the source's case or padding collation.
+        if any(len(row) != 7 for row in rows):
+            return ()
+        return tuple((*row[:6], "YES" if row[6] == "NO" else "NO") for row in rows)
 
 
 async def _fetch_metadata_body(conn, database: str, table: str, *, need_indexes: bool):
@@ -1058,27 +1033,25 @@ def index_supports_unique_key(index_rows: tuple[tuple[Any, ...], ...] | list[Any
     """True when one unique index consists solely of the full, non-prefix, non-expression key."""
     groups: dict[str, list[tuple[Any, ...]]] = {}
     for row in index_rows:
-        if len(row) < 5:
-            continue
-        index_name = row[0]
-        if index_name is None:
-            continue
-        groups.setdefault(str(index_name), []).append(tuple(row))
+        # Dropping malformed rows could turn a composite index into a single-column one.
+        if len(row) != 7 or not isinstance(row[0], str) or not row[0].strip():
+            return False
+        groups.setdefault(row[0].lower(), []).append(tuple(row))
     key_lower = key.lower()
     for rows in groups.values():
         if len(rows) != 1:
             # Composite index (including key as leading column) is not enough.
             continue
-        _name, non_unique, seq, column_name, sub_part = rows[0][:5]
+        _name, non_unique, seq, column_name, sub_part, index_type, visible = rows[0]
         if str(non_unique) != "0" or str(seq) != "1":
             continue
-        if sub_part is not None and str(sub_part) != "0":
+        if sub_part is not None:
             continue
-        if column_name is None or str(column_name).lower() != key_lower:
+        if not isinstance(column_name, str) or column_name.lower() != key_lower:
             continue
-        if len(rows[0]) < 7 or str(rows[0][6]).strip().upper() not in {"YES", "1", "TRUE"}:
+        if visible != "YES":
             continue
-        if str(rows[0][5]).upper() not in {"BTREE", "HASH"}:
+        if str(index_type).upper() not in {"BTREE", "HASH"}:
             continue
         return True
     return False
@@ -1086,29 +1059,22 @@ def index_supports_unique_key(index_rows: tuple[tuple[Any, ...], ...] | list[Any
 
 def _estimate_column_bytes(column: ColumnMeta) -> int | None:
     data_type = (column.data_type or "").strip().lower()
-    if data_type in UNBOUNDED_COLUMN_TYPES:
-        return None
-    if data_type in {"char", "varchar"}:
-        if column.char_octet_length:
-            return column.char_octet_length
-        if column.char_max_length:
-            return column.char_max_length * 4
-        return 4 * 1024
-    if data_type in {"binary", "varbinary"}:
-        if column.char_max_length:
-            return column.char_max_length
-        return 4 * 1024
+    if data_type in {"char", "varchar", "enum", "set", "binary", "varbinary"}:
+        length, octets = column.char_max_length, column.char_octet_length
+        if length is None or length < 0 or octets is None or octets < length:
+            return None
+        # CHARACTER_OCTET_LENGTH describes storage. The pool requests utf8mb4
+        # results, so text from a single-byte charset can expand in transit.
+        if data_type in {"binary", "varbinary"}:
+            return octets
+        return max(octets, length * 4)
     if data_type in {"decimal", "numeric"}:
-        precision = column.numeric_precision or 38
-        return max(4, precision // 2 + 4)
-    if data_type in {"enum", "set"}:
-        if column.char_max_length:
-            return column.char_max_length * 4
-        return 4 * 1024
-    if data_type in _FIXED_TYPE_BYTES:
-        return _FIXED_TYPE_BYTES[data_type]
-    # Unknown but bounded-looking types are charged conservatively; unbounded ones are rejected above.
-    return 16
+        precision = column.numeric_precision
+        # Decimal values are charged as text by the executor, including sign,
+        # decimal separator and the leading zero for a purely fractional value.
+        return precision + 3 if precision is not None and precision > 0 else None
+    # Unknown engine-specific types, like large objects, have no verified bound.
+    return _FIXED_TYPE_BYTES.get(data_type)
 
 
 def estimate_row_bytes(columns: list[ColumnMeta]) -> tuple[int | None, bool]:

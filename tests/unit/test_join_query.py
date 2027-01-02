@@ -614,7 +614,10 @@ async def test_join_batch_counts_and_parameter_order(join_env):
         assert statement.count("%s") == len(params)
 
 
-async def test_join_left_row_overflow_stops_before_any_right_query(join_env):
+async def test_join_left_row_overflow_stops_before_any_right_query(join_env, monkeypatch):
+    closed = []
+    left_engine = join_env["left_engine"]
+    monkeypatch.setattr(FakeResult, "close", lambda result: closed.append(left_engine.invalidated))
     join_env["settings"].mcp_join_max_left_rows = 3
     join_env["settings"].mcp_join_batch_size = 3
     with pytest.raises(ToolError) as exc_info:
@@ -622,6 +625,7 @@ async def test_join_left_row_overflow_stops_before_any_right_query(join_env):
     error = error_payload(exc_info.value)["error"]
     assert error["code"] == "JOIN_LIMIT_EXCEEDED"
     assert "row" in error["message"].lower() or "行" in error["message"]
+    assert closed == [0] and join_env["left_engine"].invalidated
     assert join_env["right_engine"].right_calls == []
     rows, total = await join_env["services"].audit.query({"status": "error"})
     assert total == 1 and rows[0].tool == "join_query"
@@ -1229,7 +1233,9 @@ async def test_join_tool_registration_bilingual_and_strict_arguments(join_env):
     en_tools = {tool.name: tool.description for tool in en_mcp._tool_manager.list_tools()}
     assert len(en_tools) == 6
     assert "Cross-instance" in en_tools["join_query"]
-    for server in (zh_mcp, en_mcp):
+    for server, personal, visible in ((zh_mcp, "个人", "可见"), (en_mcp, "personal", "visible")):
+        assert personal in server.instructions.lower()
+        assert personal in server._tool_manager.get_tool("join_query").description.lower()
         assert "join_query" in server.instructions
         schema = next(t.inputSchema for t in await server.list_tools() if t.name == "join_query")
         assert schema["required"] == ["left", "right", "join"]
@@ -1238,7 +1244,10 @@ async def test_join_tool_registration_bilingual_and_strict_arguments(join_env):
         assert all(not obj["additionalProperties"] for obj in fields.values())
         assert fields["left"]["required"] == ["datasource", "sql"]
         assert fields["right"]["properties"]["columns"]["maxItems"] == 32
-        assert fields["join"]["properties"]["type"]["enum"] == ["left", "inner"]
+        keys = fields["join"]["properties"]
+        assert keys["type"]["enum"] == ["left", "inner"]
+        assert "BIGINT" in keys["left_key"]["description"]
+        assert visible in keys["right_key"]["description"]
     assert not any("一" <= ch <= "鿿" for ch in en_tools["join_query"])
 
     token = current_principal.set(join_env["principal"])

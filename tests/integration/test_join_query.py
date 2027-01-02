@@ -1,6 +1,6 @@
 """End-to-end join query over real MySQL management/business tables (marked integration).
 
-Both ends use independent temporary databases on two MySQL instances configured by
+Both ends use independent temporary databases on two MySQL-family instances configured by
 ``TEST_DB_*`` and ``TEST_JOIN_DB_*``; missing second-instance configuration skips locally
 but fails in CI. Same-named tables on both ends carry distinct sentinel values and
 one real MCP ClientSession call proves the result and right audit leg come from instance two.
@@ -25,6 +25,7 @@ from app.mcp.join import join_query
 from app.mcp.server import build_mcp
 from app.security.mcp_auth import BearerAuthMiddleware
 from tests.integration.conftest import (
+    _create_database,
     _drop_databases,
     _url,
     business_engine,
@@ -51,7 +52,7 @@ def join_config(test_config):
     config = test_config.get("join")
     if not config:
         message = (
-            "缺少第二端 MySQL 配置：需要在 .env.test 中设置 TEST_JOIN_DB_HOST、"
+            "缺少第二端 MySQL 协议族配置：需要在 .env.test 中设置 TEST_JOIN_DB_HOST、"
             "TEST_JOIN_DB_USER、TEST_JOIN_DB_PASSWORD（及可选端口/前缀）"
         )
         if os.getenv("CI", "").lower() not in {"", "0", "false"}:
@@ -60,52 +61,49 @@ def join_config(test_config):
     return config
 
 
-async def _server_uuid(config: dict) -> str:
-    engine = create_async_engine(_url(config), connect_args={"connect_timeout": 5})
-    try:
-        async with engine.connect() as conn:
-            value = (await conn.exec_driver_sql("SELECT @@server_uuid")).scalar_one()
-            assert value, "MySQL server_uuid must not be empty"
-    finally:
-        await engine.dispose()
-    return str(value)
+async def _instance_identity(conn) -> tuple[str, str]:
+    """Identify disposable servers, never accept TiDB's all-zero compatibility UUID."""
+    version = (await conn.exec_driver_sql("SELECT VERSION()")).scalar_one().lower()
+    if "tidb" in version:
+        # Only a standalone TiDB node is in scope. Multiple rows fail this assertion.
+        family = "tidb"
+        query = "SELECT instance FROM information_schema.cluster_info WHERE type = 'tidb'"
+    elif "mariadb" in version:
+        family, query = "mariadb", "SELECT @@server_uid"
+    else:
+        family, query = "mysql", "SELECT @@server_uuid"
+    identity = (await conn.exec_driver_sql(query)).scalar_one()
+    assert identity and identity.strip() and identity != "00000000-0000-0000-0000-000000000000"
+    return family, identity
 
 
 @asynccontextmanager
-async def _join_setup(env, join_config):
-    primary_config = {
-        "host": env.db_host,
-        "port": env.db_port,
-        "user": env.db_user,
-        "password": env.db_password,
-    }
+async def _join_setup(env, join_config, *, left_ddl=JOIN_MEMBERS_DDL, right_ddl=JOIN_MEMBERS_DDL):
     right_db = f"{join_config['prefix'][:36]}_{secrets.token_hex(4)}"
     right_admin = create_async_engine(
         _url(join_config), pool_pre_ping=True, connect_args={"connect_timeout": 5}
     )
     primary = business_engine(env)
     right_engine = None
-    created = False
+    created = []
     try:
-        # Fail loudly when the second instance is unreachable.
-        async with right_admin.connect() as conn:
-            await conn.exec_driver_sql("SELECT 1")
-        primary_uuid = await _server_uuid(primary_config)
-        right_uuid = await _server_uuid(join_config)
-        assert primary_uuid and right_uuid and primary_uuid != right_uuid, (
-            "TEST_JOIN_DB_* must point at an independent MySQL instance with a different server_uuid"
-        )
-
-        async with right_admin.begin() as conn:
-            await conn.exec_driver_sql(
-                f"CREATE DATABASE `{right_db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+        async with primary.connect() as left_conn, right_admin.connect() as right_conn:
+            left_id = await _instance_identity(left_conn)
+            right_id = await _instance_identity(right_conn)
+            assert left_id != right_id, "TEST_JOIN_DB_* must identify an independent instance"
+            # Also reject aliases/proxies that can see the same disposable schema.
+            overlap = await right_conn.exec_driver_sql(
+                "SELECT schema_name FROM information_schema.schemata WHERE schema_name = %s",
+                (env.biz_db,),
             )
-        created = True
+            assert not overlap.all(), "The right server can see the left test database"
+
+        await _create_database(right_admin, right_db, created)
         right_engine = create_async_engine(
             _url(join_config, right_db), connect_args={"connect_timeout": 5}
         )
         async with right_engine.begin() as conn:
-            await conn.exec_driver_sql(JOIN_MEMBERS_DDL)
+            await conn.exec_driver_sql(right_ddl)
             await conn.exec_driver_sql(
                 "INSERT INTO join_members (id, user_id, tier, phone, marker) "
                 "VALUES (%s, %s, %s, %s, %s), (%s, %s, %s, %s, %s)",
@@ -126,7 +124,7 @@ async def _join_setup(env, join_config):
         # Same table name on the primary instance with different sentinel payloads.
         async with primary.begin() as conn:
             await conn.exec_driver_sql("DROP TABLE IF EXISTS join_members")
-            await conn.exec_driver_sql(JOIN_MEMBERS_DDL)
+            await conn.exec_driver_sql(left_ddl)
             await conn.exec_driver_sql(
                 "INSERT INTO join_members (id, user_id, tier, phone, marker) "
                 "VALUES (%s, %s, %s, %s, %s), (%s, %s, %s, %s, %s)",
@@ -185,6 +183,8 @@ async def _join_setup(env, join_config):
             }
         ]
         yield {
+            "left_family": left_id[0],
+            "right_family": right_id[0],
             "principal": principal,
             "left": left,
             "primary": primary,
@@ -197,7 +197,7 @@ async def _join_setup(env, join_config):
             if right_engine is not None:
                 await right_engine.dispose()
             if created:
-                await _drop_databases(right_admin, [right_db])
+                await _drop_databases(right_admin, created, strict=True)
             try:
                 async with primary.begin() as conn:
                     await conn.exec_driver_sql("DROP TABLE IF EXISTS join_members")
@@ -307,7 +307,10 @@ async def test_join_query_inner_and_empty_left_skips_right(env, join_config):
         assert legs[1].attempted_batch_count == 0
 
 
-async def _join(env, setup, *, kind="left", sql="SELECT id FROM join_members ORDER BY id", right_key="id"):
+async def _join(
+    env, setup, *, kind="left", sql="SELECT id FROM join_members ORDER BY id",
+    left_key="user_id", right_key="id",
+):
     return await join_query(
         env.services,
         setup["principal"],
@@ -319,18 +322,19 @@ async def _join(env, setup, *, kind="left", sql="SELECT id FROM join_members ORD
             "table": "join_members",
             "columns": ["tier"],
         },
-        {"type": kind, "left_key": "user_id", "right_key": right_key},
+        {"type": kind, "left_key": left_key, "right_key": right_key},
     )
 
 
 async def test_left_literal_binding_and_generated_column_guard(env, join_config):
-    async with _join_setup(env, join_config) as setup:
+    # TiDB supports stored generated columns at creation, not via ALTER.
+    ddl = JOIN_MEMBERS_DDL.replace(
+        "PRIMARY KEY", "derived_id INT GENERATED ALWAYS AS (user_id) STORED, PRIMARY KEY"
+    )
+    async with _join_setup(env, join_config, left_ddl=ddl) as setup:
         value = "O'Brien 50%"
         async with setup["primary"].begin() as conn:
             await conn.exec_driver_sql("UPDATE join_members SET marker = %s WHERE id = 2", (value,))
-            await conn.exec_driver_sql(
-                "ALTER TABLE join_members ADD derived_id INT GENERATED ALWAYS AS (user_id) STORED"
-            )
         result = await _join(env, setup, sql="SELECT id FROM join_members WHERE marker IN ('O''Brien 50%', 'no')")
         assert result["rows"] == [[2, "right-silver"]]
         with pytest.raises(ToolError) as denied:
@@ -438,10 +442,14 @@ async def test_join_mixed_case_key_and_invisible_index(env, join_config):
         route = env.services.settings.mcp_join_routes[0]
         route["left"]["key"] = "USER_ID"
         route["right"]["key"] = "user_id"
+        maria = setup["right_family"] == "mariadb"
+        hidden, visible = ("IGNORED", "NOT IGNORED") if maria else ("INVISIBLE", "VISIBLE")
         async with setup["right_engine"].begin() as conn:
             await conn.exec_driver_sql(
-                "ALTER TABLE join_members CHANGE user_id User_ID INT NOT NULL, "
-                "ADD UNIQUE INDEX uq_user (User_ID) INVISIBLE"
+                "ALTER TABLE join_members CHANGE user_id User_ID INT NOT NULL"
+            )
+            await conn.exec_driver_sql(
+                f"ALTER TABLE join_members ADD UNIQUE INDEX uq_user (User_ID) {hidden}"
             )
         with pytest.raises(ToolError) as exc:
             await _join(env, setup, right_key="USER_ID")
@@ -451,7 +459,7 @@ async def test_join_mixed_case_key_and_invisible_index(env, join_config):
         assert [leg.attempted_batch_count for leg in legs] == [0, 0]
 
         async with setup["right_engine"].begin() as conn:
-            await conn.exec_driver_sql("ALTER TABLE join_members ALTER INDEX uq_user VISIBLE")
+            await conn.exec_driver_sql(f"ALTER TABLE join_members ALTER INDEX uq_user {visible}")
         result = await _join(env, setup, right_key="USER_ID")
         assert result["rows"] == [[1, "right-gold"], [2, "right-silver"]]
         legs = await env.services.audit.join_legs(result["request_id"])
@@ -533,3 +541,44 @@ async def test_join_revocation_during_business_pool_wait(env, join_config, monke
         assert engine.pool.checkedout() == 0
         async with engine.connect() as conn:
             assert (await conn.exec_driver_sql("SELECT 1")).scalar_one() == 1
+
+
+async def test_join_cross_engine_metadata_and_integer_precision(env, join_config):
+    left_ddl = JOIN_MEMBERS_DDL.replace("PRIMARY KEY", """
+        big_key BIGINT UNSIGNED,
+        text_key VARCHAR(16) COLLATE utf8mb4_bin,
+        wide_label VARCHAR(17000) CHARACTER SET latin1,
+        PRIMARY KEY""")
+    right_ddl = JOIN_MEMBERS_DDL.replace("PRIMARY KEY", """
+        big_key BIGINT UNSIGNED UNIQUE,
+        text_key VARCHAR(16) COLLATE utf8mb4_unicode_ci UNIQUE,
+        unsigned_key INT UNSIGNED UNIQUE,
+        PRIMARY KEY""")
+    async with _join_setup(env, join_config, left_ddl=left_ddl, right_ddl=right_ddl) as setup:
+        # Adjacent integers above the signed 64-bit range must never go through a float.
+        for engine in (setup["primary"], setup["right_engine"]):
+            async with engine.begin() as conn:
+                await conn.exec_driver_sql(
+                    "UPDATE join_members SET big_key = CASE WHEN id = 1 "
+                    "THEN 18446744073709551614 ELSE 18446744073709551615 END"
+                )
+        async with setup["right_engine"].begin() as conn:
+            await conn.exec_driver_sql("UPDATE join_members SET tier = %s WHERE id=2", ("银🌏",))
+
+        route = env.settings.mcp_join_routes[0]
+        route["left"]["key"] = route["right"]["key"] = "big_key"
+        result = await _join(env, setup, left_key="big_key", right_key="big_key")
+        assert result["rows"] == [[1, "right-gold"], [2, "银🌏"]]
+        for left, right, projection, code in (
+            ("text_key", "text_key", "id", "JOIN_KEY_UNSUPPORTED"),
+            ("user_id", "unsigned_key", "id", "JOIN_KEY_UNSUPPORTED"),
+            ("user_id", "id", "wide_label", "JOIN_LIMIT_EXCEEDED"),
+        ):
+            route["left"]["key"], route["right"]["key"] = left, right
+            with pytest.raises(ToolError) as denied:
+                await _join(env, setup, left_key=left, right_key=right,
+                            sql=f"SELECT {projection} FROM join_members")
+            error = json.loads(str(denied.value))["error"]
+            assert error["code"] == code
+            legs = await env.services.audit.join_legs(error["request_id"])
+            assert [leg.attempted_batch_count for leg in legs] == [0, 0]
