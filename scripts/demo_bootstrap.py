@@ -18,6 +18,8 @@ import base64
 import os
 import secrets
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -79,14 +81,26 @@ def _read_kv(path: Path) -> dict[str, str]:
 
 def _write_kv_atomic(path: Path, values: dict[str, str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(
-        "".join(f"{key}={value}\n" for key, value in sorted(values.items())),
-        encoding="utf-8",
+    # Create a private file in the destination directory so replacement stays atomic.
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", delete=False
     )
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
-    os.chmod(path, 0o600)
+    tmp = Path(handle.name)
+    try:
+        with handle:
+            handle.write("".join(f"{key}={value}\n" for key, value in sorted(values.items())))
+        # Windows may briefly deny replacement while another process holds the file.
+        # Keep the old file intact even when the destination stays locked.
+        for delay in (0.01, 0.04, 0.1, 0.2, None):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                    raise
+                time.sleep(delay)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def load_or_create_secrets(path: Path) -> dict[str, str]:
