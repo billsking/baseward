@@ -1,0 +1,41 @@
+{% macro icon(name, extra='') -%}
+<svg class="icon{% if extra %} {{ extra }}{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+  {%- if name == 'dashboard' -%}
+  <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+  {%- elif name == 'database' -%}
+  <ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12v7c0 1.66 3.58 3 8 3s8-1.34 8-3v-7"/>
+  {%- elif name == 'key' -%}
+  <circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.8 12.2 8.7-8.7M16 7l3 3M13.5 9.5l2 2"/>
+  {%- elif name == 'credential' -%}
+  <rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><circle cx="8" cy="10" r="2.3"/><path d="M4.8 16c.8-1.8 5.6-1.8 6.4 0M14 9h4M14 13h4"/>
+  {%- elif name == 'clock' -%}
+  <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>
+  {%- elif name == 'shield-check' -%}
+  <path d="M12 3 4.5 6.2v5.4c0 4.5 3.2 8 7.5 9.4 4.3-1.4 7.5-4.9 7.5-9.4V6.2L12 3Z"/><path d="m8.8 12 2.1 2.1 4.4-4.4"/>
+  {%- elif name == 'shield' -%}
+  <path d="M12 3 4.5 6.2v5.4c0 4.5 3.2 8 7.5 9.4 4.3-1.4 7.5-4.9 7.5-9.4V6.2L12 3Z"/>
+  {%- elif name == "audit" -%}
+  <path d="M9 4h6M9 2.5h6V5H9z"/><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 10h6M9 14h6M9 18h3.5"/>
+  {%- elif name == 'report' -%}
+  <path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><path d="M14 2.5V8h5.5M8 12h8M8 16h5"/>
+  {%- elif name == 'users' -%}
+  <circle cx="9" cy="8" r="3.2"/><path d="M3 20c.5-3.5 2.6-5.2 6-5.2s5.5 1.7 6 5.2M16 4.5a3 3 0 0 1 0 6.5M18 15c1.8.6 2.8 2.2 3 5"/>
+  {%- elif name == 'settings' -%}
+  <path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>
+  {%- elif name == 'menu' -%}
+  <path d="M4 6.5h16M4 12h16M4 17.5h16"/>
+  {%- elif name == 'arrow-right' -%}
+  <path d="M5 12h14M14 7l5 5-5 5"/>
+  {%- elif name == 'plus' -%}
+  <path d="M12 5v14M5 12h14"/>
+  {%- elif name == 'logout' -%}
+  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>
+  {%- elif name == 'layers' -%}
+  <path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>
+  {%- elif name == 'lock' -%}
+  <rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14.5v2"/>
+  {%- elif name == 'ban' -%}
+  <circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>
+  {%- endif -%}
+</svg>
+{%- endmacro %}

@@ -43,12 +43,12 @@
         {% for row in rows %}
         <tr>
           <td class="mono">{{ row.created_at|dt }}</td>
-          <td>{{ t("reports.trigger." ~ row.trigger_type) }}</td>
+          <td class="nowrap">{{ t("reports.trigger." ~ row.trigger_type) }}</td>
           <td class="mono small">{{ row.period_start|dt }} ~ {{ row.period_end|dt }}</td>
           <td><span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span></td>
           <td class="mono small">{{ row.model or '—' }}</td>
           <td class="mono">{% if row.duration_ms is not none %}{{ row.duration_ms }} ms{% else %}—{% endif %}</td>
-          <td>{{ row.requested_by or '—' }}</td>
+          <td class="nowrap">{{ row.requested_by or '—' }}</td>
           <td><a class="link" href="/admin/reports/{{ row.id }}">{{ t("reports.view") }}</a></td>
         </tr>
         {% endfor %}

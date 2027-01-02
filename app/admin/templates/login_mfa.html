@@ -1,25 +1,32 @@
 {% extends "base.html" %}
+{% block body_class %}auth-page{% endblock %}
 {% block alerts %}{% endblock %}
 {% block content %}
 <div class="auth-wrap">
   <div class="card auth-card">
-    <h1 class="auth-title">
+    <div class="auth-simple-top">
       <img class="auth-logo" src="/admin/static/baseward-logo.png" alt="{{ t('app.title') }}" width="1316" height="414">
-    </h1>
+      <span class="lang-switch auth-lang-switch" aria-label="{{ t('nav.language') }}">
+        <a href="{{ language_url(request, 'zh-CN') }}" class="{% if locale == 'zh-CN' %}active{% endif %}" hreflang="zh-CN" lang="zh-CN">中文</a>
+        <a href="{{ language_url(request, 'en') }}" class="{% if locale == 'en' %}active{% endif %}" hreflang="en" lang="en">EN</a>
+      </span>
+    </div>
     {% if error %}
     <div class="alert alert-error" role="alert">{{ error }}</div>
     {% endif %}
-    <p class="muted">{{ t("login.mfa_hint") }}</p>
+    <p class="auth-hint">{{ t("login.mfa_hint") }}</p>
     {% set recovery = request.query_params.get('recovery') == '1' %}
-    <form method="post" action="/admin/login/mfa{% if recovery %}?recovery=1{% endif %}" class="stack">
+    <form method="post" action="/admin/login/mfa{% if recovery %}?recovery=1{% endif %}" class="stack auth-form">
       <input type="hidden" name="next" value="{{ next_url or '' }}">
       <label class="field">
         <span>{{ t("login.mfa_code") }}</span>
         <input type="text" name="code" autocomplete="one-time-code" inputmode="{{ 'text' if recovery else 'numeric' }}" spellcheck="false" maxlength="32" required autofocus>
       </label>
       <button type="submit" class="btn btn-primary btn-block">{{ t("login.mfa_submit") }}</button>
-      <a href="/admin/login/mfa{% if not recovery %}?recovery=1{% endif %}{% if next_url %}{{ '?' if recovery else '&' }}next={{ next_url|urlencode }}{% endif %}">{{ t("login.use_totp" if recovery else "login.use_recovery") }}</a>
-      <a href="/admin/login">{{ t("login.back") }}</a>
+      <div class="auth-links">
+        <a href="/admin/login/mfa{% if not recovery %}?recovery=1{% endif %}{% if next_url %}{{ '?' if recovery else '&' }}next={{ next_url|urlencode }}{% endif %}">{{ t("login.use_totp" if recovery else "login.use_recovery") }}</a>
+        <a href="/admin/login">{{ t("login.back") }}</a>
+      </div>
     </form>
   </div>
 </div>

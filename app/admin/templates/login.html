@@ -1,19 +1,47 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block body_class %}auth-page{% endblock %}
 {% block alerts %}{% endblock %}
 {% block content %}
-<div class="auth-wrap">
-  <div class="card auth-card">
-    <h1 class="auth-title">
-      <img class="auth-logo" src="/admin/static/baseward-logo.png" alt="{{ t('app.title') }}" width="1316" height="414">
-    </h1>
+<div class="auth-layout">
+  <section class="auth-hero">
+    <img class="auth-hero-logo" src="/admin/static/baseward-logo-reverse.png" alt="{{ t('app.title') }}" width="176" height="56">
+    <p class="auth-hero-eyebrow">{{ t("shell.console") }}</p>
+    <p class="auth-hero-title">{{ t("login.hero_title") }}</p>
+    <p class="auth-hero-desc">{{ t("login.hero_desc") }}</p>
+    <ul class="auth-hero-list">
+      <li>
+        <span class="auth-guard-icon">{{ icon("layers") }}</span>
+        <div><strong>{{ t("guardrail.scope_title") }}</strong><p>{{ t("guardrail.scope_desc") }}</p></div>
+      </li>
+      <li>
+        <span class="auth-guard-icon">{{ icon("ban") }}</span>
+        <div><strong>{{ t("guardrail.deny_title") }}</strong><p>{{ t("guardrail.deny_desc") }}</p></div>
+      </li>
+      <li>
+        <span class="auth-guard-icon">{{ icon("lock") }}</span>
+        <div><strong>{{ t("guardrail.audit_title") }}</strong><p>{{ t("guardrail.audit_desc") }}</p></div>
+      </li>
+    </ul>
+  </section>
+
+  <section class="auth-panel">
+    <div class="auth-panel-top">
+      <span class="auth-panel-label">{{ t("app.title") }} · MCP Gateway</span>
+      <span class="lang-switch auth-lang-switch" aria-label="{{ t('nav.language') }}">
+        <a href="{{ language_url(request, 'zh-CN') }}" class="{% if locale == 'zh-CN' %}active{% endif %}" hreflang="zh-CN" lang="zh-CN">中文</a>
+        <a href="{{ language_url(request, 'en') }}" class="{% if locale == 'en' %}active{% endif %}" hreflang="en" lang="en">EN</a>
+      </span>
+    </div>
+    <h1 class="auth-title">{{ t("login.console_title") }}</h1>
+    <p class="auth-hint">{{ t("login.hint") }}</p>
     {% if msg %}
     <div class="alert alert-success" role="status">{{ msg }}{% if msg_extra %}{{ t("common.parenthesized", text=msg_extra) }}{% endif %}</div>
     {% endif %}
     {% if error %}
     <div class="alert alert-error" role="alert">{{ error }}</div>
     {% endif %}
-    <p class="muted">{{ t("login.hint") }}</p>
-    <form method="post" action="/admin/login" class="stack">
+    <form method="post" action="/admin/login" class="stack auth-form">
       <input type="hidden" name="next" value="{{ next_url or '' }}">
       <label class="field">
         <span>{{ t("login.username") }}</span>
@@ -26,10 +54,6 @@
       <button type="submit" class="btn btn-primary btn-block">{{ t("login.submit") }}</button>
     </form>
     <p class="muted"><a href="/portal/login">{{ 'Ordinary user portal' if locale == 'en' else '普通用户登录' }}</a></p>
-    <div class="lang-switch auth-lang-switch" aria-label="{{ t('nav.language') }}">
-      <a href="{{ language_url(request, 'zh-CN') }}" class="{% if locale == 'zh-CN' %}active{% endif %}" hreflang="zh-CN" lang="zh-CN">中文</a>
-      <a href="{{ language_url(request, 'en') }}" class="{% if locale == 'en' %}active{% endif %}" hreflang="en" lang="en">EN</a>
-    </div>
-  </div>
+  </section>
 </div>
 {% endblock %}

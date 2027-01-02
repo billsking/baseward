@@ -83,14 +83,41 @@ def browser_page():
         elif url.path == "/admin/tokens/scope/tables":
             route.fulfill(json=dict(total=1, databases=[dict(database="sales", total=1, description="Orders <daily>")],
                                     tables=[dict(database="sales", table="orders")]))
-        elif url.path in ("/admin/tokens", "/admin/credentials/new"):
+        elif url.path in ("/admin/tokens", "/admin/credentials/new", "/admin/credentials",
+                          "/admin/short-credentials", "/admin/datasources/1/policy"):
             request = Request(dict(type="http", method="GET", path=url.path, headers=[], query_string=b""))
-            html = render(request, "tokens.html" if url.path.endswith("tokens") else "credentials_new.html", {
+            context = {
                 "session": {"username": "admin", "csrf": "test"}, "rows": [], "datasources": sources,
                 "tokens": [dict(id=1, user_name="alice"), dict(id=2, user_name="bob")],
                 "database_options": [dict(name="sales")], "long_max_days": 90, "short_ttl_minutes": 30,
                 "allow_unmasked_export": True, "client_ip": "127.0.0.1",
-            }).body
+            }
+            if url.path in ("/admin/credentials", "/admin/short-credentials"):
+                name = "short_credentials" if url.path.endswith("short-credentials") else "credentials"
+                context.update({
+                    "total": 0, "page": 1, "pages": 1, "page_size": 20,
+                    "search_key": name + ".search", "path": url.path,
+                    "search": "", "status": "",
+                    "statuses": ["active", "expired", "revoked", "token_disabled", "token_expired"],
+                    "prev_url": "", "next_url": "", "export_enabled": False,
+                })
+                template = name + ".html"
+            elif url.path.endswith("/policy"):
+                template = "policy.html"
+                context.update({
+                    "datasource": dict(id=1, name="warehouse", default_database="sales", is_read_only=True),
+                    "database_rows": [
+                        {"name": "sales", "stored_read_only": True, "is_read_only": True},
+                        {"name": "logs", "stored_read_only": False, "is_read_only": True},
+                    ],
+                    "exposed_databases": ["sales", "logs"], "patterns": [], "rules": [],
+                    "auto_rules": [], "has_preconfigured_writable": False,
+                })
+            elif url.path.endswith("/credentials/new"):
+                template = "credentials_new.html"
+            else:
+                template = "tokens.html"
+            html = render(request, template, context).body
             route.fulfill(body=html, content_type="text/html")
         else:
             route.fulfill(status=204)
@@ -707,9 +734,17 @@ def test_admins_page_self_guard_and_password_reset_in_chromium():
         page.goto(page_url)
 
         # Open admin 2's own reset details (index 1 in the rendered list).
+        row = page.locator('tr:has(form[action="/admin/admins/2/role"])')
+        row_height = row.bounding_box()["height"]
         details = page.locator("details.admin-password-reset").nth(1)
         details.locator("summary").click()
+        page.wait_for_timeout(80)
         pw_form = page.locator('form[action="/admin/admins/2/password"]')
+        box = pw_form.bounding_box()
+        viewport = page.viewport_size
+        assert abs(row.bounding_box()["height"] - row_height) < 1
+        assert box["x"] >= 0 and box["x"] + box["width"] <= viewport["width"]
+        assert box["y"] >= 0 and box["y"] + box["height"] <= viewport["height"]
         pw_form.locator('input[name="password"]').fill("brand-new-pass-99")
         pw_form.locator('input[name="confirm_password"]').fill("brand-new-pass-99")
         with page.expect_request("http://test.invalid/admin/admins/2/password") as pw_submitted, page.expect_navigation():
@@ -718,6 +753,74 @@ def test_admins_page_self_guard_and_password_reset_in_chromium():
         assert pw_fields["password"] == ["brand-new-pass-99"]
         assert pw_fields["_csrf"] == ["csrf-token-1"]
         browser.close()
+
+
+@pytest.mark.parametrize("path", ["/admin/tokens", "/admin/credentials", "/admin/short-credentials"])
+def test_list_filters_align_on_desktop_and_fill_mobile_width(browser_page, path):
+    page = browser_page
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto("http://test.invalid" + path)
+    desktop = page.evaluate("""() => {
+      const row = document.querySelector('form.filter-row');
+      const fields = Array.from(row.querySelectorAll(':scope > label.field'));
+      const input = fields[0].querySelector('input');
+      const select = fields[1].querySelector('select');
+      const button = row.querySelector('.filter-actions button[type="submit"]');
+      const ir = input.getBoundingClientRect(), sr = select.getBoundingClientRect(), br = button.getBoundingClientRect();
+      return {
+        labelled: fields.every(field => field.querySelector(':scope > span')),
+        inputSelectDiff: Math.abs(ir.top - sr.top),
+        buttonInputDiff: Math.abs(br.bottom - ir.bottom),
+        buttonVisible: br.width > 0 && br.height > 0,
+      };
+    }""")
+    assert desktop["labelled"] and desktop["buttonVisible"]
+    assert desktop["inputSelectDiff"] <= 1
+    assert desktop["buttonInputDiff"] <= 2
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto("http://test.invalid" + path)
+    mobile = page.evaluate("""() => {
+      const row = document.querySelector('form.filter-row');
+      const fields = Array.from(row.querySelectorAll(':scope > label.field'));
+      const select = fields[1].querySelector('select').getBoundingClientRect();
+      const button = row.querySelector('.filter-actions button[type="submit"]').getBoundingClientRect();
+      const nav = Array.from(document.querySelectorAll('.nav a')).map(a => a.getBoundingClientRect());
+      return {
+        rowWidth: row.getBoundingClientRect().width,
+        fieldWidths: fields.map(field => field.getBoundingClientRect().width),
+        buttonBelowFields: button.top >= select.bottom,
+        pageWidth: document.documentElement.scrollWidth,
+        viewport: window.innerWidth,
+        navHeights: nav.map(rect => rect.height),
+        navInside: nav.every(rect => rect.left >= -1 && rect.right <= window.innerWidth + 1),
+      };
+    }""")
+    assert mobile["pageWidth"] <= mobile["viewport"]
+    assert mobile["buttonBelowFields"]
+    assert all(abs(width - mobile["rowWidth"]) <= 1 for width in mobile["fieldWidths"])
+    assert max(mobile["navHeights"]) <= 40
+    assert mobile["navInside"]
+
+
+def test_policy_confirm_checkbox_style_and_submit_gate(browser_page):
+    page = browser_page
+    page.goto("http://test.invalid/admin/datasources/1/policy")
+    form = page.locator("form.policy-action").first
+    label = form.locator("label.check")
+    button = form.locator('button[type="submit"]')
+    assert label.count() == 1
+    assert label.evaluate("el => getComputedStyle(el).fontSize") == "12px"
+    assert button.is_disabled()
+    centers = page.evaluate("""() => {
+      const form = document.querySelector('form.policy-action');
+      const label = form.querySelector('label.check').getBoundingClientRect();
+      const button = form.querySelector('button[type="submit"]').getBoundingClientRect();
+      return [Math.abs((label.top + label.bottom) / 2 - (button.top + button.bottom) / 2)];
+    }""")
+    assert centers[0] <= 3
+    form.locator('input[name="confirm"]').check()
+    assert button.is_enabled()
 
 
 def test_join_audit_list_detail_and_narrow_viewport():
