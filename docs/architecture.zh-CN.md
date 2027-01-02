@@ -43,6 +43,8 @@ docker-compose.demo.yml  # 零配置一键演示（独立项目名 baseward-demo
 scripts/
   gen_master_key.py      # 生成主密钥
   demo_init.sql          # 一键演示 MySQL 初始化（管理库账号、demo_shop 库表与示例数据、只读账号）
+  demo_payment.sql       # 支付流水样本，新建和已有的演示卷均可加载
+  demo_payment.py        # 使用值班、客服两个身份通过 MCP 复现支付排障
   demo_bootstrap.py      # 一键演示首启引导：生成并持久化密钥/密码、建 schema、预置数据源与 Token 后启动 uvicorn
   wait_mysql.py          # CI 兼容矩阵用的 MySQL 协议就绪等待与引擎初始化 SQL 执行工具
   sync_requirements.py   # 由 pyproject.toml 生成并校验 requirements.txt

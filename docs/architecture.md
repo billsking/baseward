@@ -47,6 +47,8 @@ docker-compose.demo.yml  # zero-config one-click demo (project name baseward-dem
 scripts/
   gen_master_key.py      # generate a master key
   demo_init.sql          # demo MySQL init (management DB grants, demo_shop schema/data, least-privilege reader)
+  demo_payment.sql       # synthetic payment attempts, seeded also on existing MySQL demo volumes
+  demo_payment.py        # payment triage via MCP with on-call and support tokens
   demo_bootstrap.py      # demo first-run bootstrap: persist secrets, migrate schema, seed datasource/token, exec uvicorn
   wait_mysql.py          # readiness probe and engine setup SQL runner used by CI compatibility jobs
   sync_requirements.py   # generate and verify requirements.txt from pyproject.toml

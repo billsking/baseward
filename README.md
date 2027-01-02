@@ -1,37 +1,89 @@
 # BaseWard
 
-**The warden between AI and your data.**
-
-[English](README.md) | [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Try the demo](#payment-demo) · [Connect your database](#connect) · [Deployment](docs/deployment.md) · [Security model](SECURITY.md)
 
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![MCP](https://img.shields.io/badge/MCP-streamable%20HTTP-8A2BE2)
 
-BaseWard is an MCP-native database gateway for AI agents. It sits between your agents and any MySQL-family database — MySQL, MariaDB, Percona, Amazon Aurora, or a MySQL-compatible engine such as TiDB, OceanBase or PolarDB — and decides what they can see and do: per-token scopes down to the column, AST-based default-deny policy, column-level masking, fail-closed audit — and short-lived MySQL credentials for large exports.
+BaseWard is an open-source MCP gateway for AI agents querying MySQL and compatible databases. Keep connection strings on the server, grant each agent access down to individual columns, mask results and trace queries by request ID.
 
-For chat bots it goes one level deeper: an OpenClaw bridge plugin hands **each DingTalk user their own short-lived credential**, so one bot can serve the whole organization while the audit still names the person who actually asked.
+**One query, two roles.** An on-call agent asking for a phone number gets `FIELD_DENIED`. A support agent running the same query gets `138****1002`. Try both in a local payment incident.
 
-- MCP endpoint: `POST /mcp` (Streamable HTTP, stateless)
-- Admin console: `/admin` (Chinese and English)
-- Health check: `/healthz`; readiness: `/readyz`; Prometheus metrics: `/metrics` (opt-in)
-- Every HTTP response carries `X-Request-ID`, and the same id appears on audit rows and log lines
-- Runtime: Python 3.12+ / Docker
+<a id="payment-demo"></a>
 
-## Why
+## Zero-config one-click demo
 
-An agent holding a database connection string can read every table, ignore your PII rules, and leave nothing behind but the database's own logs. A shared read-only user is safer, but it is all-or-nothing and everyone gets the same one.
+A monitor reports **six failed payment attempts**. How many orders need follow-up? Customers can retry or switch payment channels. Nine synthetic records show why the answer changes.
 
-BaseWard keeps the connection string on the server and gives each agent a revocable token instead.
+You need Git and Docker Compose v2 with `--wait` support. The demo includes MySQL 8.0 and an MCP client. You can skip the `.env` file, model API keys and external databases. Already in the repository? Start at the third line.
 
-| Risk | Direct connection | Shared read-only user | BaseWard |
-|---|---|---|---|
-| Credential scope | whole instance | whole instance | datasource → database → table → column |
-| Statements | anything the account can run | anything read-only | AST default-deny; writes only on explicitly writable databases |
-| PII | none | none | automatic + manual column masking |
-| Audit | database logs at best | database logs at best | per-call intent and result; queries are blocked when audit is unavailable |
-| Large result sets | agent memory | agent memory | truncated preview + short-lived streaming credential |
-| Revocation | rotate the password | rotate it for everyone | disable one token, effective immediately |
+```bash
+git clone https://github.com/billsking/baseward.git
+cd baseward
+docker compose -f docker-compose.demo.yml up -d --build --wait
+docker compose -f docker-compose.demo.yml exec -T gateway python scripts/demo_payment.py --lang en
+```
+
+The [demo script](scripts/demo_payment.py) makes seven MCP calls to the local gateway using two read-only roles. It checks each result and exits with a nonzero status on a mismatch. Run just the last line to replay it.
+
+| Check | Expected result |
+| --- | --- |
+| Count failures from 10:00 to 10:10 (UTC+8) | 6 failed attempts across 4 orders |
+| Exclude orders that succeeded on any channel before 10:15 | `P002` and `P004` still need follow-up |
+| Move only the success cutoff to 10:16 | Only `P004` remains. P002 succeeded at 10:15:00, exactly at the first cutoff |
+| Request the phone number as `pay-oncall` | `FIELD_DENIED` is the expected policy decision |
+| Run the same SQL as `pay-support` | `138****1002`. Only the masked value reaches the client |
+
+The sample shows no success for `P004` in that window. Confirm its final state with the payment provider before taking action. [Sample data](scripts/demo_payment.sql) · [Original walkthrough with SQL and screenshots (Chinese)](docs/articles/baseward-payment-triage/README.md)
+
+### Inspect the denial
+
+Run the following command in a private terminal to see only the local demo admin password. Sign in to the [admin console](http://127.0.0.1:8080/admin) as `admin`, then open the audit link printed at the end of the replay. Check the caller, SQL and denial reason. Keep credentials out of screenshots and issue reports.
+
+```bash
+docker compose -f docker-compose.demo.yml exec -T gateway grep "^GATEWAY_ADMIN_PASSWORD=" /data/demo-secrets.env
+```
+
+<details>
+<summary>Optional · Ask a different question in your own MCP client</summary>
+
+Use Streamable HTTP at `http://127.0.0.1:8080/mcp`. Run this command locally and enter the value after the equals sign in the client's Bearer token setting. Keep tokens out of prompts.
+
+```bash
+docker compose -f docker-compose.demo.yml exec -T gateway grep "^GATEWAY_DEMO_ONCALL_TOKEN=" /data/demo-secrets.env
+```
+
+> On demo-shop, query demo_shop.pay_attempt for orders with failed attempts on 2026-12-15 between 10:00 and 10:10 UTC+8. Exclude orders with a success on any channel between 10:00 and 10:16. Include each start time and exclude each end time. Which orders need follow-up, and why?
+
+Try moving the success cutoff to 10:15. Replace the variable name in the command with `GATEWAY_DEMO_SUPPORT_TOKEN` to switch to support. Compare the response to this query under each role.
+
+```sql
+SELECT DISTINCT order_no, phone FROM pay_attempt WHERE order_no = 'P002';
+```
+
+The on-call role can read order number, channel, status and time. Support can read the order number and masked phone. These are column permissions. The `WHERE` clause does not enforce per-order access. The original `GATEWAY_DEMO_TOKEN` has read access to the whole sample database. Use it for `SELECT * FROM demo_shop.customers LIMIT 5`, outside the role comparison.
+
+</details>
+
+<details>
+<summary>Ports, upgrades and cleanup</summary>
+
+- The demo keeps MySQL port 3306 inside Compose. HTTP and MySQL export bind to `127.0.0.1` on 8080 and 13307 by default. Set `DEMO_HTTP_PORT` or `DEMO_EXPORT_PORT` before startup to resolve conflicts and adjust the URLs accordingly. Keep this setup local and use synthetic data only.
+- Upgrading an existing demo? Update the source and repeat the startup command. It adds the sample and roles to the existing volumes. If you edited data or permissions, compare them with the [fixture](scripts/demo_payment.sql) and role descriptions. For startup failures, check `docker compose -f docker-compose.demo.yml ps`.
+- Run `docker compose -f docker-compose.demo.yml down` to stop and keep the data. Add `-v` only if you intend to delete the demo data and generated credentials.
+
+</details>
+
+[Share demo feedback](https://github.com/billsking/baseward/issues/new?template=demo_feedback.yml) with the version, failing step and a redacted error. Please [report security issues privately](SECURITY.md).
+
+## Why BaseWard
+
+When agents share a database account, the database sees the same identity. BaseWard lets you grant and revoke access per use case while keeping the underlying account narrowly scoped.
+
+- **Limit queries.** Grant access by datasource, database, table and column. Check SQL syntax trees before execution and mask results before they leave the gateway.
+- **Trace requests.** Look up the caller and outcome by request ID. If the gateway cannot record the audit intent, it blocks execution. The [OpenClaw bridge](integrations/openclaw-baseward/README.md) can also identify the person behind a chat bot request.
+- **Handle large results.** Return a bounded preview and stream the full result with [short-lived credentials](docs/export-credential.md) when needed.
 
 ## How it works
 
@@ -75,16 +127,15 @@ The management database — BaseWard's own metadata store — defaults to a loca
 instead point it at an external MySQL or PostgreSQL instance (both are tested: MySQL 8.0 and
 PostgreSQL 16); see [docs/configuration.md](docs/configuration.md).
 
+<a id="connect"></a>
+
 ## Quick start
 
-Prerequisites: Docker with Compose v2. No external database is required: the management store is a
-SQLite file kept in the `gateway-data` volume.
+### Connect your database
 
-1. Configure and start:
+Stop the demo first if you plan to reuse port 8080. In a fresh checkout, start with a test database and a read-only account. The default management store is SQLite in the `gateway-data` volume. Run the following from the repository root (Docker Compose v2 and local Python 3).
 
 ```bash
-git clone https://github.com/billsking/baseward.git
-cd baseward
 cp .env.example .env
 python scripts/gen_master_key.py   # paste the output into GATEWAY_MASTER_KEY
 # edit .env: fill GATEWAY_ADMIN_PASSWORD (the first admin is created on first start)
@@ -95,19 +146,21 @@ curl http://127.0.0.1:8080/healthz  # {"status":"ok"}
 On first start the schema is created automatically, and an admin account is seeded from
 `GATEWAY_ADMIN_USER` / `GATEWAY_ADMIN_PASSWORD` while the management store has no admin yet.
 
-2. Open `http://<host>:8080/admin`, add a datasource, create a token, then point your MCP client at `http://<host>:8080/mcp`:
+Open the [admin console](http://127.0.0.1:8080/admin), add a datasource and create a scoped token. Configure your MCP client to use the local endpoint.
 
 ```json
 {
   "mcpServers": {
     "baseward": {
       "type": "streamableHttp",
-      "url": "http://<host>:8080/mcp",
+      "url": "http://127.0.0.1:8080/mcp",
       "headers": {"Authorization": "Bearer gw_xxxxxxxx"}
     }
   }
 }
 ```
+
+Use a token you created for this database. Adapt the JSON to your client. For non-local deployments, [configure HTTPS](docs/deployment.md) first. The gateway exposes `/healthz`, `/readyz` and optional `/metrics`.
 
 ### Using an external management database
 
@@ -134,24 +187,6 @@ their schema from the ORM metadata and sync missing columns and unique constrain
 
 When MySQL is on the same host, set `GATEWAY_DB_HOST=host.docker.internal` (compose already maps it;
 Docker 20.10+ is required). `127.0.0.1` inside the container points at the container itself.
-
-### Zero-config one-click demo
-
-When you do not want to edit `.env` first, or already run MySQL on host port 3306, use the standalone demo compose file:
-
-```bash
-docker compose -f docker-compose.demo.yml up -d --build
-
-# Print generated admin password, master key and demo token (persisted in the data volume across restarts)
-docker compose -f docker-compose.demo.yml exec gateway cat /data/demo-secrets.env
-
-# Or read the startup banner (URL, password, token, example SQL)
-docker compose -f docker-compose.demo.yml logs gateway | grep -A 9 "BaseWard demo"
-```
-
-- Open `http://127.0.0.1:8080/admin` (host loopback by default) and sign in as `admin` with the printed password. The datasource `demo-shop` (`demo_shop.customers` / `demo_shop.orders`) and a token scoped only to that database are pre-provisioned; run `SELECT * FROM demo_shop.customers LIMIT 5` to see phone, name, ID-card and email masking immediately.
-- The bundled MySQL 8.0 container holds both the demo management database and `demo_shop`, and **does not publish port 3306 to the host**. The MySQL export port maps to `127.0.0.1:13307` for testing export credentials. Demo database accounts are reachable only inside the internal compose network; **never use this demo setup in production**.
-- To stop and wipe demo data: `docker compose -f docker-compose.demo.yml down -v` (removes only `baseward-demo` volumes, never a real deployment's `gateway-data` volume).
 
 ## Capabilities
 
